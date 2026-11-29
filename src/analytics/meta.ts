@@ -1,0 +1,798 @@
+import { DEFAULT_11TH_RULES, FORCE_DISPOSITIONS, ForceDisposition, RulesConfig } from '../engine/rules';
+import {
+  ArmyList,
+  DatasheetFull,
+  ListUnit,
+  TargetArchetype,
+  TournamentEvent,
+  TournamentGame,
+  TournamentParticipant,
+} from '../types/domain';
+import {
+  buildWeightedTargets,
+  computeFactionRankings,
+  computeMetaArchetypeWeights,
+} from './mathhammer';
+import { DEFAULT_CTX, EMPTY_MODS } from '../engine/crunch';
+
+export interface MetaFilter {
+  factionId: string; // 'ALL' or specific faction_id
+  startDate: string; // YYYY-MM-DD
+  endDate: string;
+  minPlayers: number;
+  minRounds: number;
+  minListCoverage: number;
+  country: string; // 'ALL' or country code
+  onlyUndefeated: boolean;
+  onlyTopCut: boolean;
+  excludeMirrors: boolean;
+}
+
+export interface UnitMetaRow {
+  datasheetId: string;
+  name: string;
+  factionId: string;
+  factionName: string;
+  listsWithUnit: number;
+  totalFactionLists: number;
+  usageRate: number; // 0..1
+  avgCountWhenTaken: number;
+  undefeatedListsCount: number;
+  undefeatedRate: number;
+  games: number;
+  rawWinRate: number;
+  shrunkWinRate: number;
+  factionWinRate: number;
+  winDelta: number;
+  ci90Low: number;
+  ci90High: number;
+  topDisposition: string;
+  dispositionBreakdown: Record<string, { lists: number; usage: number; games: number; winDelta: number }>;
+  vsOppDisposition: Record<string, { games: number; winRate: number; winDelta: number }>;
+}
+
+export interface CoOccurrenceRow {
+  unitAId: string;
+  unitAName: string;
+  unitBId: string;
+  unitBName: string;
+  coLists: number;
+  pA: number;
+  pB: number;
+  pAB: number;
+  lift: number;
+}
+
+export interface DispositionPairCell {
+  ownDisposition: ForceDisposition;
+  oppDisposition: ForceDisposition;
+  games: number;
+  wins: number;
+  winRate: number;
+  avgVpDiff: number;
+}
+
+export interface WeeklyTrendPoint {
+  week: string; // YYYY-Wxx or YYYY-MM-DD (Monday of week)
+  totalLists: number;
+  unitUsage: Record<string, number>; // datasheetId -> usageRate (0..1)
+}
+
+export interface MispricingPoint {
+  datasheetId: string;
+  name: string;
+  factionId: string;
+  factionName: string;
+  pts: number;
+  efficiency: number;
+  durabilityPerPt: number;
+  oc: number;
+  move: number;
+  usageRate: number;
+  winDelta: number;
+  games: number;
+  predictedUsage: number;
+  residual: number; // actualUsage - predictedUsage
+}
+
+export interface MetaAnalysisResult {
+  filteredEventsCount: number;
+  filteredListsCount: number;
+  filteredGamesCount: number;
+  factionBaseWinRate: number;
+  unitRows: UnitMetaRow[];
+  coOccurrences: CoOccurrenceRow[];
+  dispositionSummary: Array<{
+    disposition: ForceDisposition;
+    lists: number;
+    share: number;
+    games: number;
+    winRate: number;
+  }>;
+  dispositionPairs: DispositionPairCell[];
+  weeklyTrends: WeeklyTrendPoint[];
+}
+
+/**
+ * Log-Gamma approximation (Lanczos) for exact Beta-Posterior 90% credible intervals.
+ */
+function logGamma(z: number): number {
+  const g = 7;
+  const p = [
+    0.99999999999980993, 676.5203681218851, -1259.1392167224028,
+    771.32342877765313, -176.61502916214059, 12.507343278686905,
+    -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7,
+  ];
+  if (z < 0.5) {
+    return Math.log(Math.PI / Math.sin(Math.PI * z)) - logGamma(1 - z);
+  }
+  z -= 1;
+  let x = p[0];
+  for (let i = 1; i < g + 2; i++) x += p[i] / (z + i);
+  const t = z + g + 0.5;
+  return 0.5 * Math.log(2 * Math.PI) + (z + 0.5) * Math.log(t) - t + Math.log(x);
+}
+
+function betacf(a: number, b: number, x: number): number {
+  const MAXIT = 100;
+  const EPS = 3e-7;
+  const FPMIN = 1e-30;
+  const qab = a + b;
+  const qap = a + 1;
+  const qam = a - 1;
+  let c = 1;
+  let d = 1 - (qab * x) / qap;
+  if (Math.abs(d) < FPMIN) d = FPMIN;
+  d = 1 / d;
+  let h = d;
+  for (let m = 1; m <= MAXIT; m++) {
+    const m2 = 2 * m;
+    let aa = (m * (b - m) * x) / ((qam + m2) * (a + m2));
+    d = 1 + aa * d;
+    if (Math.abs(d) < FPMIN) d = FPMIN;
+    c = 1 + aa / c;
+    if (Math.abs(c) < FPMIN) c = FPMIN;
+    d = 1 / d;
+    h *= d * c;
+    aa = (-(a + m) * (qab + m) * x) / ((a + m2) * (qap + m2));
+    d = 1 + aa * d;
+    if (Math.abs(d) < FPMIN) d = FPMIN;
+    c = 1 + aa / c;
+    if (Math.abs(c) < FPMIN) c = FPMIN;
+    d = 1 / d;
+    const del = d * c;
+    h *= del;
+    if (Math.abs(del - 1) < EPS) break;
+  }
+  return h;
+}
+
+function regularizedIncompleteBeta(x: number, a: number, b: number): number {
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  const bt = Math.exp(
+    logGamma(a + b) - logGamma(a) - logGamma(b) + a * Math.log(x) + b * Math.log(1 - x)
+  );
+  if (x < (a + 1) / (a + b + 2)) {
+    return (bt * betacf(a, b, x)) / a;
+  }
+  return 1 - (bt * betacf(b, a, 1 - x)) / b;
+}
+
+/**
+ * Exact quantile of Beta(alpha, beta) via bisection (tolerance 1e-4).
+ */
+export function betaQuantile(q: number, alpha: number, beta: number): number {
+  let lo = 0;
+  let hi = 1;
+  for (let iter = 0; iter < 28; iter++) {
+    const mid = 0.5 * (lo + hi);
+    const cdf = regularizedIncompleteBeta(mid, alpha, beta);
+    if (cdf < q) lo = mid;
+    else hi = mid;
+  }
+  return 0.5 * (lo + hi);
+}
+
+function weekBucket(dateStr: string): string {
+  const d = new Date(`${dateStr}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return dateStr.slice(0, 10);
+  const day = d.getUTCDay();
+  const diff = (day === 0 ? -6 : 1) - day; // Monday of that week
+  d.setUTCDate(d.getUTCDate() + diff);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Computes full Meta Analytics: Usage, Empirical Bayes Win-Delta + 90% Beta Posterior,
+ * Co-Occurrence (Lift), Force Dispositions (own & opponent pairs), and Weekly Trends.
+ */
+export function computeMetaAnalytics(
+  events: TournamentEvent[],
+  participants: TournamentParticipant[],
+  lists: ArmyList[],
+  listUnits: ListUnit[],
+  games: TournamentGame[],
+  datasheets: DatasheetFull[],
+  filter: MetaFilter,
+  rules: RulesConfig = DEFAULT_11TH_RULES
+): MetaAnalysisResult {
+  const dsMap = new Map(datasheets.map((d) => [d.id, d]));
+
+  // 1. Filter events
+  const validEvents = events.filter((ev) => {
+    if (filter.startDate && ev.start_date < filter.startDate) return false;
+    if (filter.endDate && ev.start_date > filter.endDate) return false;
+    if (ev.players < filter.minPlayers) return false;
+    if (ev.rounds < filter.minRounds) return false;
+    if (ev.list_coverage < filter.minListCoverage) return false;
+    if (filter.country && filter.country !== 'ALL' && ev.country !== filter.country) return false;
+    return true;
+  });
+  const validEventMap = new Map(validEvents.map((e) => [e.id, e]));
+
+  // Map participants by event_id:player_hash
+  const partMap = new Map<string, TournamentParticipant>();
+  for (const p of participants) {
+    if (validEventMap.has(p.event_id)) {
+      partMap.set(`${p.event_id}:${p.player_hash}`, p);
+    }
+  }
+
+  // Map all valid lists by event_id:player_hash (needed to look up opponent disposition too)
+  const listByPlayerKey = new Map<string, ArmyList>();
+  for (const l of lists) {
+    if (validEventMap.has(l.event_id)) {
+      listByPlayerKey.set(`${l.event_id}:${l.player_hash}`, l);
+    }
+  }
+
+  // Filter lists for the active faction & undefeated/top-cut constraints
+  const scopedLists = lists.filter((l) => {
+    if (!validEventMap.has(l.event_id)) return false;
+    if (filter.factionId !== 'ALL' && l.faction_id !== filter.factionId) return false;
+    const part = partMap.get(`${l.event_id}:${l.player_hash}`);
+    if (filter.onlyUndefeated && (!part || part.losses > 0)) return false;
+    if (filter.onlyTopCut && (!part || !part.top_cut)) return false;
+    return true;
+  });
+
+  const scopedListIds = new Set(scopedLists.map((l) => l.id));
+  const scopedPlayerKeys = new Set(scopedLists.map((l) => `${l.event_id}:${l.player_hash}`));
+
+  // Group list_units by list_id
+  const unitsByList = new Map<string, Map<string, number>>();
+  for (const lu of listUnits) {
+    if (!scopedListIds.has(lu.list_id)) continue;
+    let map = unitsByList.get(lu.list_id);
+    if (!map) {
+      map = new Map();
+      unitsByList.set(lu.list_id, map);
+    }
+    map.set(lu.datasheet_id, (map.get(lu.datasheet_id) ?? 0) + 1);
+  }
+
+  // Filter games belonging to scoped players (exclude mirrors if requested)
+  const scopedGames = games.filter((g) => {
+    if (!validEventMap.has(g.event_id)) return false;
+    const pKey = `${g.event_id}:${g.player_hash}`;
+    if (!scopedPlayerKeys.has(pKey)) return false;
+    if (filter.excludeMirrors) {
+      const pSelf = partMap.get(pKey);
+      const pOpp = partMap.get(`${g.event_id}:${g.opp_hash}`);
+      if (pSelf && pOpp && pSelf.faction_id === pOpp.faction_id) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  // Compute faction baseline win rate p0 (draws = 0.5)
+  const factionStats = new Map<string, { w: number; g: number }>();
+  let totalWinsAll = 0;
+  let totalGamesAll = 0;
+
+  for (const g of scopedGames) {
+    const pKey = `${g.event_id}:${g.player_hash}`;
+    const list = listByPlayerKey.get(pKey);
+    const fid = list?.faction_id ?? 'UNKNOWN';
+    const score = g.result === 'WIN' ? 1 : g.result === 'DRAW' ? 0.5 : 0;
+    const cur = factionStats.get(fid) ?? { w: 0, g: 0 };
+    cur.w += score;
+    cur.g += 1;
+    factionStats.set(fid, cur);
+    totalWinsAll += score;
+    totalGamesAll += 1;
+  }
+
+  const factionBaseWinRate = totalGamesAll > 0 ? totalWinsAll / totalGamesAll : 0.5;
+
+  // Count faction lists per factionId
+  const listsCountByFaction = new Map<string, number>();
+  const undefeatedCountByFaction = new Map<string, number>();
+  for (const l of scopedLists) {
+    listsCountByFaction.set(l.faction_id, (listsCountByFaction.get(l.faction_id) ?? 0) + 1);
+    const part = partMap.get(`${l.event_id}:${l.player_hash}`);
+    if (part && part.losses === 0) {
+      undefeatedCountByFaction.set(
+        l.faction_id,
+        (undefeatedCountByFaction.get(l.faction_id) ?? 0) + 1
+      );
+    }
+  }
+
+  // Index games per list
+  const gamesByListId = new Map<string, TournamentGame[]>();
+  for (const g of scopedGames) {
+    const list = listByPlayerKey.get(`${g.event_id}:${g.player_hash}`);
+    if (!list) continue;
+    let arr = gamesByListId.get(list.id);
+    if (!arr) {
+      arr = [];
+      gamesByListId.set(list.id, arr);
+    }
+    arr.push(g);
+  }
+
+  // Aggregate per unit
+  interface UnitAgg {
+    listsWithUnit: number;
+    totalUnitEntries: number;
+    undefeatedLists: number;
+    wins: number;
+    games: number;
+    byDisp: Record<string, { lists: number; wins: number; games: number }>;
+    byOppDisp: Record<string, { wins: number; games: number }>;
+  }
+
+  const unitAggs = new Map<string, UnitAgg>();
+  const dispListCounts = new Map<string, number>();
+  for (const l of scopedLists) {
+    if (l.disposition) {
+      dispListCounts.set(l.disposition, (dispListCounts.get(l.disposition) ?? 0) + 1);
+    }
+  }
+
+  for (const l of scopedLists) {
+    const part = partMap.get(`${l.event_id}:${l.player_hash}`);
+    const isUndefeated = Boolean(part && part.losses === 0);
+    const unitCounts = unitsByList.get(l.id);
+    if (!unitCounts) continue;
+    const listGames = gamesByListId.get(l.id) ?? [];
+
+    for (const [dsId, countInList] of unitCounts.entries()) {
+      let agg = unitAggs.get(dsId);
+      if (!agg) {
+        agg = {
+          listsWithUnit: 0,
+          totalUnitEntries: 0,
+          undefeatedLists: 0,
+          wins: 0,
+          games: 0,
+          byDisp: {},
+          byOppDisp: {},
+        };
+        unitAggs.set(dsId, agg);
+      }
+
+      agg.listsWithUnit += 1;
+      agg.totalUnitEntries += countInList;
+      if (isUndefeated) agg.undefeatedLists += 1;
+
+      const dispKey = l.disposition || 'Unbekannt';
+      if (!agg.byDisp[dispKey]) agg.byDisp[dispKey] = { lists: 0, wins: 0, games: 0 };
+      agg.byDisp[dispKey].lists += 1;
+
+      for (const g of listGames) {
+        const sc = g.result === 'WIN' ? 1 : g.result === 'DRAW' ? 0.5 : 0;
+        agg.wins += sc;
+        agg.games += 1;
+        agg.byDisp[dispKey].wins += sc;
+        agg.byDisp[dispKey].games += 1;
+
+        const oppList = listByPlayerKey.get(`${g.event_id}:${g.opp_hash}`);
+        const oppDisp = oppList?.disposition || 'Unbekannt';
+        if (!agg.byOppDisp[oppDisp]) agg.byOppDisp[oppDisp] = { wins: 0, games: 0 };
+        agg.byOppDisp[oppDisp].wins += sc;
+        agg.byOppDisp[oppDisp].games += 1;
+      }
+    }
+  }
+
+  const k = Math.max(1, rules.SHRINKAGE_K);
+  const unitRows: UnitMetaRow[] = [];
+
+  for (const [dsId, agg] of unitAggs.entries()) {
+    const ds = dsMap.get(dsId);
+    if (!ds) continue;
+    const totalFactionLists = listsCountByFaction.get(ds.faction_id) ?? scopedLists.length;
+    const totalUndefeated = undefeatedCountByFaction.get(ds.faction_id) ?? 0;
+    const fStat = factionStats.get(ds.faction_id);
+    const p0 = fStat && fStat.g > 0 ? fStat.w / fStat.g : factionBaseWinRate;
+
+    const rawWinRate = agg.games > 0 ? agg.wins / agg.games : p0;
+    const shrunkWinRate = (agg.wins + k * p0) / (agg.games + k);
+    const winDelta = shrunkWinRate - p0;
+
+    // 90% Beta-Posterior interval around shrunk win rate
+    const alphaPost = agg.wins + k * p0 + 1;
+    const betaPost = Math.max(0, agg.games - agg.wins) + k * (1 - p0) + 1;
+    const ci90Low = betaQuantile(0.05, alphaPost, betaPost) - p0;
+    const ci90High = betaQuantile(0.95, alphaPost, betaPost) - p0;
+
+    const dispositionBreakdown: UnitMetaRow['dispositionBreakdown'] = {};
+    let topDisp = '—';
+    let topDispLists = 0;
+
+    for (const [disp, st] of Object.entries(agg.byDisp)) {
+      const denom = dispListCounts.get(disp) ?? totalFactionLists;
+      const dispShrunk = (st.wins + k * p0) / (st.games + k);
+      dispositionBreakdown[disp] = {
+        lists: st.lists,
+        usage: denom > 0 ? st.lists / denom : 0,
+        games: st.games,
+        winDelta: dispShrunk - p0,
+      };
+      if (st.lists > topDispLists && disp !== 'Unbekannt') {
+        topDispLists = st.lists;
+        topDisp = disp;
+      }
+    }
+
+    const vsOppDisposition: UnitMetaRow['vsOppDisposition'] = {};
+    for (const [oppDisp, st] of Object.entries(agg.byOppDisp)) {
+      const oppShrunk = (st.wins + k * p0) / (st.games + k);
+      vsOppDisposition[oppDisp] = {
+        games: st.games,
+        winRate: st.games > 0 ? st.wins / st.games : p0,
+        winDelta: oppShrunk - p0,
+      };
+    }
+
+    unitRows.push({
+      datasheetId: dsId,
+      name: ds.name,
+      factionId: ds.faction_id,
+      factionName: ds.faction_name,
+      listsWithUnit: agg.listsWithUnit,
+      totalFactionLists,
+      usageRate: totalFactionLists > 0 ? agg.listsWithUnit / totalFactionLists : 0,
+      avgCountWhenTaken: agg.listsWithUnit > 0 ? agg.totalUnitEntries / agg.listsWithUnit : 0,
+      undefeatedListsCount: agg.undefeatedLists,
+      undefeatedRate: totalUndefeated > 0 ? agg.undefeatedLists / totalUndefeated : 0,
+      games: agg.games,
+      rawWinRate,
+      shrunkWinRate,
+      factionWinRate: p0,
+      winDelta,
+      ci90Low,
+      ci90High,
+      topDisposition: topDisp,
+      dispositionBreakdown,
+      vsOppDisposition,
+    });
+  }
+
+  unitRows.sort((a, b) => b.usageRate - a.usageRate);
+
+  // 2. Co-Occurrence (Lift) within faction
+  const coCounts = new Map<string, number>();
+  const unitListTotals = new Map<string, number>();
+
+  for (const l of scopedLists) {
+    const unitMap = unitsByList.get(l.id);
+    if (!unitMap) continue;
+    const ids = Array.from(unitMap.keys()).sort();
+    for (const id of ids) {
+      unitListTotals.set(id, (unitListTotals.get(id) ?? 0) + 1);
+    }
+    for (let i = 0; i < ids.length; i++) {
+      for (let j = i + 1; j < ids.length; j++) {
+        const key = `${ids[i]}|${ids[j]}`;
+        coCounts.set(key, (coCounts.get(key) ?? 0) + 1);
+      }
+    }
+  }
+
+  const coOccurrences: CoOccurrenceRow[] = [];
+  const minCo = Math.max(1, rules.MIN_COOCCURRENCE_LISTS);
+  for (const [pairKey, coLists] of coCounts.entries()) {
+    if (coLists < minCo) continue;
+    const [idA, idB] = pairKey.split('|');
+    const dsA = dsMap.get(idA);
+    const dsB = dsMap.get(idB);
+    if (!dsA || !dsB || dsA.faction_id !== dsB.faction_id) continue;
+    const nFaction = listsCountByFaction.get(dsA.faction_id) ?? scopedLists.length;
+    if (nFaction <= 0) continue;
+
+    const pA = (unitListTotals.get(idA) ?? 0) / nFaction;
+    const pB = (unitListTotals.get(idB) ?? 0) / nFaction;
+    const pAB = coLists / nFaction;
+    const lift = pA > 0 && pB > 0 ? pAB / (pA * pB) : 0;
+
+    coOccurrences.push({
+      unitAId: idA,
+      unitAName: dsA.name,
+      unitBId: idB,
+      unitBName: dsB.name,
+      coLists,
+      pA,
+      pB,
+      pAB,
+      lift,
+    });
+  }
+  coOccurrences.sort((a, b) => b.lift - a.lift);
+
+  // 3. Force Disposition summary & Disposition Pair Matrix (v_disposition_pairs)
+  const dispGames = new Map<string, { w: number; g: number }>();
+  const pairMap = new Map<string, { w: number; g: number; vpDiffSum: number }>();
+
+  for (const g of scopedGames) {
+    const selfList = listByPlayerKey.get(`${g.event_id}:${g.player_hash}`);
+    const oppList = listByPlayerKey.get(`${g.event_id}:${g.opp_hash}`);
+    const ownDisp = selfList?.disposition;
+    const oppDisp = oppList?.disposition;
+    const sc = g.result === 'WIN' ? 1 : g.result === 'DRAW' ? 0.5 : 0;
+
+    if (ownDisp) {
+      const cur = dispGames.get(ownDisp) ?? { w: 0, g: 0 };
+      cur.w += sc;
+      cur.g += 1;
+      dispGames.set(ownDisp, cur);
+    }
+
+    if (ownDisp && oppDisp) {
+      const key = `${ownDisp}|${oppDisp}`;
+      const cur = pairMap.get(key) ?? { w: 0, g: 0, vpDiffSum: 0 };
+      cur.w += sc;
+      cur.g += 1;
+      cur.vpDiffSum += g.score - g.opp_score;
+      pairMap.set(key, cur);
+    }
+  }
+
+  const dispositionSummary = FORCE_DISPOSITIONS.map((disp) => {
+    const cnt = dispListCounts.get(disp) ?? 0;
+    const gs = dispGames.get(disp) ?? { w: 0, g: 0 };
+    return {
+      disposition: disp,
+      lists: cnt,
+      share: scopedLists.length > 0 ? cnt / scopedLists.length : 0,
+      games: gs.g,
+      winRate: gs.g > 0 ? gs.w / gs.g : 0,
+    };
+  });
+
+  const dispositionPairs: DispositionPairCell[] = [];
+  for (const ownD of FORCE_DISPOSITIONS) {
+    for (const oppD of FORCE_DISPOSITIONS) {
+      const st = pairMap.get(`${ownD}|${oppD}`) ?? { w: 0, g: 0, vpDiffSum: 0 };
+      dispositionPairs.push({
+        ownDisposition: ownD,
+        oppDisposition: oppD,
+        games: st.g,
+        wins: st.w,
+        winRate: st.g > 0 ? st.w / st.g : 0,
+        avgVpDiff: st.g > 0 ? st.vpDiffSum / st.g : 0,
+      });
+    }
+  }
+
+  // 4. Weekly trends
+  const weekBuckets = new Map<string, { lists: number; unitCounts: Map<string, number> }>();
+  for (const l of scopedLists) {
+    const ev = validEventMap.get(l.event_id);
+    if (!ev) continue;
+    const wk = weekBucket(ev.start_date);
+    let b = weekBuckets.get(wk);
+    if (!b) {
+      b = { lists: 0, unitCounts: new Map() };
+      weekBuckets.set(wk, b);
+    }
+    b.lists += 1;
+    const uMap = unitsByList.get(l.id);
+    if (uMap) {
+      for (const dsId of uMap.keys()) {
+        b.unitCounts.set(dsId, (b.unitCounts.get(dsId) ?? 0) + 1);
+      }
+    }
+  }
+
+  const weeklyTrends: WeeklyTrendPoint[] = Array.from(weekBuckets.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([week, data]) => {
+      const unitUsage: Record<string, number> = {};
+      for (const [dsId, cnt] of data.unitCounts.entries()) {
+        unitUsage[dsId] = data.lists > 0 ? cnt / data.lists : 0;
+      }
+      return { week, totalLists: data.lists, unitUsage };
+    });
+
+  return {
+    filteredEventsCount: validEvents.length,
+    filteredListsCount: scopedLists.length,
+    filteredGamesCount: scopedGames.length,
+    factionBaseWinRate,
+    unitRows,
+    coOccurrences,
+    dispositionSummary,
+    dispositionPairs,
+    weeklyTrends,
+  };
+}
+
+/**
+ * Solves small linear system A x = b via Gaussian elimination with partial pivoting.
+ */
+function solveLinearSystem(A: number[][], b: number[]): number[] {
+  const n = b.length;
+  const M = A.map((row, i) => [...row, b[i]]);
+
+  for (let col = 0; col < n; col++) {
+    let pivotRow = col;
+    for (let r = col + 1; r < n; r++) {
+      if (Math.abs(M[r][col]) > Math.abs(M[pivotRow][col])) pivotRow = r;
+    }
+    [M[col], M[pivotRow]] = [M[pivotRow], M[col]];
+    const pivot = M[col][col];
+    if (Math.abs(pivot) < 1e-10) continue;
+
+    for (let c = col; c <= n; c++) M[col][c] /= pivot;
+    for (let r = 0; r < n; r++) {
+      if (r === col) continue;
+      const factor = M[r][col];
+      for (let c = col; c <= n; c++) M[r][c] -= factor * M[col][c];
+    }
+  }
+  return M.map((row) => row[n]);
+}
+
+/**
+ * Computes Mispricing scatter & OLS regression:
+ * usage ~ intercept + b1*efficiency + b2*durability + b3*oc + b4*move
+ * Returns all units with actual vs predicted usage and residuals.
+ */
+export function computeMispricingAnalysis(
+  datasheets: DatasheetFull[],
+  archetypes: TargetArchetype[],
+  events: TournamentEvent[],
+  participants: TournamentParticipant[],
+  lists: ArmyList[],
+  listUnits: ListUnit[],
+  games: TournamentGame[],
+  filter: MetaFilter,
+  rules: RulesConfig = DEFAULT_11TH_RULES
+): {
+  points: MispricingPoint[];
+  topOvervalued: MispricingPoint[];
+  topSleepers: MispricingPoint[];
+  rSquared: number;
+  coefficients: { intercept: number; efficiency: number; durability: number; oc: number; move: number };
+} {
+  // Compute meta-weighted offensive efficiency & durability across all datasheets
+  const metaWeights = computeMetaArchetypeWeights(archetypes, datasheets, listUnits);
+  const weightedTargets = buildWeightedTargets(
+    { scope: 'all', weighting: 'meta' },
+    archetypes,
+    datasheets,
+    metaWeights
+  );
+
+  const scopedDatasheets =
+    filter.factionId === 'ALL'
+      ? datasheets
+      : datasheets.filter((d) => d.faction_id === filter.factionId);
+
+  const mathRows = computeFactionRankings(
+    scopedDatasheets,
+    weightedTargets,
+    'both',
+    EMPTY_MODS,
+    DEFAULT_CTX,
+    rules
+  );
+
+  const meta = computeMetaAnalytics(
+    events,
+    participants,
+    lists,
+    listUnits,
+    games,
+    datasheets,
+    filter,
+    rules
+  );
+  const metaByDs = new Map(meta.unitRows.map((u) => [u.datasheetId, u]));
+
+  const rawPoints = mathRows
+    .filter((r) => r.hasKnownLoadout)
+    .map((r) => {
+      const mRow = metaByDs.get(r.datasheetId);
+      return {
+        datasheetId: r.datasheetId,
+        name: r.name,
+        factionId: r.factionId,
+        factionName: r.factionName,
+        pts: r.pts,
+        efficiency: r.efficiency,
+        durabilityPerPt: r.durabilityPerPt,
+        oc: r.oc,
+        move: r.m,
+        usageRate: mRow?.usageRate ?? 0,
+        winDelta: mRow?.winDelta ?? 0,
+        games: mRow?.games ?? 0,
+      };
+    });
+
+  // Fit OLS: y = usageRate, X = [1, efficiency, durabilityPerPt, oc, move]
+  const p = 5;
+  const XtX: number[][] = Array.from({ length: p }, () => new Array(p).fill(0));
+  const Xty: number[] = new Array(p).fill(0);
+
+  for (const pt of rawPoints) {
+    const x = [1, pt.efficiency, pt.durabilityPerPt, pt.oc, pt.move];
+    const y = pt.usageRate;
+    for (let i = 0; i < p; i++) {
+      Xty[i] += x[i] * y;
+      for (let j = 0; j < p; j++) {
+        XtX[i][j] += x[i] * x[j];
+      }
+    }
+  }
+  // Tiny ridge regularization (1e-6) for numerical stability if columns are collinear
+  for (let i = 1; i < p; i++) XtX[i][i] += 1e-6;
+
+  const beta = rawPoints.length >= p ? solveLinearSystem(XtX, Xty) : [0, 0, 0, 0, 0];
+
+  const meanY =
+    rawPoints.length > 0
+      ? rawPoints.reduce((s, pt) => s + pt.usageRate, 0) / rawPoints.length
+      : 0;
+  let ssTot = 0;
+  let ssRes = 0;
+
+  const points: MispricingPoint[] = rawPoints.map((pt) => {
+    const pred =
+      beta[0] +
+      beta[1] * pt.efficiency +
+      beta[2] * pt.durabilityPerPt +
+      beta[3] * pt.oc +
+      beta[4] * pt.move;
+    const clampedPred = Math.max(0, Math.min(1, pred));
+    const residual = pt.usageRate - clampedPred;
+    ssTot += (pt.usageRate - meanY) ** 2;
+    ssRes += residual ** 2;
+    return {
+      ...pt,
+      predictedUsage: clampedPred,
+      residual,
+    };
+  });
+
+  const rSquared = ssTot > 1e-9 ? Math.max(0, 1 - ssRes / ssTot) : 0;
+
+  // Positive residuals: played MORE than raw profile efficiency predicts (overvalued / strong intangibles)
+  const topOvervalued = [...points]
+    .sort((a, b) => b.residual - a.residual)
+    .slice(0, 10);
+
+  // Negative residuals: played LESS than raw profile efficiency predicts (potential sleepers overlooked by meta)
+  const topSleepers = [...points]
+    .sort((a, b) => a.residual - b.residual)
+    .slice(0, 10);
+
+  return {
+    points,
+    topOvervalued,
+    topSleepers,
+    rSquared,
+    coefficients: {
+      intercept: beta[0],
+      efficiency: beta[1],
+      durability: beta[2],
+      oc: beta[3],
+      move: beta[4],
+    },
+  };
+}

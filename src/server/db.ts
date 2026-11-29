@@ -1,0 +1,769 @@
+import Database from 'better-sqlite3';
+import fs from 'fs';
+import path from 'path';
+import {
+  ArmyList,
+  BootstrapPayload,
+  DatasheetAbility,
+  DatasheetCost,
+  DatasheetFull,
+  DatasheetModel,
+  DatasheetWeapon,
+  DefenseOverride,
+  Detachment,
+  Faction,
+  ListUnit,
+  NameAlias,
+  ParseIssue,
+  PointChangeMarker,
+  SnapshotInfo,
+  TargetArchetype,
+  TournamentEvent,
+  TournamentGame,
+  TournamentParticipant,
+  UnitLoadoutEntry,
+} from '../types/domain';
+import { ForceDisposition } from '../engine/rules';
+
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+export const RAW_WAHA_DIR = path.resolve(DATA_DIR, 'raw', 'wahapedia');
+export const RAW_HERALD_DIR = path.resolve(DATA_DIR, 'raw', 'herald');
+const DB_PATH = path.resolve(DATA_DIR, '40k.sqlite');
+
+let dbInstance: Database.Database | null = null;
+
+export function ensureDataDirs(): void {
+  fs.mkdirSync(RAW_WAHA_DIR, { recursive: true });
+  fs.mkdirSync(RAW_HERALD_DIR, { recursive: true });
+}
+
+export function getDb(): Database.Database {
+  if (dbInstance) return dbInstance;
+  ensureDataDirs();
+  const db = new Database(DB_PATH);
+  db.pragma('journal_mode = WAL');
+  db.pragma('foreign_keys = OFF');
+  initSchema(db);
+  dbInstance = db;
+  return db;
+}
+
+function initSchema(db: Database.Database): void {
+  db.exec(`
+    -- Snapshot metadata
+    CREATE TABLE IF NOT EXISTS snapshots_meta (
+      snapshot TEXT PRIMARY KEY,
+      source TEXT NOT NULL,
+      is_demo INTEGER NOT NULL DEFAULT 0,
+      imported_at TEXT NOT NULL
+    );
+
+    -- ===== Stammdaten (aus Wahapedia, je Snapshot; KEIN Regeltext) =====
+    CREATE TABLE IF NOT EXISTS factions (
+      snapshot TEXT NOT NULL,
+      id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      PRIMARY KEY (snapshot, id)
+    );
+
+    CREATE TABLE IF NOT EXISTS datasheets (
+      snapshot TEXT NOT NULL,
+      id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      faction_id TEXT NOT NULL,
+      role TEXT NOT NULL,
+      virtual TEXT NOT NULL DEFAULT '',
+      link TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (snapshot, id)
+    );
+
+    CREATE TABLE IF NOT EXISTS models (
+      snapshot TEXT NOT NULL,
+      datasheet_id TEXT NOT NULL,
+      line TEXT NOT NULL,
+      model TEXT NOT NULL,
+      m INTEGER NOT NULL,
+      t INTEGER NOT NULL,
+      sv INTEGER NOT NULL,
+      inv INTEGER,
+      inv_conditional INTEGER NOT NULL DEFAULT 0,
+      w INTEGER NOT NULL,
+      ld INTEGER NOT NULL,
+      oc INTEGER NOT NULL,
+      base_size TEXT NOT NULL DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS weapons (
+      snapshot TEXT NOT NULL,
+      datasheet_id TEXT NOT NULL,
+      line TEXT NOT NULL,
+      line_in_wargear TEXT NOT NULL,
+      name TEXT NOT NULL,
+      melee INTEGER NOT NULL,
+      range_in INTEGER NOT NULL,
+      bs_ws INTEGER,
+      s INTEGER NOT NULL,
+      ap INTEGER NOT NULL,
+      a_mean REAL NOT NULL,
+      a_min INTEGER NOT NULL,
+      a_max INTEGER NOT NULL,
+      a_dist TEXT NOT NULL,
+      a_raw TEXT NOT NULL DEFAULT '',
+      d_mean REAL NOT NULL,
+      d_min INTEGER NOT NULL,
+      d_max INTEGER NOT NULL,
+      d_dist TEXT NOT NULL,
+      d_raw TEXT NOT NULL DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS weapon_kw (
+      snapshot TEXT NOT NULL,
+      datasheet_id TEXT NOT NULL,
+      line TEXT NOT NULL,
+      line_in_wargear TEXT NOT NULL,
+      kw TEXT NOT NULL,
+      arg TEXT,
+      num INTEGER
+    );
+
+    CREATE TABLE IF NOT EXISTS costs (
+      snapshot TEXT NOT NULL,
+      datasheet_id TEXT NOT NULL,
+      line TEXT NOT NULL,
+      description TEXT NOT NULL,
+      models INTEGER NOT NULL,
+      pts INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS keywords (
+      snapshot TEXT NOT NULL,
+      datasheet_id TEXT NOT NULL,
+      keyword TEXT NOT NULL,
+      model TEXT NOT NULL DEFAULT '',
+      is_faction_keyword TEXT NOT NULL DEFAULT 'false'
+    );
+
+    CREATE TABLE IF NOT EXISTS abilities (
+      snapshot TEXT NOT NULL,
+      datasheet_id TEXT NOT NULL,
+      line TEXT NOT NULL,
+      model TEXT NOT NULL DEFAULT '',
+      name TEXT NOT NULL,
+      type TEXT NOT NULL DEFAULT '',
+      parameter TEXT NOT NULL DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS detachments (
+      snapshot TEXT NOT NULL,
+      id TEXT NOT NULL,
+      faction_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      type TEXT NOT NULL DEFAULT '',
+      force_disposition TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (snapshot, id)
+    );
+
+    CREATE TABLE IF NOT EXISTS parse_issues (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      snapshot TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      datasheet_id TEXT NOT NULL,
+      line TEXT NOT NULL,
+      sub TEXT NOT NULL,
+      detail TEXT NOT NULL
+    );
+
+    -- ===== Manuell gepflegt =====
+    CREATE TABLE IF NOT EXISTS unit_loadouts (
+      datasheet_id TEXT NOT NULL,
+      unit_size INTEGER NOT NULL,
+      weapon_line TEXT NOT NULL,
+      weapon_line_in_wargear TEXT NOT NULL,
+      count INTEGER NOT NULL,
+      source TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS defense_overrides (
+      datasheet_id TEXT PRIMARY KEY,
+      fnp INTEGER,
+      damage_reduction INTEGER NOT NULL DEFAULT 0,
+      wound_mod INTEGER NOT NULL DEFAULT 0,
+      hit_mod INTEGER NOT NULL DEFAULT 0,
+      note TEXT NOT NULL DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS name_aliases (
+      source TEXT NOT NULL,
+      raw_name TEXT NOT NULL,
+      datasheet_id TEXT,
+      confirmed INTEGER NOT NULL DEFAULT 0,
+      match_score REAL NOT NULL DEFAULT 0,
+      faction_id TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (source, raw_name)
+    );
+
+    CREATE TABLE IF NOT EXISTS detachment_aliases (
+      source TEXT NOT NULL,
+      raw_slug TEXT NOT NULL,
+      detachment_id TEXT NOT NULL,
+      faction_id TEXT NOT NULL,
+      PRIMARY KEY (source, raw_slug)
+    );
+
+    CREATE TABLE IF NOT EXISTS target_archetypes (
+      id TEXT PRIMARY KEY,
+      label TEXT NOT NULL,
+      t INTEGER NOT NULL,
+      sv INTEGER NOT NULL,
+      inv INTEGER,
+      w INTEGER NOT NULL,
+      fnp INTEGER,
+      damage_reduction INTEGER NOT NULL DEFAULT 0,
+      models INTEGER NOT NULL,
+      keywords TEXT NOT NULL,
+      pts_per_model REAL NOT NULL,
+      weight_manual REAL NOT NULL
+    );
+
+    -- ===== Turniere (quellenübergreifend, keine Klarnamen) =====
+    CREATE TABLE IF NOT EXISTS events (
+      id TEXT PRIMARY KEY,
+      source TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      country TEXT NOT NULL,
+      start_date TEXT NOT NULL,
+      players INTEGER NOT NULL,
+      rounds INTEGER NOT NULL,
+      concluded INTEGER NOT NULL,
+      list_coverage REAL NOT NULL,
+      fetched_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS participants (
+      event_id TEXT NOT NULL,
+      player_hash TEXT NOT NULL,
+      faction_id TEXT NOT NULL,
+      detachment_id TEXT NOT NULL,
+      placement INTEGER NOT NULL,
+      wins INTEGER NOT NULL,
+      losses INTEGER NOT NULL,
+      draws INTEGER NOT NULL,
+      top_cut INTEGER NOT NULL DEFAULT 0,
+      dropped INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (event_id, player_hash)
+    );
+
+    CREATE TABLE IF NOT EXISTS lists (
+      id TEXT PRIMARY KEY,
+      event_id TEXT NOT NULL,
+      player_hash TEXT NOT NULL,
+      raw_text TEXT NOT NULL,
+      faction_id TEXT NOT NULL,
+      detachment_id TEXT NOT NULL,
+      disposition TEXT NOT NULL DEFAULT '',
+      total_pts INTEGER NOT NULL,
+      parse_status TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS list_units (
+      list_id TEXT NOT NULL,
+      datasheet_id TEXT NOT NULL,
+      models INTEGER NOT NULL,
+      pts INTEGER NOT NULL,
+      wargear TEXT NOT NULL DEFAULT '{}',
+      enhancement TEXT NOT NULL DEFAULT '',
+      is_warlord INTEGER NOT NULL DEFAULT 0,
+      match_score REAL NOT NULL DEFAULT 100
+    );
+
+    CREATE TABLE IF NOT EXISTS games (
+      event_id TEXT NOT NULL,
+      round INTEGER NOT NULL,
+      player_hash TEXT NOT NULL,
+      opp_hash TEXT NOT NULL,
+      result TEXT NOT NULL,
+      score INTEGER NOT NULL,
+      opp_score INTEGER NOT NULL
+    );
+
+    -- View v_disposition_pairs (Spec Teil 4)
+    CREATE VIEW IF NOT EXISTS v_disposition_pairs AS
+    SELECT
+      l1.disposition AS own_disposition,
+      l2.disposition AS opp_disposition,
+      COUNT(*) AS games,
+      AVG(CASE g.result WHEN 'WIN' THEN 1.0 WHEN 'DRAW' THEN 0.5 ELSE 0.0 END) AS win_rate
+    FROM games g
+    JOIN lists l1 ON l1.event_id = g.event_id AND l1.player_hash = g.player_hash
+    JOIN lists l2 ON l2.event_id = g.event_id AND l2.player_hash = g.opp_hash
+    WHERE l1.disposition <> '' AND l2.disposition <> ''
+    GROUP BY l1.disposition, l2.disposition;
+
+    CREATE INDEX IF NOT EXISTS idx_ds_snap ON datasheets(snapshot, faction_id);
+    CREATE INDEX IF NOT EXISTS idx_models_snap ON models(snapshot, datasheet_id);
+    CREATE INDEX IF NOT EXISTS idx_weapons_snap ON weapons(snapshot, datasheet_id);
+    CREATE INDEX IF NOT EXISTS idx_costs_snap ON costs(snapshot, datasheet_id);
+    CREATE INDEX IF NOT EXISTS idx_kw_snap ON keywords(snapshot, datasheet_id);
+    CREATE INDEX IF NOT EXISTS idx_lists_event ON lists(event_id, faction_id);
+    CREATE INDEX IF NOT EXISTS idx_lu_list ON list_units(list_id);
+    CREATE INDEX IF NOT EXISTS idx_games_event ON games(event_id, player_hash);
+  `);
+}
+
+function inferFnpFromAbilities(abilities: DatasheetAbility[]): number | null {
+  let best: number | null = null;
+  for (const ab of abilities) {
+    const name = ab.name.toLowerCase();
+    if (name.includes('feel no pain')) {
+      const m = `${ab.name} ${ab.parameter}`.match(/([2-6])\+/);
+      if (m) {
+        const val = Number(m[1]);
+        best = best === null ? val : Math.min(best, val);
+      }
+    }
+  }
+  return best;
+}
+
+function inferDrFromAbilities(abilities: DatasheetAbility[]): number {
+  let dr = 0;
+  for (const ab of abilities) {
+    const combined = `${ab.name} ${ab.parameter}`.toLowerCase();
+    if (
+      combined.includes('damage reduction') ||
+      combined.includes('duty eternal') ||
+      combined.includes('necrodermis') ||
+      combined.includes('-1 damage') ||
+      combined.includes('−1 damage')
+    ) {
+      dr = Math.max(dr, 1);
+    }
+  }
+  return dr;
+}
+
+export function purgeDemoSnapshots(db: Database.Database = getDb()): number {
+  const demoSnaps = db
+    .prepare(`SELECT snapshot FROM snapshots_meta WHERE is_demo = 1`)
+    .all() as Array<{ snapshot: string }>;
+  if (demoSnaps.length === 0) return 0;
+
+  const snapTables = [
+    'factions',
+    'datasheets',
+    'models',
+    'weapons',
+    'weapon_kw',
+    'costs',
+    'keywords',
+    'abilities',
+    'detachments',
+    'parse_issues',
+    'snapshots_meta',
+  ];
+  for (const row of demoSnaps) {
+    for (const tbl of snapTables) {
+      db.prepare(`DELETE FROM ${tbl} WHERE snapshot = ?`).run(row.snapshot);
+    }
+  }
+  // Remove orphaned seeded loadouts that no longer match any datasheet in remaining snapshots
+  db.prepare(
+    `DELETE FROM unit_loadouts
+     WHERE source <> 'manual'
+       AND datasheet_id NOT IN (SELECT DISTINCT id FROM datasheets)`
+  ).run();
+
+  return demoSnaps.length;
+}
+
+export function purgeDemoTournaments(db: Database.Database = getDb()): number {
+  const demoEvents = db
+    .prepare(`SELECT id FROM events WHERE source = 'demo'`)
+    .all() as Array<{ id: string }>;
+  if (demoEvents.length === 0) return 0;
+
+  for (const ev of demoEvents) {
+    db.prepare(
+      `DELETE FROM list_units WHERE list_id IN (SELECT id FROM lists WHERE event_id = ?)`
+    ).run(ev.id);
+    db.prepare(`DELETE FROM lists WHERE event_id = ?`).run(ev.id);
+    db.prepare(`DELETE FROM participants WHERE event_id = ?`).run(ev.id);
+    db.prepare(`DELETE FROM games WHERE event_id = ?`).run(ev.id);
+    db.prepare(`DELETE FROM events WHERE id = ?`).run(ev.id);
+  }
+  return demoEvents.length;
+}
+
+export function clearAllDemoData(): { removedSnapshots: number; removedEvents: number } {
+  const db = getDb();
+  let removedSnapshots = 0;
+  let removedEvents = 0;
+  const tx = db.transaction(() => {
+    removedSnapshots = purgeDemoSnapshots(db);
+    removedEvents = purgeDemoTournaments(db);
+  });
+  tx();
+  return { removedSnapshots, removedEvents };
+}
+
+export function getBootstrapPayload(requestedSnapshot?: string): BootstrapPayload {
+  const db = getDb();
+
+  const snapshotRows = db
+    .prepare(
+      `SELECT sm.snapshot, sm.source, sm.is_demo, sm.imported_at,
+        (SELECT COUNT(*) FROM datasheets d WHERE d.snapshot = sm.snapshot) AS ds_cnt,
+        (SELECT COUNT(*) FROM weapons w WHERE w.snapshot = sm.snapshot) AS w_cnt,
+        (SELECT COUNT(*) FROM parse_issues pi WHERE pi.snapshot = sm.snapshot) AS pi_cnt
+      FROM snapshots_meta sm
+      ORDER BY sm.is_demo ASC, sm.snapshot DESC`
+    )
+    .all() as Array<{
+    snapshot: string;
+    source: string;
+    is_demo: number;
+    imported_at: string;
+    ds_cnt: number;
+    w_cnt: number;
+    pi_cnt: number;
+  }>;
+
+  const snapshots: SnapshotInfo[] = snapshotRows.map((r) => ({
+    snapshot: r.snapshot,
+    source: r.source,
+    isDemo: Boolean(r.is_demo),
+    datasheetsCount: r.ds_cnt,
+    weaponsCount: r.w_cnt,
+    parseIssuesCount: r.pi_cnt,
+    importedAt: r.imported_at,
+  }));
+
+  const activeSnapshot =
+    (requestedSnapshot && snapshots.some((s) => s.snapshot === requestedSnapshot)
+      ? requestedSnapshot
+      : snapshots[0]?.snapshot) ?? '';
+
+  const factions = db
+    .prepare(`SELECT snapshot, id, name FROM factions WHERE snapshot = ? ORDER BY name`)
+    .all(activeSnapshot) as Faction[];
+
+  const factionNameMap = new Map(factions.map((f) => [f.id, f.name]));
+
+  const detachments = db
+    .prepare(
+      `SELECT snapshot, id, faction_id, name, type, force_disposition FROM detachments WHERE snapshot = ? ORDER BY name`
+    )
+    .all(activeSnapshot) as Detachment[];
+
+  const dsRows = db
+    .prepare(
+      `SELECT snapshot, id, name, faction_id, role, virtual, link FROM datasheets WHERE snapshot = ? ORDER BY name`
+    )
+    .all(activeSnapshot) as Array<{
+    snapshot: string;
+    id: string;
+    name: string;
+    faction_id: string;
+    role: string;
+    virtual: string;
+    link: string;
+  }>;
+
+  const modelRows = db
+    .prepare(`SELECT * FROM models WHERE snapshot = ?`)
+    .all(activeSnapshot) as Array<Omit<DatasheetModel, 'inv_conditional'> & { inv_conditional: number }>;
+
+  const weaponRows = db
+    .prepare(`SELECT * FROM weapons WHERE snapshot = ?`)
+    .all(activeSnapshot) as Array<{
+    snapshot: string;
+    datasheet_id: string;
+    line: string;
+    line_in_wargear: string;
+    name: string;
+    melee: number;
+    range_in: number;
+    bs_ws: number | null;
+    s: number;
+    ap: number;
+    a_mean: number;
+    a_min: number;
+    a_max: number;
+    a_dist: string;
+    a_raw: string;
+    d_mean: number;
+    d_min: number;
+    d_max: number;
+    d_dist: string;
+    d_raw: string;
+  }>;
+
+  const wkwRows = db
+    .prepare(`SELECT * FROM weapon_kw WHERE snapshot = ?`)
+    .all(activeSnapshot) as Array<{
+    datasheet_id: string;
+    line: string;
+    line_in_wargear: string;
+    kw: string;
+    arg: string | null;
+    num: number | null;
+  }>;
+
+  const costRows = db
+    .prepare(`SELECT * FROM costs WHERE snapshot = ? ORDER BY models ASC`)
+    .all(activeSnapshot) as DatasheetCost[];
+
+  const kwRows = db
+    .prepare(`SELECT datasheet_id, keyword FROM keywords WHERE snapshot = ?`)
+    .all(activeSnapshot) as Array<{ datasheet_id: string; keyword: string }>;
+
+  const abilityRows = db
+    .prepare(`SELECT * FROM abilities WHERE snapshot = ?`)
+    .all(activeSnapshot) as DatasheetAbility[];
+
+  const loadoutRows = db
+    .prepare(`SELECT * FROM unit_loadouts`)
+    .all() as UnitLoadoutEntry[];
+
+  const defOverrideRows = db
+    .prepare(`SELECT * FROM defense_overrides`)
+    .all() as DefenseOverride[];
+
+  const defOverrideMap = new Map(defOverrideRows.map((d) => [d.datasheet_id, d]));
+
+  // Group child rows by datasheet_id
+  const modelsByDs = new Map<string, DatasheetModel[]>();
+  for (const m of modelRows) {
+    const arr = modelsByDs.get(m.datasheet_id) ?? [];
+    arr.push({ ...m, inv_conditional: Boolean(m.inv_conditional) });
+    modelsByDs.set(m.datasheet_id, arr);
+  }
+
+  const wkwByKey = new Map<string, Array<{ kw: string; arg: string | null; num: number | null }>>();
+  for (const k of wkwRows) {
+    const key = `${k.datasheet_id}|${k.line}|${k.line_in_wargear}`;
+    const arr = wkwByKey.get(key) ?? [];
+    arr.push({ kw: k.kw, arg: k.arg, num: k.num });
+    wkwByKey.set(key, arr);
+  }
+
+  const weaponsByDs = new Map<string, DatasheetWeapon[]>();
+  for (const w of weaponRows) {
+    const arr = weaponsByDs.get(w.datasheet_id) ?? [];
+    const key = `${w.datasheet_id}|${w.line}|${w.line_in_wargear}`;
+    arr.push({
+      snapshot: w.snapshot,
+      datasheet_id: w.datasheet_id,
+      line: w.line,
+      line_in_wargear: w.line_in_wargear,
+      name: w.name,
+      melee: Boolean(w.melee),
+      range_in: w.range_in,
+      bs_ws: w.bs_ws,
+      s: w.s,
+      ap: w.ap,
+      a_mean: w.a_mean,
+      a_min: w.a_min,
+      a_max: w.a_max,
+      a_dist: JSON.parse(w.a_dist),
+      a_raw: w.a_raw || String(w.a_mean),
+      d_mean: w.d_mean,
+      d_min: w.d_min,
+      d_max: w.d_max,
+      d_dist: JSON.parse(w.d_dist),
+      d_raw: w.d_raw || String(w.d_mean),
+      keywords: wkwByKey.get(key) ?? [],
+    });
+    weaponsByDs.set(w.datasheet_id, arr);
+  }
+
+  const costsByDs = new Map<string, DatasheetCost[]>();
+  for (const c of costRows) {
+    const arr = costsByDs.get(c.datasheet_id) ?? [];
+    arr.push(c);
+    costsByDs.set(c.datasheet_id, arr);
+  }
+
+  const kwsByDs = new Map<string, string[]>();
+  for (const k of kwRows) {
+    const arr = kwsByDs.get(k.datasheet_id) ?? [];
+    if (!arr.includes(k.keyword)) arr.push(k.keyword);
+    kwsByDs.set(k.datasheet_id, arr);
+  }
+
+  const absByDs = new Map<string, DatasheetAbility[]>();
+  for (const a of abilityRows) {
+    const arr = absByDs.get(a.datasheet_id) ?? [];
+    arr.push(a);
+    absByDs.set(a.datasheet_id, arr);
+  }
+
+  const loadoutsByDs = new Map<string, UnitLoadoutEntry[]>();
+  for (const l of loadoutRows) {
+    const arr = loadoutsByDs.get(l.datasheet_id) ?? [];
+    arr.push(l);
+    loadoutsByDs.set(l.datasheet_id, arr);
+  }
+
+  const datasheets: DatasheetFull[] = dsRows.map((d) => {
+    const abs = absByDs.get(d.id) ?? [];
+    return {
+      ...d,
+      faction_name: factionNameMap.get(d.faction_id) ?? d.faction_id,
+      models: modelsByDs.get(d.id) ?? [],
+      weapons: weaponsByDs.get(d.id) ?? [],
+      costs: costsByDs.get(d.id) ?? [],
+      keywords: kwsByDs.get(d.id) ?? [],
+      abilities: abs,
+      loadouts: loadoutsByDs.get(d.id) ?? [],
+      defenseOverride: defOverrideMap.get(d.id) ?? null,
+      inferredFnp: inferFnpFromAbilities(abs),
+      inferredDr: inferDrFromAbilities(abs),
+    };
+  });
+
+  const archetypesRaw = db
+    .prepare(`SELECT * FROM target_archetypes ORDER BY t ASC, w ASC`)
+    .all() as Array<Omit<TargetArchetype, 'keywords'> & { keywords: string }>;
+  const archetypes: TargetArchetype[] = archetypesRaw.map((a) => ({
+    ...a,
+    keywords: JSON.parse(a.keywords),
+  }));
+
+  const parseIssues = db
+    .prepare(`SELECT * FROM parse_issues WHERE snapshot = ? ORDER BY id DESC LIMIT 200`)
+    .all(activeSnapshot) as ParseIssue[];
+
+  const nameAliasesRaw = db
+    .prepare(`SELECT * FROM name_aliases ORDER BY confirmed ASC, match_score DESC`)
+    .all() as Array<Omit<NameAlias, 'confirmed'> & { confirmed: number }>;
+  const nameAliases: NameAlias[] = nameAliasesRaw.map((a) => ({
+    ...a,
+    confirmed: Boolean(a.confirmed),
+  }));
+
+  const eventsRaw = db
+    .prepare(`SELECT * FROM events ORDER BY start_date DESC`)
+    .all() as Array<Omit<TournamentEvent, 'concluded'> & { concluded: number }>;
+  const hasRealEvents = eventsRaw.some((e) => e.source !== 'demo');
+  const events: TournamentEvent[] = eventsRaw
+    .filter((e) => !hasRealEvents || e.source !== 'demo')
+    .map((e) => ({
+      ...e,
+      concluded: Boolean(e.concluded),
+    }));
+  const activeEventIds = new Set(events.map((e) => e.id));
+
+  const participantsRaw = db
+    .prepare(`SELECT * FROM participants`)
+    .all() as Array<
+    Omit<TournamentParticipant, 'top_cut' | 'dropped'> & { top_cut: number; dropped: number }
+  >;
+  const participants: TournamentParticipant[] = participantsRaw
+    .filter((p) => activeEventIds.has(p.event_id))
+    .map((p) => ({
+      ...p,
+      top_cut: Boolean(p.top_cut),
+      dropped: Boolean(p.dropped),
+    }));
+
+  const listsRaw = db.prepare(`SELECT * FROM lists`).all() as Array<
+    Omit<ArmyList, 'disposition'> & { disposition: string }
+  >;
+  const lists: ArmyList[] = listsRaw
+    .filter((l) => activeEventIds.has(l.event_id))
+    .map((l) => ({
+      ...l,
+      disposition: (l.disposition as ForceDisposition | '') || '',
+    }));
+  const activeListIds = new Set(lists.map((l) => l.id));
+
+  const listUnitsRaw = db.prepare(`SELECT * FROM list_units`).all() as Array<
+    Omit<ListUnit, 'wargear' | 'is_warlord'> & { wargear: string; is_warlord: number }
+  >;
+  const listUnits: ListUnit[] = listUnitsRaw
+    .filter((lu) => activeListIds.has(lu.list_id))
+    .map((lu) => ({
+      ...lu,
+      wargear: JSON.parse(lu.wargear || '{}'),
+      is_warlord: Boolean(lu.is_warlord),
+    }));
+
+  const games = (db.prepare(`SELECT * FROM games`).all() as TournamentGame[]).filter((g) =>
+    activeEventIds.has(g.event_id)
+  );
+
+  // Compute point change markers across consecutive snapshots (never mixing demo and real snapshots)
+  const pointChanges: PointChangeMarker[] = [];
+  const activeSnapMeta = snapshots.find((s) => s.snapshot === activeSnapshot);
+  const comparableSnaps = snapshots
+    .filter((s) => !activeSnapMeta || s.isDemo === activeSnapMeta.isDemo)
+    .sort((a, b) => a.snapshot.localeCompare(b.snapshot));
+  if (comparableSnaps.length >= 2) {
+    for (let i = 1; i < comparableSnaps.length; i++) {
+      const prevSnap = comparableSnaps[i - 1].snapshot;
+      const currSnap = comparableSnaps[i].snapshot;
+      const diffs = db
+        .prepare(
+          `SELECT c2.datasheet_id, d2.name AS datasheet_name, c1.pts AS old_pts, c2.pts AS new_pts
+           FROM costs c2
+           JOIN costs c1 ON c1.datasheet_id = c2.datasheet_id AND c1.models = c2.models AND c1.snapshot = ?
+           JOIN datasheets d2 ON d2.id = c2.datasheet_id AND d2.snapshot = c2.snapshot
+           WHERE c2.snapshot = ? AND c1.pts <> c2.pts
+           GROUP BY c2.datasheet_id`
+        )
+        .all(prevSnap, currSnap) as Array<{
+        datasheet_id: string;
+        datasheet_name: string;
+        old_pts: number;
+        new_pts: number;
+      }>;
+      const dateMatch = currSnap.match(/\d{4}-\d{2}-\d{2}/);
+      const date = dateMatch ? dateMatch[0] : currSnap.slice(0, 10);
+      for (const diff of diffs) {
+        pointChanges.push({
+          snapshot: currSnap,
+          date,
+          datasheet_id: diff.datasheet_id,
+          datasheet_name: diff.datasheet_name,
+          old_pts: diff.old_pts,
+          new_pts: diff.new_pts,
+        });
+      }
+    }
+  }
+
+  const lastHeraldRow = db
+    .prepare(`SELECT MAX(fetched_at) AS ts FROM events WHERE source = 'herald'`)
+    .get() as { ts: string | null };
+
+  const lastWahaRow = db
+    .prepare(`SELECT MAX(imported_at) AS ts FROM snapshots_meta WHERE source LIKE '%wahapedia%'`)
+    .get() as { ts: string | null };
+
+  return {
+    activeSnapshot,
+    snapshots,
+    factions,
+    detachments,
+    datasheets,
+    archetypes,
+    parseIssues,
+    nameAliases,
+    events,
+    participants,
+    lists,
+    listUnits,
+    games,
+    pointChanges,
+    metaStatus: {
+      heraldConfigured: Boolean(process.env.HERALD_USER && process.env.HERALD_PASS),
+      lastHeraldSync: lastHeraldRow?.ts ?? null,
+      lastWahapediaSync: lastWahaRow?.ts ?? null,
+      totalEvents: events.length,
+      totalLists: lists.length,
+      totalGames: games.length,
+    },
+  };
+}

@@ -1,0 +1,674 @@
+import React, { useMemo, useState } from 'react';
+import {
+  CartesianGrid,
+  Legend,
+  Line,
+  LineChart,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { Info } from 'lucide-react';
+import { FORCE_DISPOSITIONS, RulesConfig } from '../engine/rules';
+import { computeMetaAnalytics, MetaFilter, UnitMetaRow } from '../analytics/meta';
+import {
+  ArmyList,
+  DatasheetFull,
+  ListUnit,
+  PointChangeMarker,
+  TournamentEvent,
+  TournamentGame,
+  TournamentParticipant,
+} from '../types/domain';
+
+interface MetaViewProps {
+  activeFactionId: string;
+  events: TournamentEvent[];
+  participants: TournamentParticipant[];
+  lists: ArmyList[];
+  listUnits: ListUnit[];
+  games: TournamentGame[];
+  datasheets: DatasheetFull[];
+  pointChanges: PointChangeMarker[];
+  rules: RulesConfig;
+  onSelectUnit: (datasheetId: string) => void;
+}
+
+const LINE_COLORS = ['#F59E0B', '#10B981', '#38BDF8', '#A78BFA', '#FB7185'];
+
+export const MetaView: React.FC<MetaViewProps> = ({
+  activeFactionId,
+  events,
+  participants,
+  lists,
+  listUnits,
+  games,
+  datasheets,
+  pointChanges,
+  rules,
+  onSelectUnit,
+}) => {
+  const [subTab, setSubTab] = useState<'units' | 'lift' | 'dispositions' | 'trends'>('units');
+  const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null);
+
+  const [filter, setFilter] = useState<Omit<MetaFilter, 'factionId'>>({
+    startDate: '2026-09-01',
+    endDate: '2026-12-31',
+    minPlayers: 16,
+    minRounds: 5,
+    minListCoverage: 0.8,
+    country: 'ALL',
+    onlyUndefeated: false,
+    onlyTopCut: false,
+    excludeMirrors: true,
+  });
+
+  const [minCoLists, setMinCoLists] = useState<number>(rules.MIN_COOCCURRENCE_LISTS);
+
+  const countries = useMemo(() => {
+    const s = new Set(events.map((e) => e.country));
+    return ['ALL', ...Array.from(s).sort()];
+  }, [events]);
+
+  const effectiveRules = useMemo(
+    () => ({ ...rules, MIN_COOCCURRENCE_LISTS: minCoLists }),
+    [rules, minCoLists]
+  );
+
+  const meta = useMemo(
+    () =>
+      computeMetaAnalytics(
+        events,
+        participants,
+        lists,
+        listUnits,
+        games,
+        datasheets,
+        { ...filter, factionId: activeFactionId },
+        effectiveRules
+      ),
+    [events, participants, lists, listUnits, games, datasheets, filter, activeFactionId, effectiveRules]
+  );
+
+  const inspectedUnit: UnitMetaRow | null = useMemo(() => {
+    if (!selectedUnitId) return meta.unitRows[0] ?? null;
+    return meta.unitRows.find((u) => u.datasheetId === selectedUnitId) ?? meta.unitRows[0] ?? null;
+  }, [selectedUnitId, meta.unitRows]);
+
+  // Top 5 units for weekly trend chart
+  const topTrendUnits = useMemo(() => meta.unitRows.slice(0, 5), [meta.unitRows]);
+
+  const trendChartData = useMemo(() => {
+    return meta.weeklyTrends.map((wt) => {
+      const row: Record<string, string | number> = { week: wt.week };
+      for (const u of topTrendUnits) {
+        row[u.name] = Number(((wt.unitUsage[u.datasheetId] ?? 0) * 100).toFixed(1));
+      }
+      return row;
+    });
+  }, [meta.weeklyTrends, topTrendUnits]);
+
+  // Unique point change dates that fall in our trend range
+  const pointChangeWeeks = useMemo(() => {
+    const seen = new Set<string>();
+    const out: Array<{ week: string; label: string }> = [];
+    for (const pc of pointChanges) {
+      // Snap to nearest trend week
+      const matchWeek = meta.weeklyTrends.find((wt) => wt.week >= pc.date)?.week ?? meta.weeklyTrends[0]?.week;
+      if (matchWeek && !seen.has(matchWeek)) {
+        seen.add(matchWeek);
+        out.push({ week: matchWeek, label: `Punkte-Update (${pc.date})` });
+      }
+    }
+    return out;
+  }, [pointChanges, meta.weeklyTrends]);
+
+  return (
+    <div className="space-y-5">
+      {/* Filter Bar */}
+      <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg p-4 space-y-3">
+        <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
+          <label className="space-y-1">
+            <span className="text-xs text-[#8C9DB5]">Von Datum</span>
+            <input
+              type="date"
+              value={filter.startDate}
+              onChange={(e) => setFilter({ ...filter, startDate: e.target.value })}
+              className="w-full bg-[#0B111B] border border-[#253347] rounded px-2.5 py-1.5 text-xs font-mono text-[#E6EDF5]"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-xs text-[#8C9DB5]">Bis Datum</span>
+            <input
+              type="date"
+              value={filter.endDate}
+              onChange={(e) => setFilter({ ...filter, endDate: e.target.value })}
+              className="w-full bg-[#0B111B] border border-[#253347] rounded px-2.5 py-1.5 text-xs font-mono text-[#E6EDF5]"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-xs text-[#8C9DB5]">Min. Spieler</span>
+            <input
+              type="number"
+              min={4}
+              max={200}
+              value={filter.minPlayers}
+              onChange={(e) => setFilter({ ...filter, minPlayers: Number(e.target.value) })}
+              className="w-full bg-[#0B111B] border border-[#253347] rounded px-2.5 py-1.5 text-xs font-mono text-[#E6EDF5]"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-xs text-[#8C9DB5]">Min. Runden</span>
+            <input
+              type="number"
+              min={1}
+              max={10}
+              value={filter.minRounds}
+              onChange={(e) => setFilter({ ...filter, minRounds: Number(e.target.value) })}
+              className="w-full bg-[#0B111B] border border-[#253347] rounded px-2.5 py-1.5 text-xs font-mono text-[#E6EDF5]"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-xs text-[#8C9DB5]">Min. List-Coverage</span>
+            <input
+              type="number"
+              step={0.05}
+              min={0}
+              max={1}
+              value={filter.minListCoverage}
+              onChange={(e) => setFilter({ ...filter, minListCoverage: Number(e.target.value) })}
+              className="w-full bg-[#0B111B] border border-[#253347] rounded px-2.5 py-1.5 text-xs font-mono text-[#E6EDF5]"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-xs text-[#8C9DB5]">Land</span>
+            <select
+              value={filter.country}
+              onChange={(e) => setFilter({ ...filter, country: e.target.value })}
+              className="w-full bg-[#0B111B] border border-[#253347] rounded px-2.5 py-1.5 text-xs text-[#E6EDF5]"
+            >
+              {countries.map((c) => (
+                <option key={c} value={c}>
+                  {c === 'ALL' ? 'Alle Länder' : c}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#1F2A3C]">
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                ['onlyUndefeated', 'Nur ungeschlagene Listen (0 Niederlagen)'],
+                ['onlyTopCut', 'Nur Top-Cut'],
+                ['excludeMirrors', 'Spiegelmatches ausschließen'],
+              ] as Array<[keyof typeof filter, string]>
+            ).map(([key, label]) => {
+              const active = Boolean(filter[key]);
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setFilter({ ...filter, [key]: !active })}
+                  className={`px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-amber-500/20 border-amber-500/70 text-amber-200 font-medium'
+                      : 'bg-[#0B111B] border-[#1F2A3C] text-[#94A3B8] hover:text-[#E6EDF5]'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="text-xs font-mono tabular-nums text-[#8C9DB5]">
+            {meta.filteredEventsCount} Events · {meta.filteredListsCount} Listen · {meta.filteredGamesCount} Spiele · Basis-WR{' '}
+            <span className="text-[#E6EDF5] font-semibold">
+              {(meta.factionBaseWinRate * 100).toFixed(1)} %
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Methodological correlation disclaimer (Spec 7.3) */}
+      <div className="flex items-start gap-2.5 px-4 py-2.5 bg-[#111827] border border-[#1F2A3C] rounded-lg text-xs text-[#94A3B8]">
+        <Info className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+        <span>
+          Hinweis: Win-Delta ist eine statistische Korrelation (Empirical-Bayes-Shrinkage mit{' '}
+          <span className="font-mono text-[#E6EDF5]">k = {rules.SHRINKAGE_K}</span> und 90-%-Beta-Posterior-Intervall). Ein sehr starker Spieler mit einer Nischen-Einheit kann den Wert verzerren.
+        </span>
+      </div>
+
+      {/* Sub-Navigation */}
+      <div className="flex items-center gap-1 bg-[#111827] p-1 rounded-lg border border-[#1F2A3C] w-fit">
+        {(
+          [
+            ['units', 'Usage & Win-Delta'],
+            ['lift', 'Ko-Okkurrenz (Lift)'],
+            ['dispositions', 'Force Dispositions & Paare'],
+            ['trends', 'Wochen-Trends'],
+          ] as Array<[typeof subTab, string]>
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setSubTab(id)}
+            className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              subTab === id
+                ? 'bg-amber-500 text-[#0B111B] font-semibold'
+                : 'text-[#94A3B8] hover:text-[#E6EDF5]'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {/* TAB 1: Usage & Win-Delta */}
+      {subTab === 'units' && (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+          <div className="xl:col-span-8 bg-[#111827] border border-[#1F2A3C] rounded-lg overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-[#1F2A3C] bg-[#0E1522] text-xs font-medium text-[#8C9DB5]">
+                    <th className="py-2.5 px-3">Einheit</th>
+                    <th className="py-2.5 px-3 text-right">Usage</th>
+                    <th className="py-2.5 px-2 text-right">Ø Anz.</th>
+                    <th className="py-2.5 px-3 text-right">Ungeschl.</th>
+                    <th className="py-2.5 px-3 text-right">Spiele (G)</th>
+                    <th className="py-2.5 px-3 text-right">Win-Delta (Shrunk)</th>
+                    <th className="py-2.5 px-3 text-right">90-%-Intervall</th>
+                    <th className="py-2.5 px-3">Top-Disposition</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#1A2434] text-xs">
+                  {meta.unitRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="py-8 text-center text-[#6E8099]">
+                        Keine Listen erfüllen die aktuellen Turnierfilter. Filter lockern oder Listen importieren.
+                      </td>
+                    </tr>
+                  ) : (
+                    meta.unitRows.map((row) => {
+                      const active = inspectedUnit?.datasheetId === row.datasheetId;
+                      return (
+                        <tr
+                          key={row.datasheetId}
+                          onClick={() => setSelectedUnitId(row.datasheetId)}
+                          className={`h-10 cursor-pointer transition-colors ${
+                            active ? 'bg-[#182438]' : 'hover:bg-[#151F30]'
+                          }`}
+                        >
+                          <td className="py-2 px-3">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectUnit(row.datasheetId);
+                              }}
+                              className="font-medium text-[#E6EDF5] hover:text-amber-300 text-left cursor-pointer"
+                            >
+                              {row.name}
+                            </button>
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums text-[#E6EDF5] font-medium">
+                            {(row.usageRate * 100).toFixed(1)} %
+                          </td>
+                          <td className="py-2 px-2 text-right font-mono tabular-nums text-[#94A3B8]">
+                            {row.avgCountWhenTaken.toFixed(2)}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums text-[#CBD5E1]">
+                            {row.undefeatedListsCount} ({(row.undefeatedRate * 100).toFixed(0)} %)
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums text-[#94A3B8]">
+                            {row.games}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold">
+                            <span
+                              className={
+                                row.winDelta > 0.005
+                                  ? 'text-emerald-400'
+                                  : row.winDelta < -0.005
+                                  ? 'text-red-400'
+                                  : 'text-[#94A3B8]'
+                              }
+                            >
+                              {row.winDelta >= 0 ? '+' : ''}
+                              {(row.winDelta * 100).toFixed(1)} pp
+                            </span>
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums text-[#8C9DB5]">
+                            [{row.ci90Low >= 0 ? '+' : ''}
+                            {(row.ci90Low * 100).toFixed(1)} ; {row.ci90High >= 0 ? '+' : ''}
+                            {(row.ci90High * 100).toFixed(1)}]
+                          </td>
+                          <td className="py-2 px-3 text-[#CBD5E1] whitespace-nowrap">
+                            {row.topDisposition}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Right Inspector: Selected Unit Disposition Breakdown & vs Opponent Disposition */}
+          <div className="xl:col-span-4 bg-[#111827] border border-[#1F2A3C] rounded-lg p-4 space-y-4">
+            {inspectedUnit ? (
+              <>
+                <div>
+                  <div className="text-xs text-[#8C9DB5]">Dispositions-Aufschlüsselung</div>
+                  <h3 className="text-base font-semibold text-[#E6EDF5] mt-0.5">
+                    {inspectedUnit.name}
+                  </h3>
+                  <div className="text-xs font-mono tabular-nums text-[#8C9DB5] mt-1">
+                    {inspectedUnit.listsWithUnit} / {inspectedUnit.totalFactionLists} Listen · Roh-WR {(inspectedUnit.rawWinRate * 100).toFixed(1)} %
+                  </div>
+                </div>
+
+                <div className="space-y-1.5 pt-2 border-t border-[#1F2A3C]">
+                  <div className="text-xs font-medium text-[#CBD5E1]">In eigener Force Disposition</div>
+                  {FORCE_DISPOSITIONS.map((disp) => {
+                    const st = inspectedUnit.dispositionBreakdown[disp];
+                    return (
+                      <div key={disp} className="flex items-center justify-between text-xs py-1">
+                        <span className="text-[#94A3B8] truncate pr-2">{disp}</span>
+                        <span className="font-mono tabular-nums text-[#E6EDF5] shrink-0">
+                          {st ? `${st.lists} L · ${st.winDelta >= 0 ? '+' : ''}${(st.winDelta * 100).toFixed(1)} pp` : '—'}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="space-y-1.5 pt-2 border-t border-[#1F2A3C]">
+                  <div className="text-xs font-medium text-[#CBD5E1]">Win-Delta gegen gegnerische Disposition</div>
+                  {FORCE_DISPOSITIONS.map((disp) => {
+                    const st = inspectedUnit.vsOppDisposition[disp];
+                    return (
+                      <div key={disp} className="flex items-center justify-between text-xs py-1">
+                        <span className="text-[#94A3B8] truncate pr-2">vs. {disp}</span>
+                        {st && st.games > 0 ? (
+                          <span
+                            className={`font-mono tabular-nums shrink-0 ${
+                              st.winDelta >= 0 ? 'text-emerald-400' : 'text-red-400'
+                            }`}
+                          >
+                            {st.winDelta >= 0 ? '+' : ''}
+                            {(st.winDelta * 100).toFixed(1)} pp ({st.games}G)
+                          </span>
+                        ) : (
+                          <span className="font-mono text-[#54647B]">—</span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            ) : (
+              <div className="text-xs text-[#6E8099]">Einheit links auswählen.</div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: Co-Occurrence (Lift) */}
+      {subTab === 'lift' && (
+        <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg overflow-hidden">
+          <div className="px-4 py-3 border-b border-[#1F2A3C] flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold text-[#E6EDF5]">
+                Ko-Okkurrenz (Lift) innerhalb der Fraktion
+              </h3>
+              <p className="text-xs text-[#8C9DB5] mt-0.5">
+                Lift = P(A ∧ B) / (P(A) · P(B)) · Werte &gt; 1,0 bedeuten überdurchschnittlich häufig gemeinsame Auswahl
+              </p>
+            </div>
+            <label className="flex items-center gap-2 text-xs text-[#94A3B8]">
+              Min. gemeinsame Listen:
+              <input
+                type="number"
+                min={1}
+                max={100}
+                value={minCoLists}
+                onChange={(e) => setMinCoLists(Number(e.target.value))}
+                className="w-16 bg-[#0B111B] border border-[#253347] rounded px-2 py-1 text-xs font-mono text-[#E6EDF5]"
+              />
+            </label>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-[#1F2A3C] bg-[#0E1522] text-xs font-medium text-[#8C9DB5]">
+                  <th className="py-2.5 px-4">Einheit A</th>
+                  <th className="py-2.5 px-4">Einheit B</th>
+                  <th className="py-2.5 px-3 text-right">Gemeinsame Listen</th>
+                  <th className="py-2.5 px-3 text-right">P(A)</th>
+                  <th className="py-2.5 px-3 text-right">P(B)</th>
+                  <th className="py-2.5 px-3 text-right">P(A ∧ B)</th>
+                  <th className="py-2.5 px-4 text-right">Lift</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#1A2434] text-xs">
+                {meta.coOccurrences.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-8 text-center text-[#6E8099]">
+                      Keine Einheitenpaare erreichen die Schwelle von {minCoLists} gemeinsamen Listen.
+                    </td>
+                  </tr>
+                ) : (
+                  meta.coOccurrences.slice(0, 40).map((row) => (
+                    <tr key={`${row.unitAId}-${row.unitBId}`} className="h-9 hover:bg-[#162033]">
+                      <td className="py-2 px-4 font-medium text-[#E6EDF5]">{row.unitAName}</td>
+                      <td className="py-2 px-4 font-medium text-[#E6EDF5]">{row.unitBName}</td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums text-[#CBD5E1]">
+                        {row.coLists}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums text-[#8C9DB5]">
+                        {(row.pA * 100).toFixed(1)} %
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums text-[#8C9DB5]">
+                        {(row.pB * 100).toFixed(1)} %
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums text-[#CBD5E1]">
+                        {(row.pAB * 100).toFixed(1)} %
+                      </td>
+                      <td className="py-2 px-4 text-right font-mono tabular-nums font-semibold">
+                        <span
+                          className={
+                            row.lift >= 1.25
+                              ? 'text-emerald-400'
+                              : row.lift <= 0.85
+                              ? 'text-red-400'
+                              : 'text-[#E6EDF5]'
+                          }
+                        >
+                          {row.lift.toFixed(2)}×
+                        </span>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: Force Dispositions & Pair Matrix */}
+      {subTab === 'dispositions' && (
+        <div className="space-y-5">
+          {/* Summary across 5 official dispositions */}
+          <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
+            {meta.dispositionSummary.map((d) => (
+              <div key={d.disposition} className="bg-[#111827] border border-[#1F2A3C] rounded-lg p-3.5">
+                <div className="text-xs font-medium text-[#E6EDF5] truncate" title={d.disposition}>
+                  {d.disposition}
+                </div>
+                <div className="font-mono tabular-nums text-xl font-semibold text-amber-300 mt-1.5">
+                  {(d.share * 100).toFixed(1)} %
+                </div>
+                <div className="text-[11px] font-mono tabular-nums text-[#8C9DB5] mt-1">
+                  {d.lists} Listen · WR {(d.winRate * 100).toFixed(1)} % ({d.games}G)
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* 5x5 Disposition Pair Matrix (v_disposition_pairs) */}
+          <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg overflow-hidden">
+            <div className="px-4 py-3 border-b border-[#1F2A3C]">
+              <h3 className="text-sm font-semibold text-[#E6EDF5]">
+                Force-Disposition-Paare (Eigene Disposition × Gegnerische Disposition)
+              </h3>
+              <p className="text-xs text-[#8C9DB5] mt-0.5">
+                Siegquote &amp; Ø VP-Differenz aus allen gefilterten Paarungen (da das Paar Mission &amp; Terrain festlegt)
+              </p>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-[#1F2A3C] bg-[#0E1522] text-xs font-medium text-[#8C9DB5]">
+                    <th className="py-2.5 px-4">Eigene \ Gegner</th>
+                    {FORCE_DISPOSITIONS.map((opp) => (
+                      <th key={opp} className="py-2.5 px-3 text-center">
+                        {opp}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#1A2434] text-xs">
+                  {FORCE_DISPOSITIONS.map((own) => (
+                    <tr key={own}>
+                      <td className="py-3 px-4 font-medium text-[#E6EDF5] bg-[#0E1522] whitespace-nowrap">
+                        {own}
+                      </td>
+                      {FORCE_DISPOSITIONS.map((opp) => {
+                        const cell = meta.dispositionPairs.find(
+                          (c) => c.ownDisposition === own && c.oppDisposition === opp
+                        );
+                        const wr = cell?.winRate ?? 0;
+                        const g = cell?.games ?? 0;
+                        const bgClass =
+                          g === 0
+                            ? 'bg-[#0B111B] text-[#54647B]'
+                            : wr >= 0.56
+                            ? 'bg-emerald-500/15 text-emerald-300'
+                            : wr <= 0.44
+                            ? 'bg-red-500/15 text-red-300'
+                            : 'bg-[#111827] text-[#CBD5E1]';
+                        return (
+                          <td key={opp} className={`py-2.5 px-3 text-center font-mono tabular-nums ${bgClass}`}>
+                            {g > 0 ? (
+                              <>
+                                <div className="font-semibold">{(wr * 100).toFixed(1)} %</div>
+                                <div className="text-[10px] opacity-80">
+                                  {g}G · {cell!.avgVpDiff >= 0 ? '+' : ''}
+                                  {cell!.avgVpDiff.toFixed(1)} VP
+                                </div>
+                              </>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: Weekly Trends with Snapshot Point Change Lines */}
+      {subTab === 'trends' && (
+        <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg p-4 space-y-4">
+          <div>
+            <h3 className="text-sm font-semibold text-[#E6EDF5]">
+              Wöchentliche Usage der Top-5-Einheiten (mit Punkte-Update-Markierungen)
+            </h3>
+            <p className="text-xs text-[#8C9DB5] mt-0.5">
+              Vertikale gestrichelte Linien markieren Punkteänderungen zwischen gespeicherten Snapshots
+            </p>
+          </div>
+          <div className="h-80">
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={trendChartData} margin={{ top: 12, right: 20, left: 0, bottom: 8 }}>
+                <CartesianGrid stroke="#1F2A3C" strokeDasharray="3 3" />
+                <XAxis dataKey="week" stroke="#8C9DB5" tick={{ fontSize: 11 }} />
+                <YAxis stroke="#8C9DB5" tick={{ fontSize: 11 }} unit="%" domain={[0, 100]} />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: '#0E1522',
+                    border: '1px solid #253347',
+                    borderRadius: 6,
+                    fontSize: 12,
+                  }}
+                />
+                <Legend wrapperStyle={{ fontSize: 12 }} />
+                {pointChangeWeeks.map((pc) => (
+                  <ReferenceLine
+                    key={pc.week}
+                    x={pc.week}
+                    stroke="#F59E0B"
+                    strokeDasharray="4 4"
+                    label={{ value: pc.label, position: 'insideTopRight', fill: '#F59E0B', fontSize: 11 }}
+                  />
+                ))}
+                {topTrendUnits.map((u, idx) => (
+                  <Line
+                    key={u.datasheetId}
+                    type="monotone"
+                    dataKey={u.name}
+                    stroke={LINE_COLORS[idx % LINE_COLORS.length]}
+                    strokeWidth={2}
+                    dot={{ r: 3 }}
+                  />
+                ))}
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+
+          {pointChanges.length > 0 && (
+            <div className="pt-3 border-t border-[#1F2A3C]">
+              <div className="text-xs font-medium text-[#CBD5E1] mb-2">
+                Erkannte Punkteänderungen zwischen Snapshots
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs">
+                {pointChanges.slice(0, 12).map((pc) => {
+                  const diff = pc.new_pts - pc.old_pts;
+                  return (
+                    <div
+                      key={`${pc.snapshot}-${pc.datasheet_id}`}
+                      className="flex items-center justify-between px-3 py-1.5 bg-[#0E1522] border border-[#1A2434] rounded"
+                    >
+                      <span className="text-[#CBD5E1] truncate pr-2">{pc.datasheet_name}</span>
+                      <span
+                        className={`font-mono tabular-nums shrink-0 ${
+                          diff < 0 ? 'text-emerald-400' : 'text-red-400'
+                        }`}
+                      >
+                        {pc.old_pts} → {pc.new_pts} ({diff > 0 ? '+' : ''}
+                        {diff})
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};

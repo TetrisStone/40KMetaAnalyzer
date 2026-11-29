@@ -1,0 +1,6 @@
+{
+  "name": "40k Meta- & Mathhammer-Analyzer",
+  "description": "Deterministischer Warhammer 40k (11. Edition) Mathhammer-Rechner, Turnier-Meta-Auswertung, Force-Disposition-Analyse und Mispricing-Erkennung.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

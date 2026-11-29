@@ -1,0 +1,593 @@
+Hier ist das komplette Paket für den Developer. Es ist so geschrieben, dass er ohne unseren Chatverlauf loslegen kann. Den Wahapedia-Importer (wahaimport.py) und das Herald-Adapter-Gerüst aus dem Chat gibst du ihm als Startcode mit. Teil 11 listet die Punkte, die noch offen sind. Die müsst ihr in der ersten Woche klären.
+
+Spezifikation: 40k Meta- & Mathhammer-Analyzer
+1. Ziel und Umfang
+Das ist eine private Desktop- bzw. Web-App für einen Nutzer. Sie beantwortet zwei Arten von Fragen:
+
+A. Mathhammer: Welche Einheiten einer Fraktion machen den meisten Schaden gegen bestimmte Ziele? Ziele sind alle Profile (gewichtet), Keyword-Gruppen wie Infantry oder Monster/Vehicle, Archetypen oder einzelne Datasheets. Jeweils absolut und pro Punkt. Dazu gehört die Gegenrichtung (wie viel hält eine Einheit aus) und die Frage, wie sich Ranglisten unter Modifikatoren verschieben (+1 to wound, −1 BS usw.).
+
+B. Meta: Wie oft wird eine Einheit in einem Zeitraum gespielt? Gewinnen Listen mit dieser Einheit mehr als der Durchschnitt ihrer Fraktion? Welche Einheiten werden überdurchschnittlich oft zusammen gespielt? In welcher Force Disposition?
+
+C. Kombination: Ein Streudiagramm stellt die rechnerische Effizienz der tatsächlichen Nutzung gegenüber. So findest du Einheiten, die die Meta übersieht oder überschätzt.
+
+Nicht im Umfang: Regeltexte anzeigen, mehrere Nutzer, Listen bauen, Veröffentlichung.
+
+2. Datenquellen
+Quelle	Wofür	Zugang	Bedingungen
+Wahapedia Data Export (11th)	Datasheets, Modelle, Waffen, Punkte, Keywords, Detachments inkl. force_disposition	CSV-Dateien, | als Trennzeichen, UTF-8, keine API. Spezifikation als Excel verlinkt	Nutzung für Tools ausdrücklich erlaubt, Hinweis „powered by Wahapedia“ erwünscht Source
+Tabletop Herald API	Turniere, Spieler, Fraktion/Detachment, Paarungen, Ranking, Armeelisten	REST/JSON auf https://api.tabletop-herald.com, Swagger auf dem Testserver Source	Erlaubnis vom Team liegt schriftlich vor (Discord): Daten ziehen und speichern ist erlaubt, Schnittstelle nicht überlasten, Verlinkung erwünscht. Abruf 1× pro Woche (Montag)
+40kdc-data (optional, empfohlen)	Strukturierte Einheiten-Zusammensetzung und Wargear-Optionen (Standardausrüstung) sowie ein Schadensrechner als Referenz für Tests	Paket für Python/TS/Rust/Go	Daten CC BY 4.0, Code MIT, „Powered by 40kdc-data“ bei öffentlicher Nutzung, privat ausgenommen Source
+Herald-Endpunkte, ohne Login getestet
+Getestet mit dem Event xYZFIv3ffQuFW7K:
+
+Endpunkt	Inhalt	Status
+GET /v2/tournaments/{id}	Eckdaten: Name, Start/Ende (ms epoch), numberOfPlayers, numberOfCheckedInPlayers, gameSystem	200 ✓ Source
+GET /v2/tournaments/{id}/players?pageSize=&pageNumber=	userId, factionPath (z. B. ["xenos","tyranids","subterranean_assault"]), hasSentArmyList, armyListId, armyListForRound, hasCheckedIn, hasDropped. Beide Paging-Parameter sind Pflicht	200 ✓ Source
+GET /v2/tournaments/{id}/rounds/{n}	Paarungen: players[], playerScores, gameResults (WIN/LOSS/DRAW), hasConcluded, tableNumber	200 ✓ Source
+GET /v2/tournaments/{id}/ranking	rankedPlayers nach Platz, winPath, resultStats, Strength of Schedule, Tag TOP_CUT	200 ✓ Source
+GET …/players/{userId}/round/{r}/armyList	Armeeliste	403 ohne Login. Login über POST /v1/auth/signin mit JWT, Test mit Konto steht aus
+3. Architektur
+Stack: Python 3.12, DuckDB (eine Datei), pandas, requests, rapidfuzz (Abgleich von Einheitennamen), Streamlit (Oberfläche), pytest. Läuft lokal, keine Cloud nötig.
+
+Copy40k-app/
+├── ingest/
+│   ├── wahapedia.py        # Download + Parse + Snapshot (Startcode vorhanden)
+│   ├── herald.py           # API-Adapter (Gerüst vorhanden)
+│   ├── list_parser.py      # Listentext -> Units, Mapping auf Datasheet-IDs
+│   └── kdc.py              # optional: Loadouts aus 40kdc-data
+├── engine/
+│   ├── dice.py             # exakte Verteilungen (Fractions/float)
+│   ├── crunch.py           # Angriffssequenz + Overkill
+│   └── rules.py            # Regel-Schalter der 11. Edition, zentral konfigurierbar
+├── analytics/
+│   ├── rankings.py         # Fraktions-Rankings, Modifier-Deltas
+│   ├── meta.py             # Usage, Win-Delta, Lift, Disposition
+│   └── mispricing.py
+├── app/                    # Streamlit-Seiten
+├── data/raw/{wahapedia,herald}/   # unveränderte Rohdaten, nie löschen
+├── data/40k.duckdb
+├── config.toml
+├── weekly.py               # Montagslauf
+└── tests/
+Grundsätze:
+
+Rohdaten sind unantastbar. Jede Antwort und jede CSV wird roh unter data/raw abgelegt. Die Datenbank lässt sich jederzeit vollständig daraus neu aufbauen (rebuild).
+Alles hat einen Snapshot. Stammdaten bekommen das Datum aus Wahapedias Last_update.csv. Auswertungen verwenden standardmäßig den Snapshot, der zum Zeitpunkt des Turniers galt.
+Jede Quelle hat einen eigenen Adapter. Alle Adapter schreiben in dasselbe Turnierschema. Eine weitere Quelle anzubinden heißt dann nur, einen weiteren Adapter zu schreiben.
+Kein Regeltext in der Datenbank. Gespeichert werden nur Zahlen, Keywords und Namen von Fähigkeiten.
+4. Datenmodell (DuckDB)
+Copy-- ===== Stammdaten (aus Wahapedia, je Snapshot) =====
+CREATE TABLE factions    (snapshot TEXT, id TEXT, name TEXT);
+CREATE TABLE datasheets  (snapshot TEXT, id TEXT, name TEXT, faction_id TEXT, role TEXT, virtual TEXT, link TEXT);
+CREATE TABLE models      (snapshot TEXT, datasheet_id TEXT, line TEXT, model TEXT,
+                          m INT, t INT, sv INT, inv INT, inv_conditional BOOL, w INT, ld INT, oc INT, base_size TEXT);
+CREATE TABLE weapons     (snapshot TEXT, datasheet_id TEXT, line TEXT, line_in_wargear TEXT, name TEXT,
+                          melee BOOL, range_in INT, bs_ws INT, s INT, ap INT,
+                          a_mean DOUBLE, a_min INT, a_max INT, a_dist JSON,
+                          d_mean DOUBLE, d_min INT, d_max INT, d_dist JSON);
+CREATE TABLE weapon_kw   (snapshot TEXT, datasheet_id TEXT, line TEXT, line_in_wargear TEXT, kw TEXT, arg TEXT, num INT);
+CREATE TABLE costs       (snapshot TEXT, datasheet_id TEXT, line TEXT, description TEXT, models INT, pts INT);
+CREATE TABLE keywords    (snapshot TEXT, datasheet_id TEXT, keyword TEXT, model TEXT, is_faction_keyword TEXT);
+CREATE TABLE abilities   (snapshot TEXT, datasheet_id TEXT, line TEXT, model TEXT, name TEXT, type TEXT, parameter TEXT);
+CREATE TABLE detachments (snapshot TEXT, id TEXT, faction_id TEXT, name TEXT, type TEXT, force_disposition TEXT);
+CREATE TABLE parse_issues(snapshot TEXT, kind TEXT, datasheet_id TEXT, line TEXT, sub TEXT, detail TEXT);
+
+-- ===== Manuell gepflegt (CSV im Repo, beim Build geladen) =====
+CREATE TABLE unit_loadouts     (datasheet_id TEXT, unit_size INT, weapon_line TEXT, weapon_line_in_wargear TEXT,
+                                count INT, source TEXT);              -- '40kdc' | 'manual' | 'list-derived'
+CREATE TABLE defense_overrides (datasheet_id TEXT, fnp INT, damage_reduction INT, wound_mod INT, hit_mod INT, note TEXT);
+CREATE TABLE name_aliases      (source TEXT, raw_name TEXT, datasheet_id TEXT, confirmed BOOL);
+CREATE TABLE detachment_aliases(source TEXT, raw_slug TEXT, detachment_id TEXT, faction_id TEXT);
+CREATE TABLE target_archetypes (id TEXT, label TEXT, t INT, sv INT, inv INT, w INT, fnp INT,
+                                models INT, keywords TEXT[], pts_per_model DOUBLE, weight_manual DOUBLE);
+
+-- ===== Turniere (quellenübergreifend) =====
+CREATE TABLE events      (id TEXT PRIMARY KEY, source TEXT, source_id TEXT, name TEXT, country TEXT,
+                          start_date DATE, players INT, rounds INT, concluded BOOL,
+                          list_coverage DOUBLE, fetched_at TIMESTAMP);
+CREATE TABLE participants(event_id TEXT, player_hash TEXT, faction_id TEXT, detachment_id TEXT,
+                          placement INT, wins INT, losses INT, draws INT, top_cut BOOL, dropped BOOL);
+CREATE TABLE lists       (id TEXT PRIMARY KEY, event_id TEXT, player_hash TEXT, raw_text TEXT,
+                          faction_id TEXT, detachment_id TEXT, disposition TEXT, total_pts INT,
+                          parse_status TEXT);                          -- 'ok' | 'partial' | 'failed'
+CREATE TABLE list_units  (list_id TEXT, datasheet_id TEXT, models INT, pts INT,
+                          wargear JSON, enhancement TEXT, is_warlord BOOL, match_score DOUBLE);
+CREATE TABLE games       (event_id TEXT, round INT, player_hash TEXT, opp_hash TEXT,
+                          result TEXT, score INT, opp_score INT);
+Copy
+Datenschutz: player_hash = sha256(salt + source + userId). Den Salt speicherst du in config.toml, nicht im Repo. Vor- und Nachnamen werden nie gespeichert. Die Herald-Antworten enthalten Klarnamen, also müssen sie auch aus den Rohdateien unter data/raw vor dem Speichern entfernt werden.
+
+5. Module im Detail
+5.1 Wahapedia-Import (ingest/wahapedia.py)
+Den Startcode gibt es schon. Er lädt die Dateien, legt Snapshots an, wandelt „3+“ in eine Zahl und Würfelausdrücke wie „D6+1“ in exakte Verteilungen um. Waffen-Keywords werden per Regex aus dem HTML-Text gezogen, Probleme landen in parse_issues.
+
+Noch zu tun:
+
+Die Download-URLs müssen gegen die Spezifikations-Excel geprüft werden. Als Ausweichweg gibt es build <ordner> für manuell geladene Dateien.
+Feel No Pain und Damage Reduction aus den Fähigkeiten auslesen, soweit das über Name und Parameter erkennbar ist. Den Rest trägst du in defense_overrides ein.
+Fertig ist der Import, wenn weniger als 1 % der Waffenzeilen in parse_issues landen und alle unbekannten Keywords entweder zugeordnet oder bewusst ignoriert sind.
+5.2 Herald-Adapter (ingest/herald.py)
+Ablauf pro Event: Turnier abrufen, dann die Spielerliste seitenweise (pageSize=100), dann jede Runde, das Ranking und die Armeelisten. Die Listen nur holen, wenn sie öffentlich sind und der Spieler eine eingereicht hat.
+Zwischenspeicher: Abgeschlossene Events werden gespeichert und nie wieder abgefragt. Laufende Events werden nicht gespeichert und am nächsten Montag automatisch neu geladen.
+Regeln für die Abfragen: 2 s Pause zwischen Requests, eigener User-Agent mit dem Discord-Namen. Bei 401, 403 oder 429 wird der Lauf sofort beendet, nicht wiederholt.
+Login: Der JWT kommt über /v1/auth/signin, die Zugangsdaten aus den Umgebungsvariablen HERALD_USER und HERALD_PASS. Die Feldnamen nimmst du aus den Schemas LoginRequest und JwtResponse im Swagger.
+Zuordnung:
+factionPath[1] ergibt über detachment_aliases die faction_id, factionPath[2] die detachment_id. Die disposition kommt aus detachments.force_disposition.
+Rundenergebnisse werden zu games, jeweils zwei Zeilen pro Paarung (eine aus Sicht jedes Spielers).
+Aus dem Ranking werden placement, resultStats und top_cut übernommen.
+list_coverage ist der Anteil der eingecheckten, nicht ausgestiegenen Spieler, deren Liste geparst werden konnte.
+Erster Lauf: Alle Events der 11. Edition nachladen, verteilt über eine Nacht.
+5.3 Listen-Parser (ingest/list_parser.py)
+Das Listenformat ist noch unbekannt (siehe Teil 11). Der Parser wird deshalb pluggable gebaut, mit einem Format-Erkenner und je Format einer Parse-Funktion. Wahrscheinliche Formate sind der Text-Export der GW-App und der von New Recruit.
+
+Einheitennamen zuordnen, in dieser Reihenfolge:
+
+exakter Treffer in name_aliases,
+normalisierter Name (Kleinbuchstaben, ohne Sonderzeichen und Plural-s) gegen datasheets.name der Fraktion,
+rapidfuzz ab Score 90 als Vorschlag, der mit confirmed=false gespeichert wird.
+Alles darunter kommt in eine Prüfliste im UI. Der Nutzer bestätigt den Vorschlag oder korrigiert ihn, und das Ergebnis wird in name_aliases gespeichert.
+
+Pro Einheit werden die Modellzahl, die Punkte und, wo erkennbar, die Ausrüstung gespeichert. Die Ausrüstung kommt als JSON in wargear und speist später unit_loadouts mit source='list-derived'.
+
+5.4 Standardausrüstung (unit_loadouts)
+Wahapedia liefert die Ausrüstung einer Einheit nur als Fließtext. Für Rankings braucht man aber, wie viele Waffen welches Profils eine Einheit trägt. Die Quellen in dieser Reihenfolge:
+
+40kdc-data (Zusammensetzung und Wargear-Optionen),
+die häufigste Ausrüstung in Turnierlisten (das ist realistischer als die Standardausrüstung),
+manuelle CSV.
+Das Ranking zeigt an, aus welcher Quelle die Ausrüstung stammt. Einheiten ohne bekannte Ausrüstung werden ausgegraut statt geraten.
+
+6. Schadensrechner (engine/)
+Grundprinzip: Der Rechner ist deterministisch und arbeitet mit exakten Wahrscheinlichkeitsverteilungen, ohne Monte-Carlo-Simulation. Alle Regeln, die sich mit einem Dataslate ändern können, liegen in rules.py als Schalter.
+
+6.1 Schnittstelle
+Copy@dataclass
+class Weapon:   attacks: Dist; skill: int | None; s: int; ap: int; damage: Dist
+                kws: dict[str, Any]; count: int            # count = Anzahl Waffen dieses Profils
+@dataclass
+class Target:   t: int; sv: int; inv: int | None; w: int; models: int; keywords: set[str]
+                fnp: int | None = None; damage_reduction: int = 0; pts_per_model: float = 0
+@dataclass
+class Mods:     bs_mod: int = 0; hit_mod: int = 0; wound_mod: int = 0; ap_mod: int = 0
+                save_mod: int = 0; dmg_mod: int = 0
+                reroll_hits: Literal["none","ones","fails"] = "none"; reroll_wounds: ... = "none"
+                crit_hit_on: int = 6; crit_wound_on: int = 6
+                add_lethal: bool = False; add_sustained: int = 0; add_dev: bool = False
+@dataclass
+class Ctx:      half_range: bool = False; stationary: bool = False; charged: bool = False
+                target_in_cover: bool = False
+def crunch(weapons: list[Weapon], target: Target, mods: Mods, ctx: Ctx) -> Result
+# Result: E[hits], E[wounds], E[unsaved], E[damage], P(models_killed = k) für alle k, E[pts_killed]
+6.2 Ablauf pro Waffenprofil
+Attacken: Verteilung von attacks × count. Blast gibt +1 Attacke pro 5 Modelle im Ziel, Rapid Fire X gibt +X bei half_range, Torrent heißt, alle Attacken treffen automatisch.
+
+Treffen:
+
+Zielwert = skill + bs_mod, gekappt auf rules.SKILL_MIN/SKILL_MAX.
+Der Hit-Modifikator ist die Summe aller Hit-Modifier, gekappt auf ±1. Das ist ein eigener Kanal, getrennt vom BS-Modifikator.
+Ein Treffer gilt, wenn der Würfel eine unmodifizierte 6 zeigt oder wenn Würfel ≠ 1 und Würfel + Modifikator ≥ Zielwert ist. Ein Critical Hit ist eine unmodifizierte Zahl ≥ crit_hit_on.
+Heavy gibt +1 auf den Hit-Wurf bei stationary. Rerolls gelten für Einsen bzw. alle Fehlwürfe.
+Pflicht-Testfall: BS 3+ mit −1 BS und +2 to hit ergibt Zielwert 4+ mit gekapptem Modifikator +1, also effektiv 3+ Source.
+Crit-Effekte beim Treffen:
+
+Sustained Hits X bringt X zusätzliche Treffer pro Critical Hit. Das Argument kann auch ein Würfelausdruck sein (D3).
+Lethal Hits lässt einen Critical Hit automatisch verwunden. In der 11. Edition ist das optional Source. Der Rechner rechnet beide Varianten (automatisch verwunden oder würfeln) und nimmt die bessere.
+Verwunden:
+
+Wound-Tabelle: S ≥ 2T → 2+, S > T → 3+, S = T → 4+, S < T → 5+, S ≤ T/2 → 6+.
+Der Wound-Modifikator wird auf ±1 gekappt. Lance gibt +1 bei charged.
+Twin-linked bedeutet Reroll beim Verwunden.
+Anti-X N+: Ein Critical Wound ab N+ zählt, wenn das Ziel Keyword X hat.
+Ein Critical Wound ist eine unmodifizierte Zahl ≥ crit_wound_on (oder Anti).
+Devastating Wounds: Critical Wounds werden zu Mortal Wounds. Ob der Schaden auf andere Modelle überspringt, regelt der Schalter rules.DEV_WOUNDS_SPILL (prüfen, siehe Teil 11).
+
+Rüstungswurf:
+
+Der Rüstungswurf ist sv + ap + ap_mod − save_mod. Ignores Cover hebt die Deckung auf. Ein Invulnerable Save wird nicht durch AP verschlechtert.
+Genommen wird der bessere Wert aus Rüstung und Invulnerable. Eine unmodifizierte 1 scheitert immer.
+Bedingte Invulnerable Saves (inv_conditional) gelten nur, wenn der Nutzer sie aktiviert.
+Schaden und Overkill: Hier liegt der eigentliche Mehrwert.
+
+Der Zustand ist (verbleibende Modelle, verbleibende Wunden am aktuellen Modell) als Wahrscheinlichkeitsverteilung.
+Jede nicht gerettete Wunde würfelt ihren Schaden aus damage (+ dmg_mod, + Melta X bei half_range, − damage_reduction, mindestens 1). Danach wird FNP pro Schadenspunkt angewendet.
+Überschüssiger Schaden verfällt, außer bei Mortal Wounds, wenn DEV_WOUNDS_SPILL gesetzt ist.
+Rechenweg: Zuerst die Verteilung der Anzahl nicht geretteter Wunden (normal oder mortal) berechnen. Dann eine Markov-Kette über die einzelnen Wunden laufen lassen. Ab einer Obergrenze von etwa 200 Wunden wird die Verteilung abgeschnitten, das ist ausreichend genau.
+Mehrere Waffen: Der Zustand der Zielverteilung wird von Waffe zu Waffe weitergegeben. Die Standard-Reihenfolge ist die Waffe mit dem höchsten erwarteten Schaden pro Wunde zuerst, im UI änderbar.
+
+6.3 Pflicht-Testfälle (tests/test_crunch.py)
+Fall	Erwartung
+10 Attacken, BS 3+, S4, AP0, D1 gegen T4, Sv 3+	Treffer 6,667, Wunden 3,333, nicht gerettet 1,111
+Wie oben mit AP −1	nicht gerettet 1,667
+BS 3+, −1 BS, +2 to hit	Trefferchance 4/6
+6 nicht gerettete Wunden mit D3 gegen 10 Modelle mit W1	genau 6 getötete Modelle
+6 nicht gerettete Wunden mit D1 gegen W2	genau 3 getötete Modelle
+1 nicht gerettete Wunde mit D6 gegen W3	P(Kill) = 4/6
+Twin-linked, S4 gegen T4	Wundchance 1/2 + 1/2 · 1/2 = 3/4
+Abgleich mit dem 40kdc-Rechner	20 gemischte Profile, Abweichung < 1e-6 bei den Erwartungswerten
+7. Auswertungen (analytics/)
+7.1 Ziele und Gewichtung
+target_archetypes enthält 10–12 Ziel-Archetypen als Startwerte, unter anderem T3/W1/5+ Horde, T4/W2/3+ MEQ, T5/W3/3+ Elite, T6+/W5–8 Monster, T9–10/W10–14/2–3+ Fahrzeug, T11+/W16+/2+ Super-Heavy und T4–6/W3–6 Bikes/Kavallerie. Jedes Archetyp-Ziel hat eine Einheitengröße und Punkte pro Modell.
+
+Für das Ziel „alle Profile“ gibt es drei Gewichtungen zur Auswahl: gleich, nach Meta (Anteil des Archetyps an allen gespielten Modellprofilen in list_units im gewählten Zeitraum) und manuell über Schieberegler. Daneben stehen Ziele nach Keyword (Infantry, Monster, Vehicle …) und jedes konkrete Datasheet.
+
+7.2 Kennzahlen Mathhammer
+Schaden: E[models_killed] und E[damage], jeweils pro Einheit in der gewählten Größe und Ausrüstung.
+Effizienz: E[pts_killed] / angreifer_pts, mit pts_killed = E[models_killed] × pts_per_model des Ziels. Immer gegen das gewählte Ziel gerechnet, nicht global.
+Haltbarkeit (Gegenrichtung): Wie viele Punkte eines Referenz-Angreifers braucht man im Erwartungswert, um die Einheit zu vernichten? Pro Punkt der Einheit normiert.
+Modifier-Delta: Für jede Kennzahl die Baseline gegen „mit Modifikatoren“ und die Rangverschiebung. In der Rangliste als ▲/▼ markiert.
+7.3 Kennzahlen Meta
+Grundfilter (einstellbar): Zeitraum, mindestens 16 Spieler, mindestens 5 Runden, list_coverage ≥ 0,8, Land. Ein Spiegelmatch zählt nicht in die Siegquote der Fraktion.
+
+Usage: Anteil der Listen der Fraktion, die die Einheit enthalten, und die durchschnittliche Anzahl.
+Win-Delta: Die Siegquote einer Einheit wird pro Spiel aus games berechnet. Dazu kommt Shrinkage zur Siegquote der Fraktion: shrunk = (W + k·p0) / (G + k) mit k = 30 (in der Config) und delta = shrunk − p0. Unentschieden zählen 0,5. Angezeigt werden ein 90-%-Intervall (Beta-Posterior) und G.
+Ko-Okkurrenz (Lift): lift = P(A∧B) / (P(A)·P(B)) innerhalb der Fraktion. Gezeigt wird nur, was in mindestens 10 gemeinsamen Listen vorkommt.
+Disposition: Usage und Win-Delta jeder Einheit, aufgeschlüsselt nach force_disposition.
+Trend: Usage pro Woche, Punkteänderungen zwischen Snapshots als vertikale Linien.
+Die zwei Referenz-Queries aus dem Chat (Win-Delta, Lift) sind der Startpunkt. Sie müssen an games und participants angepasst werden.
+
+Bekannte Grenze, im UI als Hinweis anzeigen: Win-Delta ist eine Korrelation. Ein starker Spieler mit einer Einheit verzerrt den Wert. Optional für Version 2: nach Spielerstärke korrigieren, etwa über den Platz im deutschen Ranking aus currentRankingPlacings.
+
+7.4 Mispricing
+Streudiagramm: X-Achse ist die Effizienz gegen die Meta-Gewichtung, Y-Achse die Usage oder das Win-Delta, eine Farbe pro Fraktion. Eine lineare Regression usage ~ effizienz + haltbarkeit + oc + move liefert Residuen. Die Top 10 positiven und negativen Residuen werden als Tabelle gezeigt.
+
+8. Oberfläche (Streamlit)
+Fraktions-Ranking: Fraktion, Ziel, Gewichtung, Nahkampf/Fernkampf/beides, Kontext-Schalter, Modifier-Felder (jeder Kanal einzeln, BS-Mod und Hit-Mod getrennt). Ergebnis ist eine sortierbare Tabelle mit Schaden, Effizienz, Δ-Rang und Herkunft der Ausrüstung.
+Einheit im Detail: Profile, Kette Treffer → Wunden → nicht gerettet → Schaden → Kills als Balkenfolge, Verteilung der getöteten Modelle, Vergleich gegen alle Archetypen.
+Meta: Usage, Win-Delta mit Intervall, Lift-Tabelle (oder Netzwerk), Aufschlüsselung nach Disposition, Trends.
+Mispricing: das Streudiagramm und die Residuen-Tabellen.
+Datenpflege: Prüfliste für Namenszuordnungen, parse_issues, fehlende Ausrüstung, Overrides.
+Datenquellen: „Turnierdaten: Tabletop Herald“ mit Link, „powered by Wahapedia“, gegebenenfalls „Powered by 40kdc-data“, dazu Datum von Snapshot und letztem Abruf.
+9. Betrieb
+weekly.py läuft jeden Montag um 06:00 (cron oder Windows-Aufgabenplanung) und führt diese Schritte aus:
+
+Wahapedia-Snapshot aktualisieren, falls Last_update neu ist.
+Herald abrufen: neue Events seit dem letzten Lauf und nicht abgeschlossene Events aus der Vorwoche.
+Listen parsen.
+Abgeleitete Tabellen und Caches neu berechnen.
+Zusammenfassung ins Log schreiben: wie viele neue Events, Listen und offene Namenszuordnungen.
+Jeder Schritt ist idempotent. Bricht ein Schritt ab, laufen die übrigen trotzdem weiter.
+
+10. Rechtliches und Fairness
+Keine Regeltexte speichern oder anzeigen. Gespeichert werden nur Zahlen, Keywords und Namen.
+Die Herald-Erlaubnis gilt für private Nutzung mit wenigen Abfragen. Für mehr Last oder eine Veröffentlichung ist eine neue Absprache mit dem Team nötig.
+Keine Klarnamen speichern, nur player_hash. Rohdaten vor dem Speichern um Namen bereinigen.
+Die Seite „Datenquellen“ mit Attribution ist Pflicht, auch privat (so mit Herald besprochen).
+11. Offene Punkte, in Woche 1 klären
+#	Frage	Wer	Blockiert
+1	Format der Armeelisten mit Login testen und eine Beispielantwort sichern	Nutzer oder Dev mit Herald-Konto	Listen-Parser (Meilenstein 3)
+2	Such-Endpunkt für Turniere im Swagger finden (Filter Spielsystem/Datum, Paging). GET /v2/tournaments ist als veraltet markiert	Dev	automatischer Montagslauf
+3	Bei Herald prüfen: Feldnamen für Rundenzahl, „abgeschlossen“ und „Listen öffentlich“ im Turnierobjekt, Feldnamen für Login und JWT	Dev	Adapter
+4	Download-URLs von Wahapedia laut Spezifikations-Excel prüfen	Dev	Meilenstein 1
+5	Regeln der 11. Edition gegen die aktuellen Core Rules prüfen: Kappung von BS/WS, ob Devastating Wounds überspringen, Lethal Hits als Option, die Liste der Waffen-Keywords	Nutzer (Fachwissen)	Schalter in rules.py
+6	Quelle für die Ausrüstung festlegen: 40kdc, aus Listen abgeleitet, manuell	Nutzer und Dev	Rankings
+7	Startwerte für die Archetypen absegnen	Nutzer	Gewichtung
+12. Meilensteine und Abnahme
+Meilenstein	Inhalt	Abnahme
+M1 Stammdaten	Wahapedia-Import, Snapshots, Fehlerbericht	show "Intercessor" zeigt korrekte Werte. Weniger als 1 % Probleme beim Parsen. Ein Rebuild aus data/raw ergibt dieselbe Datenbank
+M2 Rechner	engine/ mit allen Keywords aus 6.2	Alle Testfälle aus 6.3 grün. Rechnung einer Einheit gegen ein Ziel unter 50 ms
+M3 Turnierdaten	Herald-Adapter, Listen-Parser, Prüfliste für Namen	Ein vollständiges Event in der Datenbank. Mindestens 95 % der Einheiten automatisch zugeordnet. Keine Klarnamen in Datenbank und Rohdaten. Höchstens eine Abfrage alle 2 s
+M4 App	UI-Seiten 1, 2 und 6, Modifier-Deltas	Fraktion wählen, Ziel und Modifikator setzen, Rangliste mit Δ in unter 3 s
+M5 Meta	Seiten 3 bis 5, Montagslauf	Zwei Montagsläufe nacheinander ohne doppelte Daten. Win-Delta mit Intervall. Lift-Tabelle. Streudiagramm
+Aufwand grob geschätzt für einen erfahrenen Python-Entwickler: M1 2–3 Tage, M2 4–6 Tage (das ist der heikelste Teil), M3 4–6 Tage (hängt am Listenformat), M4 3–4 Tage, M5 4–5 Tage. Zusammen etwa 4–5 Wochen bei Vollzeit, plus Zeit für deine Prüfung der Regeln.
+
+Bevor du den Auftrag vergibst, ein Tipp: Klär die Punkte 1 und 5 aus der Liste in Teil 11 vorher selbst. Punkt 1 ist ein Login-Test bei Herald und dauert fünf Minuten. Die Regelprüfung in Punkt 5 kann kein Entwickler für dich übernehmen. Wenn sie falsch ist, sind am Ende alle Rankings falsch.
+
+
+
+
+
+In deinem Plan gibt es viele "Punkt 5"
+Stimmt, das war missverständlich. Gemeint war die Zeile #5 in der Tabelle „Offene Punkte“ (Teil 11), also die Prüfung der Regeln der 11. Edition. Mit „Punkt 1“ war entsprechend #1 aus derselben Tabelle gemeint, der Login-Test bei Herald.
+
+Damit das beim Developer nicht wieder passiert, sollten die offenen Punkte eindeutige Kennungen bekommen. Ersetze in der Spezifikation diese Stellen:
+
+Teil 11, Tabelle: Die Spalte „#“ bekommt die Kennungen O1 bis O7.
+
+ID	Frage	Wer	Blockiert
+O1	Format der Armeelisten mit Login testen und eine Beispielantwort sichern	Nutzer oder Dev mit Herald-Konto	M3
+O2	Such-Endpunkt für Turniere im Swagger finden	Dev	Montagslauf
+O3	Feldnamen bei Herald prüfen: Rundenzahl, „abgeschlossen“, „Listen öffentlich“, Login/JWT	Dev	Adapter
+O4	Download-URLs von Wahapedia prüfen	Dev	M1
+O5	Regeln der 11. Edition prüfen: Kappung von BS/WS, ob Devastating Wounds überspringen, Lethal Hits als Option, Liste der Waffen-Keywords	Nutzer	rules.py, M2
+O6	Quelle für die Ausrüstung festlegen	Nutzer und Dev	Rankings
+O7	Startwerte für die Archetypen absegnen	Nutzer	Gewichtung
+Verweise im Text anpassen:
+
+In 5.1: „Die Download-URLs müssen gegen die Spezifikations-Excel geprüft werden (O4).“
+In 5.3: „Das Listenformat ist noch unbekannt (O1).“
+In 6.2, Schritt 5: „Ob der Schaden überspringt, regelt der Schalter rules.DEV_WOUNDS_SPILL (O5).“
+Der Tipp am Ende lautet dann richtig:
+
+Klär O1 (Login-Test bei Herald, fünf Minuten) und O5 (Regelprüfung) vorher selbst. O5 kann kein Entwickler für dich übernehmen. Wenn sie falsch ist, sind am Ende alle Rankings falsch.
+
+Insgesamt gilt dann dieses Schema: Teil 1–12 für die Kapitel, O1–O7 für offene Punkte, M1–M5 für Meilensteine. Nummerierte Schritte innerhalb eines Abschnitts (wie in 6.2) werden nur innerhalb dieses Abschnitts verwendet und nie von außen referenziert.
+
+
+
+
+
+was genau willst du denn jetzt dass ich prüfe
+Parallelsuche
+11th edition devastating wounds mortal wounds spill over
+11th edition core rules changes weapon abilities heavy lance blast rapid fire melta
+11th edition 40k BS WS modifier cap 2+ hit roll modifier
+11th edition lethal hits optional critical wound
+Ansicht
+Lesen
+https://warhammerguild.com/guides/40k-weapon-abilities-explained/
+Ansicht
+Lesen
+https://spikeybits.com/mortal-wounds-rules/
+Ansicht
+Lesen
+https://www.reddit.com/r/Warhammer40k/comments/1tu3ikb/limit_on_hitwoundbsws_modifiers_in_11th_edition/
+Ansicht
+Bei „Regeln prüfen“ (O5) war ich zu vage, und einen Großteil davon hätte ich selbst recherchieren können. Das habe ich jetzt nachgeholt. Für dich bleiben nur noch die Fragen, die ich mit öffentlichen Quellen nicht sicher beantworten kann.
+
+Was ich geklärt habe
+Dabei kamen zwei Fehler in meiner Spezifikation heraus.
+
+Fehler 1: Deckung. Ich hatte Deckung beim Rüstungswurf eingebaut. In der 11. Edition verschlechtert Deckung aber den BS des Angreifers um 1 und verbessert nicht mehr den Save Source. Das muss im Rechner geändert werden.
+
+Fehler 2: Devastating Wounds. Sie machen Mortal Wounds in Höhe des Damage-Werts, aber pro Critical Wound nur an einem Modell. Überschüssiger Schaden verfällt. Abgehandelt werden sie erst nach dem normalen Schaden. FNP gilt dagegen trotzdem Source. Der Schalter DEV_WOUNDS_SPILL steht also fest auf False.
+
+Der Rest hat sich bestätigt oder präzisiert:
+
+Regel	Stand 11. Edition
+Modifikatoren	Würfelwurf-Modifikatoren (Hit, Wound) werden addiert und auf ±1 gekappt. Modifikatoren auf Werte wie BS/WS werden addiert und dürfen größer als ±1 sein Source
+Lethal Hits	Optional. Ein automatischer Wound kann kein Devastating Wound auslösen
+Heavy	+1 to hit, wenn sich kein Modell mehr als 3" bewegt hat und die Einheit nicht in diesem Zug aufgestellt wurde
+Blast X	+X Attacken pro 5 Modelle im Ziel (bisher immer +1)
+Cleave X	Neu. Das Nahkampf-Gegenstück zu Blast, gilt nur, wenn alle Attacken in eine Einheit gehen
+Indirect Fire	Trifft nur auf 6 (auf 4+, wenn stationär und ein Spotter das Ziel sieht). Keine Rerolls, das Ziel bekommt Deckung
+Psychic	Darf alle BS/WS- und Hit-Modifikatoren ignorieren
+Torrent	Automatische Treffer sind keine Criticals, also kein Lethal oder Sustained
+Twin-linked	Reroll beim Wound-Wurf. Rerolls werden vor den Modifikatoren gewürfelt
+Pistol	Heißt jetzt Close-Quarters, beide Namen müssen erkannt werden
+Belegt ist das, wo nicht anders verlinkt, durch die Übersicht der Waffenfähigkeiten Source.
+
+Was du noch prüfen musst
+Der Abschnitt „Modifying Dice Rolls“ steht nicht im kostenlosen Core-Rules-PDF, sondern nur in der App bzw. im vollständigen Regelwerk Source. Diese Fragen kannst nur du dort klären:
+
+Gibt es eine Grenze für BS/WS? Kann ein BS von 2+ durch einen Wert-Modifikator noch besser werden, oder bleibt es bei 2+? Und wie schlecht kann er höchstens werden?
+Trifft eine unmodifizierte 1 immer daneben, und trifft eine unmodifizierte 6 immer? Gilt das auch beim Wound-Wurf?
+Rüstungswurf: Ist eine verbesserte Rüstung weiterhin gedeckelt, zum Beispiel ein Save nie besser als 2+ und höchstens +1 Verbesserung?
+Damage Reduction gegen Devastating Wounds: Wird der Schaden reduziert, obwohl es jetzt Mortal Wounds sind? Dazu gab es offenbar sogar bei einem offiziellen GW-Event Unklarheiten Source.
+Waffenfähigkeiten in Datasheets und Codizes, die nicht in der Liste der 22 Kern-Fähigkeiten stehen. Die zeigt dir der Wahapedia-Importer automatisch als „unbekannte Keywords“. Diese Liste gehst du einmal durch.
+Für 1 bis 4 reicht ein Blick in die GW-App unter „Modifying Dice Rolls“ und „Saving Throws“. Das dauert etwa 15 Minuten. Notier pro Frage einen Satz, das gibst du dem Developer als rules.py-Vorgabe.
+
+Änderungen an der Spezifikation
+Gib diese Korrekturen an den Developer weiter:
+
+6.2, Schritt 2 (Treffen): target_in_cover ergibt bs_mod −1, außer die Waffe hat Ignores Cover oder Psychic. Wert-Modifikatoren werden addiert, Würfelwurf-Modifikatoren auf ±1 gekappt.
+6.2, Schritt 5: DEV_WOUNDS_SPILL = False. Mortal Wounds aus Devastating Wounds treffen nur ein Modell und werden nach dem normalen Schaden abgehandelt.
+6.2, Schritt 6: Deckung aus dem Rüstungswurf entfernen.
+6.2, Schritt 1: Blast X und Cleave X ergänzen. Heavy hängt am Kontext „höchstens 3" bewegt“, nicht mehr an stationary.
+5.1 (Keyword-Parser): cleave, close-quarters und blast X ergänzen.
+Neuer Testfall: Devastating Wound mit D6+6 gegen eine Einheit mit W1 tötet genau 1 Modell.
+O5 in Teil 11 wird ersetzt durch: „Fragen 1–4 aus der GW-App beantworten und Liste der unbekannten Keywords durchsehen.“
+
+
+
+
+eng_14-10_wh40k_event_companion-rdwnqprl4c-nj8oqogadv.pdf
+10.17 MB
+eng_01-06_warhammer40k_new40k_core_rules-was6fbu1ix-hfewhmxyiy.pdf
+30.72 MB
+eng_wh40k_core&key_universal_rules_updates-lu3grocned-rphh78bl6k.pdf
+913.19 KB
+Dokument analysieren und vorverarbeiten
+https://www.genspark.ai/api/files/s/81uul1Lt
+Ansicht
+Aus Dokument suchen und antworten
+What exactly does the rule for [DEVASTATING WOUNDS] say (section 24)? Quote it. (+14)
+Ansicht
+Danke, die PDFs klären mehr als ich erwartet hatte. Von den vier offenen Regelfragen sind zwei jetzt sicher beantwortet. Die Grenzen für Modifikatoren stehen dagegen auch im Core-Rules-PDF nicht. Außerdem steht im Event Companion etwas, das unser Datenmodell betrifft. Das ist der wichtigste Fund, deshalb kommt er zuerst.
+
+Wichtigster Fund: Force Disposition wählt der Spieler pro Liste
+Laut Event Companion wählt jeder Spieler nach dem Aufstellen seiner Armee eine der ihm verfügbaren Force-Disposition-Karten und notiert sie auf der Liste. Seine Primary Mission ergibt sich dann aus der Disposition des Gegners. Die Disposition hängt also nicht fest am Detachment, wie ich angenommen hatte. Das Feld force_disposition bei Wahapedia zeigt höchstens, welche Dispositionen ein Detachment zur Verfügung hat.
+
+Die fünf Dispositionen heißen laut Companion v1.3 Battlefield Dominance, Purge the Foe, Disruption, Reconnaissance und Priority Assets. Die erste KI hatte „Take and Hold“ geschrieben, das stimmt nicht.
+
+Für die Spezifikation heißt das:
+
+lists.disposition wird aus der Liste gelesen und nicht aus dem Detachment abgeleitet. Fehlt sie in der Liste, bleibt das Feld leer.
+Neu ist eine Auswertung pro Paar von Dispositionen (meine gegen die des Gegners), weil dieses Paar Mission und Terrain-Layout festlegt. Die Daten dafür kommen aus games zusammen mit den Dispositionen beider Listen.
+Der Companion empfiehlt als Ranking zuerst die Bilanz, dann die Siegquote der Gegner, dann die VP. Das passt zu Strength of Schedule bei Herald. Die VP (playerScores, maximal 100) taugen höchstens als zusätzliche Kennzahl für den Abstand im Spiel.
+Regelfragen: was jetzt geklärt ist
+Frage	Ergebnis	Quelle
+2: Unmodifizierte 1 und 6	Beim Hit- und beim Wound-Wurf scheitert eine unmodifizierte 1 immer, eine unmodifizierte 6 ist immer ein Critical und damit ein Treffer bzw. eine Wunde. Beim Save verursacht eine unmodifizierte 1 immer Schaden	Core Rules 05.01, 05.02, 05.04
+Devastating Wounds	Bestätigt: Mortal Wounds in Höhe von D, höchstens ein Modell pro Critical Wound, Rest verfällt, Abhandlung nach dem normalen Schaden	24.10
+Invulnerable Save	Wird nicht durch AP verschlechtert	05.04
+Deckung	Verschlechtert den BS um 1. Stealth gibt Deckung. Plunging Fire (Angreifer mindestens 3" erhöht, oder TOWERING mit Ziel innerhalb von 12") verbessert den BS um 1	13.08, 24.33, 22.05
+Heavy	+1 auf den Hit-Wurf, also Kanal Hit-Modifikator und nicht BS. Nur in der Shooting Phase, wenn die Einheit unengaged ist, nicht in diesem Zug aufgestellt wurde und sich kein Modell mehr als 3" bewegt hat	24.16
+Indirect Fire	Eine unmodifizierte 1–5 scheitert, nur 1–3 wenn die Einheit stillstand und eine eigene Einheit das Ziel sieht. Das Ziel bekommt Deckung, keine Rerolls auf Hits	10.07
+Doppelte Fähigkeiten	Werden nicht addiert, man wählt eine	24.02
+Twin-linked	„Kann den Wound-Wurf wiederholen“. Der Rechner wiederholt optimal, also nur Fehlwürfe	24.38
+Was offen bleibt
+Die Fragen 1 (Grenze für BS/WS), 3 (Grenzen bei der Rüstung) und 4 (Damage Reduction gegen Devastating Wounds) lassen sich mit den PDFs nicht klären. Das Core-Rules-PDF verweist für „Modifying Dice Rolls“, „Characteristic Modifiers“ und „Modifying Damage“ ausdrücklich auf die App, und der gedruckte Rules Appendix enthält diese Abschnitte nicht. Für den Rechner ist das kein Hindernis. Diese drei Fälle werden Schalter in rules.py mit Standardwerten, die du jederzeit umstellen kannst:
+
+CopySKILL_BEST = 2              # BS/WS nie besser als 2+  (App prüfen)
+HIT_WOUND_MOD_CAP = 1       # ±1 auf Hit-/Wound-Würfe (bestätigt durch Community, App prüfen)
+SAVE_BEST = 2               # Rüstungswurf nie besser als 2+ (App prüfen)
+DR_APPLIES_TO_DEV_WOUNDS = False   # Damage Reduction gegen DW-Mortals (App prüfen)
+Wenn du die drei Abschnitte in der App gelesen hast, änderst du höchstens diese vier Zeilen. Kein Entwickler muss dafür etwas umbauen.
+
+Änderungen an der Spezifikation
+Teil 4: lists.disposition wird aus der Liste gelesen. Neue View v_disposition_pairs mit meiner Disposition, der des Gegners, Spielen und Siegquote.
+5.2 und 5.3: Der Parser liest die Disposition aus dem Listenkopf. Bei Herald prüfen, ob sie zusätzlich als eigenes Feld kommt.
+6.2: Heavy wird im Kanal Hit-Modifikator geführt. Plunging Fire kommt als Kontext-Schalter (+1 BS) dazu, Stealth wirkt wie Deckung. Indirect Fire wird als Modus mit eigenen Fehlwurf-Grenzen gerechnet.
+6.3, neue Testfälle: BS 3+ in Deckung auf einem stationären Heavy-Waffenträger ergibt BS 4+ mit +1 auf den Hit-Wurf, also effektiv 3+. Indirect Fire ohne Spotter trifft mit 1/6.
+7.3: Neue Kennzahl „Siegquote nach Paar von Dispositionen“, außerdem Win-Delta einer Einheit aufgeschlüsselt nach der Disposition des Gegners.
+Teil 11, O5 wird ersetzt durch: „In der App die Abschnitte Modifying Dice Rolls, Characteristic Modifiers und Modifying Damage lesen und die vier Schalter in rules.py bestätigen.“
+
+
+
+
+stell mir deine Fragen nochmal ohne irgendwelche Verweise. Schreib einfach hin, was du wissen willst
+Hier sind meine Fragen. Die Antworten findest du in der GW-App:
+
+Kann ein BS oder WS durch Modifikatoren besser als 2+ werden? Wenn ja, wie weit? Und gibt es eine Grenze, wie schlecht er werden kann?
+
+Gibt es beim Hit-Wurf und beim Wound-Wurf weiterhin die Regel, dass alle Modifikatoren zusammen höchstens +1 oder −1 ergeben dürfen?
+
+Kann ein Rüstungswurf besser als 2+ werden? Und darf er insgesamt um mehr als 1 verbessert werden, zum Beispiel durch mehrere Fähigkeiten?
+
+Wirkt eine Fähigkeit, die erlittenen Schaden reduziert (etwa „−1 Damage“), auch gegen die Mortal Wounds aus Devastating Wounds?
+
+Eine kurze Antwort pro Frage reicht, zum Beispiel „1: nie besser als 2+, nach unten offen“.
+
+
+
+
+
+1. + 2. BS und WS haben nichts mit Dice Roll Modifikationen zu tun. Das sind Werte im Datasheet. Hit und Verwundung Rolls dürfen im Endeffekt nicht mehr als 1 weg vom ursprünglichen Wurfergebnis weg sein. ‐/+ 2 to Hit/Wound ist erlaubt aber darf am Ende nur -/+ 1 gewertet werden. Das ist relevant für Szenarien wie, man bekommt -2 to Hit durch irgendwelche Rule Stacks und du bekommst aber auch +1 To Hit woanders her. Endergebnis ist -1 to Hit anstatt gar kein Minus, was der Fall wäre, würde man von vorne herein mit -1 statt den realen -2 rechnen. Wäre kein +1 to Hit in dem Szenario und es bleibt bei -2 dann wären es effektiv ebenso nur -1, denn hier greift dann die Regel. Bei BS und WS gilt -2 sind -2 denn es sind Werte und kein Hit- oder Wound Roll. 
+3. Nein
+4. Ja
+Danke, damit sind die Regeln für den Rechner fast komplett geklärt. Deine Erklärung zum Stapeln der Modifikatoren ist genau die Stelle, an der viele Rechner falsch liegen. Deshalb kommt sie wörtlich als Regel in die Vorgabe.
+
+Was ich daraus mache
+Hit- und Wound-Wurf: Alle Modifikatoren werden zuerst vollständig addiert, und erst die Summe wird auf ±1 begrenzt. Ein einzelner Effekt wird nie vorher gekappt.
+
+Modifikatoren	Summe	gewertet
+−2	−2	−1
+−2 und +1	−1	−1
+−1 und +1	0	0
++2	+2	+1
++2 und −1	+1	+1
+Für das UI heißt das: Man muss mehrere Hit-Modifikatoren einzeln eintragen können, etwa „−2 aus Fähigkeit A“ und „+1 aus Fähigkeit B“. Ein einziges Feld, das schon auf ±1 begrenzt ist, würde den Fall −2/+1 falsch rechnen.
+
+BS und WS: Das sind Werte. Modifikatoren darauf werden addiert und nicht begrenzt. −2 BS bleibt −2 BS.
+
+Rüstungswurf: Er wird nie besser als 2+, und Verbesserungen zählen insgesamt höchstens +1. AP verschlechtert ohne Grenze. Der Invulnerable Save bleibt davon unberührt.
+
+Damage Reduction: Sie wirkt auch gegen die Mortal Wounds aus Devastating Wounds.
+
+Vorgabe für den Developer (rules.py)
+Copy# Hit-/Wound-Würfe: erst ALLE Modifikatoren summieren, dann die Summe auf ±1 begrenzen.
+# Niemals einzelne Modifikatoren vorab kappen.
+HIT_WOUND_MOD_CAP = 1
+
+# BS/WS sind Werte: Modifikatoren werden addiert, keine Begrenzung.
+SKILL_MOD_CAPPED = False
+
+# Rüstungswurf: Verbesserungen insgesamt max. +1, Ergebnis nie besser als 2+.
+# AP-Verschlechterung unbegrenzt. Invulnerable Save unberührt.
+SAVE_IMPROVE_CAP = 1
+SAVE_BEST = 2
+
+# Damage Reduction gilt auch für Mortal Wounds aus Devastating Wounds.
+DR_APPLIES_TO_DEV_WOUNDS = True
+Im Rechner wird außerdem die Klasse Mods geändert. Statt einer Zahl hit_mod gibt es Listen, die erst beim Rechnen zusammengezählt werden:
+
+Copyhit_mods: list[int]      # z. B. [-2, +1] -> Summe -1 -> gewertet -1
+wound_mods: list[int]
+bs_mods: list[int]       # Summe, unbegrenzt
+save_mods: list[int]     # Verbesserungen max. +1 insgesamt
+Neue Pflicht-Tests:
+
+Hit-Modifikatoren −2 und +1 ergeben −1.
+Hit-Modifikator −2 allein ergibt −1.
+BS 3+ mit −2 BS ergibt BS 5+.
+BS 3+ mit −2 BS und einem Hit-Modifikator von +1 (Summe) ergibt 5+ mit +1, also effektiv 4+.
+Rüstung 3+ mit zwei Effekten „+1 auf den Save“ ergibt 2+, nicht 1+.
+Ein Devastating Wound mit D3 gegen ein Ziel mit −1 Damage ergibt D3−1, mindestens 1, an einem Modell.
+Eine Frage noch
+Was passiert, wenn ein BS von 2+ durch einen Modifikator noch um 1 besser wird? Gilt er dann als 1+?
+
+Das macht nur einen Unterschied, wenn gleichzeitig ein −1 auf den Hit-Wurf dazukommt. Mit BS 1+ trifft dann eine gewürfelte 2 noch (2 − 1 = 1). Bleibt der Wert bei 2+ stehen, trifft die 2 nicht mehr. Eine gewürfelte 1 scheitert in beiden Fällen.
+
+
+
+
+
+"Rüstungswurf: Er wird nie besser als 2+, und Verbesserungen zählen insgesamt höchstens +1" - was was meinst du hier mit höchsten +1 im Zusammenhang mit Rüstungswurf?
+
+"Was passiert, wenn ein BS von 2+ durch einen Modifikator noch um 1 besser wird? Gilt er dann als 1+?" - nein. Gilt übrigens auch für Damage. Wenn Damage 1 und Reduzierung 1 dann nicht 0 sondern trotzdem 1. Bei OC kommt es auf den Regeltext an.
+Mein Fehler: In Frage 3 hatte ich zwei Fragen in eine gepackt, und dein „Nein“ habe ich auf beide bezogen. Sicher beantwortet ist nur die erste: Ein Rüstungswurf wird nie besser als 2+.
+
+Mit „höchstens +1“ meinte ich die zweite Frage, und die ist noch offen. Es geht darum, ob sich mehrere Verbesserungen auf den Rüstungswurf voll addieren. Beim Hit-Wurf zählt am Ende höchstens +1. Ich wollte wissen, ob es beim Save eine ähnliche Grenze nach oben gibt.
+
+Ein Beispiel: Ein Modell hat Rüstung 4+ und wird mit AP 0 beschossen. Es hat zwei Fähigkeiten, die jeweils „+1 auf den Rüstungswurf“ geben.
+
+Ohne Grenze: +2 zählt, das Modell rettet auf 2+.
+Mit Grenze: nur +1 zählt, das Modell rettet auf 3+.
+AP ist davon nicht betroffen. AP −3 bleibt −3, das ist klar.
+
+Wenn es so eine Grenze nicht gibt, fliegt sie einfach raus, und es bleibt nur die Regel „nie besser als 2+“.
+
+Was ich aus deiner zweiten Antwort übernehme
+BS/WS: nie besser als 2+. BS 2+ mit einem −1 auf den Hit-Wurf heißt also: Erst ab einer gewürfelten 3 gibt es einen Treffer.
+Damage: nie unter 1. Damage 1 mit −1 Reduktion bleibt 1. Das gilt auch, wenn ein D3 eine 1 zeigt und dann reduziert wird.
+OC: Keine allgemeine Regel, es hängt vom jeweiligen Regeltext ab. Für den Rechner spielt OC keine Rolle. In der Meta-Auswertung nehmen wir einfach den Wert aus dem Datasheet.
+CopySKILL_BEST = 2      # BS/WS nie besser als 2+
+DAMAGE_MIN = 1      # Damage nach Reduktion nie unter 1
+SAVE_BEST = 2       # Rüstungswurf nie besser als 2+
+SAVE_IMPROVE_CAP = ?   # offen: Wird die Summe aller Save-Verbesserungen begrenzt?
+Zusätzlicher Pflicht-Test für den Developer: BS 2+ mit einem Hit-Modifikator von −1 ergibt eine Trefferchance von 4/6.
+
+
+
+
+
+"Ich wollte wissen, ob es beim Save eine ähnliche Grenze nach oben gibt." - nein. Nur Hit und Woundroll haben diese Regel. Aber save von 1+ gibt es nicht. Es kann aber 7+ geben. Kann zwar nicht mit einen W6 erreichbar sein aber wenn eine Modifikation +1 auf den Rüstungswurf gibt, wären sie bei +6. Aber Rüstungswurf wird eigentlich nicht direkt modifiziert. Das geschieht meist über AP.
+Gut, damit sind alle Regelfragen beantwortet. Ich setze das so um:
+
+Der Save-Wert im Datasheet wird nie besser als 2+. Einen 1+ gibt es nicht.
+Rechnerisch geht er beliebig weit nach unten. Eine 4+ gegen AP −3 wird zu 7+. Das bleibt eine echte 7+ und wird nicht auf „nicht rettbar“ gekürzt. Ohne weitere Modifikatoren schafft man das mit einem W6 nicht, aber ein +1 auf den Rüstungswurf macht daraus wieder eine 6+.
+Modifikatoren auf den Rüstungswurf werden voll addiert. Eine Grenze wie bei Hit und Wound gibt es nicht. In der Praxis kommt der Großteil über AP.
+Eine unmodifizierte 1 scheitert immer.
+Der Invulnerable Save wird nicht durch AP verschlechtert.
+Die fertige Regel-Vorgabe für den Developer
+Copy# rules.py – 11. Edition, vom Nutzer bestätigt
+
+# Hit-/Wound-Wurf: alle Modifikatoren summieren, dann die Summe auf ±1 begrenzen.
+# Einzelne Modifikatoren nie vorab kappen.
+HIT_WOUND_MOD_CAP = 1
+
+# BS/WS sind Werte: Modifikatoren voll addieren, keine ±1-Grenze.
+# Nie besser als 2+.
+SKILL_BEST = 2
+
+# Save-Wert im Datasheet: nie besser als 2+.
+SAVE_CHAR_BEST = 2
+# Rüstungswurf: AP und sonstige Modifikatoren voll addieren, keine Grenze.
+# Der benötigte Wert darf über 6 liegen (7+, 8+ …) und wird NICHT gekürzt.
+# Unmodifizierte 1 scheitert immer. Invulnerable Save wird nicht durch AP verschlechtert.
+SAVE_ROLL_MOD_CAP = None
+
+# Damage nach Reduktion nie unter 1. Reduktion gilt auch für Devastating Wounds.
+DAMAGE_MIN = 1
+DR_APPLIES_TO_DEV_WOUNDS = True
+
+# Devastating Wounds: Mortal Wounds = D, max. ein Modell pro Critical Wound,
+# Rest verfällt, Abhandlung nach dem normalen Schaden.
+DEV_WOUNDS_SPILL = False
+
+# Lethal Hits: optional, der Rechner wählt pro Ziel die bessere Variante.
+LETHAL_HITS_OPTIONAL = True
+Der Rüstungswurf wird dann so gerechnet:
+
+Copydef p_save(sv, inv, ap, save_mods):
+    sv = max(sv, SAVE_CHAR_BEST)                 # Datasheet-Wert nie besser als 2+
+    need_armour = sv + ap - sum(save_mods)       # ap positiv, z. B. 3 für AP -3; darf > 6 werden
+    p_armour = max(0, 7 - max(need_armour, 2)) / 6   # unmodifizierte 1 scheitert immer
+    p_inv = (max(0, 7 - max(inv, 2)) / 6) if inv else 0
+    return max(p_armour, p_inv)
+Pflicht-Tests (Ergänzung zu den bisherigen)
+Fall	Erwartung
+Sv 4+, AP −3	benötigt 7+, Rettungschance 0
+Sv 4+, AP −3, +1 auf den Rüstungswurf	benötigt 6+, Rettungschance 1/6
+Sv 3+, AP 0, zwei Effekte mit je +1 auf den Rüstungswurf	Rettungschance 5/6, weil die 1 immer scheitert
+Sv 4+, AP −3, Invulnerable 5+	Rettungschance 2/6 über den Invulnerable
+Fähigkeit „+1 auf den Save-Wert“ bei Sv 2+	bleibt 2+
+BS 2+, Hit-Modifikator −1	Trefferchance 4/6
+Damage 1, Reduktion −1	1
+Hit-Modifikatoren −2 und +1	−1 gewertet
+Was das für den Plan heißt
+Der offene Punkt O5 ist damit erledigt. Der Developer kann den Rechner (M2) ohne Rückfragen zu den Regeln bauen. Offen sind nur noch die technischen Punkte, die er selbst klären kann:
+
+O1: das Format der Armeelisten bei Herald mit deinem Login testen,
+O2 und O3: der Such-Endpunkt und die Feldnamen in der Herald-API,
+O4: die Download-URLs bei Wahapedia.
+Dazu kommen deine zwei inhaltlichen Entscheidungen: O6, woher die Ausrüstung einer Einheit kommt, und O7, die Startwerte für die Ziel-Archetypen. Beides kannst du auch erst festlegen, wenn der Developer die ersten Ergebnisse zeigt.
