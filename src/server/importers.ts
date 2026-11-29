@@ -279,18 +279,32 @@ function extractAbilityEffect(
     ) && !/^\s*(this model|the bearer)\b/.test(low);
   const scope: AbilityScope = isUnitScoped ? 'unit' : 'model';
 
+  // Detect narrow target conditions (CHARACTER, FLY, TITANIC, battle-shocked, within 9", etc.)
+  // so they are NEVER falsely applied unconditionally in 'passive' mode!
+  const targetsCharacter = /that target(s)? (an? )?(enemy )?character\b/.test(low);
+  const targetsFly = /that target(s)? (an? )?(enemy )?unit that (can|cannot) fly\b/.test(low);
+  const targetsTitanic = /that target(s)? (an? )?(enemy )?(titanic|towering)\b/.test(low);
+  const hasNarrowTargetCond =
+    targetsCharacter ||
+    targetsFly ||
+    targetsTitanic ||
+    /that target(s)? (an? )?(enemy )?(psyker|battleline|mounted|beast|walker|daemon|primarch|fortification|unit that|unit with|unit within)/.test(
+      low
+    );
+
   // Determine timing
   let timing: AbilityTiming = 'always';
   if (/once per battle/.test(lowerName) || /once per battle/.test(low)) {
     timing = 'once_per_battle';
   } else if (
-    /\bif\b|\bwhen\b|\bwithin range of an objective\b|\bmade a charge move\b|\bbelow half-strength\b|\bremained stationary\b|\bclosest eligible target\b|\bselect one of the following\b|\bpsychic roll\b|\buntil the end of the phase\b|\bwithin \d+" of\b|\bengaged with\b|\bin the fight phase,\s*if\b|\bin your shooting phase,\s*if\b/.test(
+    hasNarrowTargetCond ||
+    (/\bif\b|\bwhen\b|\bwithin range of an objective\b|\bmade a charge move\b|\bbelow half-strength\b|\bremained stationary\b|\bclosest eligible target\b|\bselect one of the following\b|\bpsychic roll\b|\buntil the end of the phase\b|\bwithin \d+" of\b|\bengaged with\b|\bin the fight phase,\s*if\b|\bin your shooting phase,\s*if\b/.test(
       low
     ) &&
-    // Pure "Attacks that target this unit with a S greater than this unit's T have -1 to wound rolls" is ALWAYS passive (condition handled by targetCond!)
-    !/^attacks that target this (unit|model) with a s greater than/.test(low) &&
-    !/^(ranged |melee )?attacks that target this (unit|model) have /.test(low) &&
-    !/^each time an attack is allocated to this (unit|model), halve/.test(low)
+      // Pure "Attacks that target this unit with a S greater than this unit's T have -1 to wound rolls" is ALWAYS passive (condition handled by targetCond!)
+      !/^attacks that target this (unit|model) with a s greater than/.test(low) &&
+      !/^(ranged |melee )?attacks that target this (unit|model) have /.test(low) &&
+      !/^each time an attack is allocated to this (unit|model), halve/.test(low))
   ) {
     timing = 'conditional';
   }
@@ -463,9 +477,8 @@ function extractAbilityEffect(
       parts.push('Ignores Cover');
     }
     if (/\[lance[^\]]*\]/.test(low)) {
-      eff.woundMod = Math.max(eff.woundMod ?? 0, 1);
-      if (eff.timing === 'always') eff.timing = 'conditional';
-      parts.push('Lance (+1 Wound Charge)');
+      eff.addLance = true;
+      parts.push('Lance (bei Charge)');
     }
   }
 
@@ -479,6 +492,12 @@ function extractAbilityEffect(
       ? ' [Fzg/Mon]'
       : targetCond === 'infantry'
       ? ' [Infantry]'
+      : targetsCharacter
+      ? ' [gg. Character]'
+      : targetsFly
+      ? ' [gg. Fly]'
+      : targetsTitanic
+      ? ' [gg. Titanic]'
       : '';
   eff.summary = `${parts.join(' · ')}${phaseTag}${condTag}`;
   return eff;
@@ -2141,10 +2160,47 @@ export function rebuildHeraldEventFromRaw(rawEventId: string): {
     return rawSlug;
   };
 
+  const mapHeraldSubFaction = (fPath: string[], factionId: string, rawText = ''): string => {
+    if (factionId !== 'SM') return '';
+    const chapterMap: Record<string, string> = {
+      dark_angels: 'Dark Angels',
+      blood_angels: 'Blood Angels',
+      space_wolves: 'Space Wolves',
+      black_templars: 'Black Templars',
+      deathwatch: 'Deathwatch',
+      ultramarines: 'Ultramarines',
+      salamanders: 'Salamanders',
+      iron_hands: 'Iron Hands',
+      white_scars: 'White Scars',
+      raven_guard: 'Raven Guard',
+      imperial_fists: 'Imperial Fists',
+      space_marines: 'Codex SM',
+    };
+    for (const seg of fPath) {
+      const clean = String(seg || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+      if (chapterMap[clean] && clean !== 'space_marines') return chapterMap[clean];
+    }
+    if (rawText) {
+      const head = rawText.replace(/\u00a0/g, ' ').split(/\r?\n/).slice(0, 14).join('\n').toLowerCase();
+      for (const [slug, label] of Object.entries(chapterMap)) {
+        if (slug === 'space_marines') continue;
+        if (head.includes(label.toLowerCase())) return label;
+      }
+    }
+    return 'Codex SM';
+  };
+
   // Index players.json by playerHash
   const playerMetaByHash = new Map<
     string,
-    { factionId: string; detachmentId: string; dropped: boolean; checkedIn: boolean; hasList: boolean }
+    {
+      factionId: string;
+      subFaction: string;
+      detachmentId: string;
+      dropped: boolean;
+      checkedIn: boolean;
+      hasList: boolean;
+    }
   >();
   let checkedInCount = 0;
   let checkedInNotDroppedCount = 0;
@@ -2154,9 +2210,10 @@ export function rebuildHeraldEventFromRaw(rawEventId: string): {
     const hash = String(p.playerHash || '');
     if (!hash) continue;
     const fPath = Array.isArray(p.factionPath) ? (p.factionPath as string[]) : [];
-    const factionSlug = fPath[1] || String(p.faction || '');
+    const factionSlug = fPath[1] || fPath[0] || String(p.faction || '');
     const detSlug = fPath[2] || String(p.subFaction || '');
     const factionId = mapHeraldFaction(factionSlug);
+    const subFaction = mapHeraldSubFaction(fPath, factionId);
     const detachmentId = mapHeraldDetachment(factionId, detSlug);
     const checkedIn = Boolean(p.hasCheckedIn);
     const dropped = Boolean(p.hasDropped);
@@ -2168,6 +2225,7 @@ export function rebuildHeraldEventFromRaw(rawEventId: string): {
     }
     playerMetaByHash.set(hash, {
       factionId,
+      subFaction,
       detachmentId,
       dropped,
       checkedIn,
@@ -2279,6 +2337,7 @@ export function rebuildHeraldEventFromRaw(rawEventId: string): {
     playerHash: string;
     rawText: string;
     factionId: string;
+    subFaction: string;
     detachmentId: string;
     disposition: string;
     totalPts: number;
@@ -2298,7 +2357,7 @@ export function rebuildHeraldEventFromRaw(rawEventId: string): {
 
       const pMeta = playerMetaByHash.get(pHash);
       const fPath = Array.isArray(rec.factionPath) ? (rec.factionPath as string[]) : [];
-      const hintFaction = pMeta?.factionId || mapHeraldFaction(fPath[1] || '');
+      const hintFaction = pMeta?.factionId || mapHeraldFaction(fPath[1] || fPath[0] || '');
       const hintDetachment = pMeta?.detachmentId || mapHeraldDetachment(hintFaction, fPath[2] || '');
 
       const parsed = parseArmyListText(rawText, activeSnap, false, evDbId, {
@@ -2321,13 +2380,18 @@ export function rebuildHeraldEventFromRaw(rawEventId: string): {
           ? (rec.rawPayload as Record<string, unknown>)
           : {};
       const heraldDisposition =
-        typeof payloadObj.forceDisposition === 'string' ? payloadObj.forceDisposition.trim() : '';
+        typeof payloadObj.forceDisposition === 'string'
+          ? normalizeForceDisposition(payloadObj.forceDisposition)
+          : '';
+      const finalFactionId = parsed.factionId || hintFaction;
+      const subFaction = mapHeraldSubFaction(fPath, finalFactionId, rawText) || (finalFactionId === pMeta?.factionId ? pMeta?.subFaction ?? '' : '');
 
       parsedLists.push({
         listId: `${evDbId}_${pHash}`,
         playerHash: pHash,
         rawText,
-        factionId: parsed.factionId || hintFaction,
+        factionId: finalFactionId,
+        subFaction,
         detachmentId: parsed.detachmentId || hintDetachment,
         disposition: parsed.disposition || heraldDisposition,
         totalPts: parsed.totalPts,
@@ -2377,9 +2441,12 @@ export function rebuildHeraldEventFromRaw(rawEventId: string): {
       new Date().toISOString()
     );
 
+    const parsedListByHash = new Map(parsedLists.map((pl) => [pl.playerHash, pl]));
+    const topCutCutoff = Math.max(3, Math.min(8, Math.ceil(Math.max(numPlayers, rankedEntries.length) * 0.2)));
+
     const insPart = db.prepare(
-      `INSERT OR REPLACE INTO participants (event_id, player_hash, faction_id, detachment_id, placement, wins, losses, draws, top_cut, dropped)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT OR REPLACE INTO participants (event_id, player_hash, faction_id, sub_faction, detachment_id, placement, wins, losses, draws, top_cut, dropped)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
 
     for (const { rank, rp } of rankedEntries) {
@@ -2387,25 +2454,32 @@ export function rebuildHeraldEventFromRaw(rawEventId: string): {
         rp.playerHash || (rp.userId ? hashHeraldPlayer(String(rp.userId)) : `idx_${rank}_${playersImported}`)
       );
       const pMeta = playerMetaByHash.get(pHash);
+      const parsedL = parsedListByHash.get(pHash);
       const fPath = Array.isArray(rp.factionPath) ? (rp.factionPath as string[]) : [];
-      const factionId = pMeta?.factionId || mapHeraldFaction(fPath[1] || '');
-      const detRaw = pMeta?.detachmentId || mapHeraldDetachment(factionId, fPath[2] || '');
+      const factionId = parsedL?.factionId || pMeta?.factionId || mapHeraldFaction(fPath[1] || fPath[0] || '');
+      const subFaction =
+        parsedL?.subFaction ||
+        (factionId === pMeta?.factionId ? pMeta?.subFaction ?? '' : '') ||
+        mapHeraldSubFaction(fPath, factionId);
+      const detRaw = parsedL?.detachmentId || pMeta?.detachmentId || mapHeraldDetachment(factionId, fPath[2] || '');
       const stats = (rp.resultStats as Record<string, number> | undefined) ?? {};
       const wins = Number(stats.WIN ?? stats.wins ?? 0);
       const losses = Number(stats.LOSS ?? stats.losses ?? 0);
       const draws = Number(stats.DRAW ?? stats.draws ?? 0);
       const tags = Array.isArray(rp.tags) ? (rp.tags as string[]) : [];
+      const isTopCut = tags.includes('TOP_CUT') || (rank > 0 && rank <= topCutCutoff);
 
       insPart.run(
         evDbId,
         pHash,
         factionId,
+        subFaction,
         detRaw,
         rank,
         wins,
         losses,
         draws,
-        tags.includes('TOP_CUT') ? 1 : 0,
+        isTopCut ? 1 : 0,
         pMeta?.dropped ? 1 : 0
       );
       playersImported += 1;
@@ -2420,8 +2494,8 @@ export function rebuildHeraldEventFromRaw(rawEventId: string): {
     }
 
     const insList = db.prepare(
-      `INSERT OR REPLACE INTO lists (id, event_id, player_hash, raw_text, faction_id, detachment_id, disposition, total_pts, parse_status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT OR REPLACE INTO lists (id, event_id, player_hash, raw_text, faction_id, sub_faction, detachment_id, disposition, total_pts, parse_status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     const insLU = db.prepare(
       `INSERT INTO list_units (list_id, datasheet_id, models, pts, wargear, enhancement, is_warlord, match_score)
@@ -2439,6 +2513,7 @@ export function rebuildHeraldEventFromRaw(rawEventId: string): {
         pl.playerHash,
         pl.rawText,
         pl.factionId,
+        pl.subFaction,
         pl.detachmentId,
         pl.disposition,
         pl.totalPts,
@@ -2558,6 +2633,31 @@ const SKIP_UNIT_HEADERS = new Set([
   'army',
 ]);
 
+export function normalizeForceDisposition(raw: string): ForceDisposition | '' {
+  const norm = String(raw || '')
+    .replace(/\u00a0/g, ' ')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  if (!norm) return '';
+  if (
+    norm.includes('take and hold') ||
+    norm.includes('take hold') ||
+    norm.includes('einnehmen und halten') ||
+    norm.includes('battlefield dominance')
+  ) {
+    return 'Take and Hold';
+  }
+  if (norm.includes('purge the foe')) return 'Purge the Foe';
+  if (norm.includes('disruption')) return 'Disruption';
+  if (norm.includes('reconnaissance') || norm.includes('reconnaisance') || norm === 'recon') {
+    return 'Reconnaissance';
+  }
+  if (norm.includes('priority assets')) return 'Priority Assets';
+  return '';
+}
+
 export function parseArmyListText(
   rawText: string,
   snapshot: string,
@@ -2566,37 +2666,69 @@ export function parseArmyListText(
   hints?: { hintFactionId?: string; hintDetachmentId?: string }
 ): ParsedListResult {
   const db = getDb();
-  const rawLines = rawText.split(/\r?\n/);
+  const cleanRawText = rawText.replace(/\u00a0/g, ' ');
+  const rawLines = cleanRawText.split(/\r?\n/);
 
   // Format detection
-  const format: ParsedListResult['format'] = rawText.includes('++')
+  const format: ParsedListResult['format'] = cleanRawText.includes('++')
     ? 'new-recruit'
-    : /\(\d+\s*Points?\)/i.test(rawText)
+    : /\(\d+\s*Points?\)/i.test(cleanRawText)
     ? 'gw-app'
     : 'generic';
 
   // Detect Force Disposition in list header (all 5 official 11th Ed dispositions)
   let disposition: ForceDisposition | '' = '';
+  const headerBlock = rawLines.slice(0, 18).join('\n');
   for (const disp of FORCE_DISPOSITIONS) {
-    if (rawText.toLowerCase().includes(disp.toLowerCase())) {
+    if (headerBlock.toLowerCase().includes(disp.toLowerCase())) {
       disposition = disp;
       break;
     }
   }
-
-  // Detect faction (prefer explicit Herald hint when provided)
-  const factions = db
-    .prepare(`SELECT id, name FROM factions WHERE snapshot = ?`)
-    .all(snapshot) as Array<{ id: string; name: string }>;
-  let factionId = hints?.hintFactionId || factions[0]?.id || 'SM';
-  if (!hints?.hintFactionId) {
-    for (const f of factions) {
-      if (rawText.toLowerCase().includes(f.name.toLowerCase())) {
-        factionId = f.id;
+  if (!disposition) {
+    const dispMatch = headerBlock.match(/(?:force\s+)?disposition\s*[:\-]\s*([^\r\n+]+)/i);
+    if (dispMatch) disposition = normalizeForceDisposition(dispMatch[1]);
+  }
+  if (!disposition) {
+    for (const line of rawLines.slice(0, 14)) {
+      const n = normalizeForceDisposition(line);
+      if (n) {
+        disposition = n;
         break;
       }
     }
   }
+
+  // Detect faction: trust explicit faction names in the list's own header FIRST (sorted longest-first
+  // so "Chaos Space Marines" / "Thousand Sons" beat "Space Marines" and override misregistered Herald dropdowns!)
+  const factions = db
+    .prepare(`SELECT id, name FROM factions WHERE snapshot = ?`)
+    .all(snapshot) as Array<{ id: string; name: string }>;
+  const sortedFactions = [...factions].sort((a, b) => b.name.length - a.name.length);
+  const headerLower = rawLines.slice(0, 14).join('\n').toLowerCase();
+  let detectedFromHeader: string | null = null;
+  for (const f of sortedFactions) {
+    if (headerLower.includes(f.name.toLowerCase())) {
+      detectedFromHeader = f.id;
+      break;
+    }
+  }
+  if (!detectedFromHeader) {
+    const headerAliases: Array<[RegExp, string]> = [
+      [/\badeptus astartes\b/, 'SM'],
+      [/\bt['’]?au empire\b/, 'TAU'],
+      [/\bemperor['’]?s children\b/, 'EC'],
+      [/\bimperial agents\b/, 'AoI'],
+      [/\bdark angels\b|\bblood angels\b|\bspace wolves\b|\bblack templars\b|\bdeathwatch\b/, 'SM'],
+    ];
+    for (const [re, fid] of headerAliases) {
+      if (re.test(headerLower)) {
+        detectedFromHeader = fid;
+        break;
+      }
+    }
+  }
+  const factionId = detectedFromHeader || hints?.hintFactionId || factions[0]?.id || 'SM';
 
   // Detect detachment
   const detachments = db

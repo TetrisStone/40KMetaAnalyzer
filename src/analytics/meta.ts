@@ -17,6 +17,7 @@ import { DEFAULT_CTX, EMPTY_MODS } from '../engine/crunch';
 
 export interface MetaFilter {
   factionId: string; // 'ALL' or specific faction_id
+  subFaction?: string; // 'ALL' or Space Marines chapter (e.g. 'Dark Angels')
   startDate: string; // YYYY-MM-DD
   endDate: string;
   minPlayers: number;
@@ -247,11 +248,15 @@ export function computeMetaAnalytics(
     }
   }
 
-  // Filter lists for the active faction & undefeated/top-cut constraints
+  // Filter lists for the active faction, sub-faction & undefeated/top-cut constraints
   const scopedLists = lists.filter((l) => {
     if (!validEventMap.has(l.event_id)) return false;
     if (filter.factionId !== 'ALL' && l.faction_id !== filter.factionId) return false;
     const part = partMap.get(`${l.event_id}:${l.player_hash}`);
+    if (filter.subFaction && filter.subFaction !== 'ALL') {
+      const listSub = l.sub_faction || part?.sub_faction || '';
+      if (listSub !== filter.subFaction) return false;
+    }
     if (filter.onlyUndefeated && (!part || part.losses > 0)) return false;
     if (filter.onlyTopCut && (!part || !part.top_cut)) return false;
     return true;
@@ -361,6 +366,10 @@ export function computeMetaAnalytics(
     const listGames = gamesByListId.get(l.id) ?? [];
 
     for (const [dsId, countInList] of unitCounts.entries()) {
+      const dsObj = dsMap.get(dsId);
+      if (filter.factionId !== 'ALL' && dsObj && dsObj.faction_id !== filter.factionId) {
+        continue;
+      }
       let agg = unitAggs.get(dsId);
       if (!agg) {
         agg = {

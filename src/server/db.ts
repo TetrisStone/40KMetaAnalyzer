@@ -43,7 +43,8 @@ export function getDb(): Database.Database {
   if (dbInstance) return dbInstance;
   ensureDataDirs();
   const db = new Database(DB_PATH);
-  db.pragma('journal_mode = WAL');
+  db.pragma('journal_mode = DELETE');
+  db.pragma('synchronous = NORMAL');
   db.pragma('foreign_keys = OFF');
   initSchema(db);
   dbInstance = db;
@@ -273,6 +274,7 @@ function initSchema(db: Database.Database): void {
       event_id TEXT NOT NULL,
       player_hash TEXT NOT NULL,
       faction_id TEXT NOT NULL,
+      sub_faction TEXT NOT NULL DEFAULT '',
       detachment_id TEXT NOT NULL,
       placement INTEGER NOT NULL,
       wins INTEGER NOT NULL,
@@ -289,6 +291,7 @@ function initSchema(db: Database.Database): void {
       player_hash TEXT NOT NULL,
       raw_text TEXT NOT NULL,
       faction_id TEXT NOT NULL,
+      sub_faction TEXT NOT NULL DEFAULT '',
       detachment_id TEXT NOT NULL,
       disposition TEXT NOT NULL DEFAULT '',
       total_pts INTEGER NOT NULL,
@@ -348,6 +351,14 @@ function initSchema(db: Database.Database): void {
   const variantCols = db.prepare(`PRAGMA table_info(unit_variants)`).all() as Array<{ name: string }>;
   if (!variantCols.some((c) => c.name === 'leader_id')) {
     db.exec(`ALTER TABLE unit_variants ADD COLUMN leader_id TEXT`);
+  }
+  const partCols = db.prepare(`PRAGMA table_info(participants)`).all() as Array<{ name: string }>;
+  if (!partCols.some((c) => c.name === 'sub_faction')) {
+    db.exec(`ALTER TABLE participants ADD COLUMN sub_faction TEXT NOT NULL DEFAULT ''`);
+  }
+  const listCols = db.prepare(`PRAGMA table_info(lists)`).all() as Array<{ name: string }>;
+  if (!listCols.some((c) => c.name === 'sub_faction')) {
+    db.exec(`ALTER TABLE lists ADD COLUMN sub_faction TEXT NOT NULL DEFAULT ''`);
   }
 }
 

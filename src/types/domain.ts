@@ -85,6 +85,7 @@ export interface AbilityEffect {
   addDev?: boolean;
   addTwinLinked?: boolean;
   ignoresCover?: boolean;
+  addLance?: boolean;
   // Defensive modifiers (applied to incoming attacks against this unit/model)
   defBsMod?: number; // e.g. Stealth = -1 BS vs ranged
   defHitMod?: number; // e.g. -1 to hit incoming
@@ -233,6 +234,7 @@ export interface TournamentParticipant {
   event_id: string;
   player_hash: string;
   faction_id: string;
+  sub_faction?: string;
   detachment_id: string;
   placement: number;
   wins: number;
@@ -248,6 +250,7 @@ export interface ArmyList {
   player_hash: string;
   raw_text: string;
   faction_id: string;
+  sub_faction?: string;
   detachment_id: string;
   disposition: ForceDisposition | '';
   total_pts: number;

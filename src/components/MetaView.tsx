@@ -52,8 +52,9 @@ export const MetaView: React.FC<MetaViewProps> = ({
 }) => {
   const [subTab, setSubTab] = useState<'units' | 'lift' | 'dispositions' | 'trends'>('units');
   const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null);
+  const [subFaction, setSubFaction] = useState<string>('ALL');
 
-  const [filter, setFilter] = useState<Omit<MetaFilter, 'factionId'>>({
+  const [filter, setFilter] = useState<Omit<MetaFilter, 'factionId' | 'subFaction'>>({
     startDate: '2026-06-01',
     endDate: '2026-12-31',
     minPlayers: 16,
@@ -72,6 +73,20 @@ export const MetaView: React.FC<MetaViewProps> = ({
     return ['ALL', ...Array.from(s).sort()];
   }, [events]);
 
+  // Available Space Marines chapters in imported lists
+  const availableSubFactions = useMemo(() => {
+    if (activeFactionId !== 'SM') return [];
+    const counts = new Map<string, number>();
+    for (const l of lists) {
+      if (l.faction_id !== 'SM') continue;
+      const sf = l.sub_faction || 'Codex SM';
+      counts.set(sf, (counts.get(sf) ?? 0) + 1);
+    }
+    return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
+  }, [activeFactionId, lists]);
+
+  const activeSubFaction = activeFactionId === 'SM' ? subFaction : 'ALL';
+
   const effectiveRules = useMemo(
     () => ({ ...rules, MIN_COOCCURRENCE_LISTS: minCoLists }),
     [rules, minCoLists]
@@ -86,10 +101,21 @@ export const MetaView: React.FC<MetaViewProps> = ({
         listUnits,
         games,
         datasheets,
-        { ...filter, factionId: activeFactionId },
+        { ...filter, factionId: activeFactionId, subFaction: activeSubFaction },
         effectiveRules
       ),
-    [events, participants, lists, listUnits, games, datasheets, filter, activeFactionId, effectiveRules]
+    [
+      events,
+      participants,
+      lists,
+      listUnits,
+      games,
+      datasheets,
+      filter,
+      activeFactionId,
+      activeSubFaction,
+      effectiveRules,
+    ]
   );
 
   const inspectedUnit: UnitMetaRow | null = useMemo(() => {
@@ -170,7 +196,10 @@ export const MetaView: React.FC<MetaViewProps> = ({
               className="w-full bg-[#0B111B] border border-[#253347] rounded px-2.5 py-1.5 text-xs font-mono text-[#E6EDF5]"
             />
           </label>
-          <label className="space-y-1">
+          <label
+            className="space-y-1"
+            title="Anteil der Teilnehmer eines Turniers, deren Armeeliste eingelesen werden konnte (z. B. 0,7 = mind. 70 % aller Spielerlisten vorhanden). Filtert unvollständige Turniere heraus."
+          >
             <span className="text-xs text-[#8C9DB5]">Min. List-Coverage</span>
             <input
               type="number"
@@ -198,20 +227,65 @@ export const MetaView: React.FC<MetaViewProps> = ({
           </label>
         </div>
 
+        {/* Space Marines Orden / Sub-Fraktion Filter */}
+        {activeFactionId === 'SM' && availableSubFactions.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[#1F2A3C]">
+            <span className="text-xs text-[#8C9DB5] mr-1">Orden / Sub-Fraktion:</span>
+            <button
+              type="button"
+              onClick={() => setSubFaction('ALL')}
+              className={`px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer ${
+                subFaction === 'ALL'
+                  ? 'bg-sky-500/20 border-sky-500/70 text-sky-200 font-medium'
+                  : 'bg-[#0B111B] border-[#1F2A3C] text-[#94A3B8] hover:text-[#E6EDF5]'
+              }`}
+            >
+              Alle Orden
+            </button>
+            {availableSubFactions.map(([sf, cnt]) => (
+              <button
+                key={sf}
+                type="button"
+                onClick={() => setSubFaction(sf)}
+                className={`px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer ${
+                  subFaction === sf
+                    ? 'bg-sky-500/20 border-sky-500/70 text-sky-200 font-medium'
+                    : 'bg-[#0B111B] border-[#1F2A3C] text-[#94A3B8] hover:text-[#E6EDF5]'
+                }`}
+              >
+                {sf} <span className="font-mono text-[10px] opacity-75">({cnt})</span>
+              </button>
+            ))}
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#1F2A3C]">
           <div className="flex flex-wrap items-center gap-2">
             {(
               [
-                ['onlyUndefeated', 'Nur ungeschlagene Listen (0 Niederlagen)'],
-                ['onlyTopCut', 'Nur Top-Cut'],
-                ['excludeMirrors', 'Spiegelmatches ausschließen'],
-              ] as Array<[keyof typeof filter, string]>
-            ).map(([key, label]) => {
+                [
+                  'onlyUndefeated',
+                  'Nur ungeschlagene Listen (0 Niederlagen)',
+                  'Zeigt nur Listen von Spielern, die das gesamte Turnier ohne Niederlage beendet haben.',
+                ],
+                [
+                  'onlyTopCut',
+                  'Nur Top-Cut (Top 20 %)',
+                  'Zeigt nur Listen der besten 20 % jedes Turniers (Top 3 bis Top 8 je nach Turniergröße) bzw. explizite Top-Cut-Brackets.',
+                ],
+                [
+                  'excludeMirrors',
+                  'Spiegelmatches ausschließen',
+                  'Ignoriert Spiele derselben Fraktion gegeneinander, damit die Winrate nicht künstlich Richtung 50 % gezogen wird.',
+                ],
+              ] as Array<[keyof typeof filter, string, string]>
+            ).map(([key, label, hint]) => {
               const active = Boolean(filter[key]);
               return (
                 <button
                   key={key}
                   type="button"
+                  title={hint}
                   onClick={() => setFilter({ ...filter, [key]: !active })}
                   className={`px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer ${
                     active
@@ -277,12 +351,37 @@ export const MetaView: React.FC<MetaViewProps> = ({
                 <thead>
                   <tr className="border-b border-[#1F2A3C] bg-[#0E1522] text-xs font-medium text-[#8C9DB5]">
                     <th className="py-2.5 px-3">Einheit</th>
-                    <th className="py-2.5 px-3 text-right">Usage</th>
-                    <th className="py-2.5 px-2 text-right">Ø Anz.</th>
-                    <th className="py-2.5 px-3 text-right">Ungeschl.</th>
+                    <th
+                      className="py-2.5 px-3 text-right"
+                      title="Anteil der gefilterten Listen, in denen diese Einheit mind. 1× enthalten ist."
+                    >
+                      Usage
+                    </th>
+                    <th
+                      className="py-2.5 px-2 text-right"
+                      title="Durchschnittliche Stückzahl dieser Einheit in Listen, die sie spielen."
+                    >
+                      Ø Anz.
+                    </th>
+                    <th
+                      className="py-2.5 px-3 text-right"
+                      title="Anzahl ungeschlagener Listen (0 Niederlagen) mit dieser Einheit und Anteil an allen ungeschlagenen Listen dieser Fraktion."
+                    >
+                      Ungeschl.
+                    </th>
                     <th className="py-2.5 px-3 text-right">Spiele (G)</th>
-                    <th className="py-2.5 px-3 text-right">Win-Delta (Shrunk)</th>
-                    <th className="py-2.5 px-3 text-right">90-%-Intervall</th>
+                    <th
+                      className="py-2.5 px-3 text-right"
+                      title="Abweichung der Siegquote in Prozentpunkten (pp) vom Fraktions-Durchschnitt (Basis-WR), bei kleinen Fallzahlen statistisch Richtung 0 geglättet (Empirical Bayes)."
+                    >
+                      Win-Delta (Shrunk)
+                    </th>
+                    <th
+                      className="py-2.5 px-3 text-right"
+                      title="90-%-Unsicherheitsbereich für das echte Win-Delta. Liegen beide Werte über 0 (z. B. [+0.7 ; +8.5]), ist der Vorteil statistisch belastbar."
+                    >
+                      90-%-Intervall
+                    </th>
                     <th className="py-2.5 px-3">Top-Disposition</th>
                   </tr>
                 </thead>
@@ -595,10 +694,10 @@ export const MetaView: React.FC<MetaViewProps> = ({
         <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg p-4 space-y-4">
           <div>
             <h3 className="text-sm font-semibold text-[#E6EDF5]">
-              Wöchentliche Usage der Top-5-Einheiten (mit Punkte-Update-Markierungen)
+              Wöchentliche Usage der 5 meistgespielten Einheiten (mit Punkte-Update-Markierungen)
             </h3>
             <p className="text-xs text-[#8C9DB5] mt-0.5">
-              Vertikale gestrichelte Linien markieren Punkteänderungen zwischen gespeicherten Snapshots
+              Zeigt automatisch die Top-5-Einheiten nach Usage im gewählten Zeitraum. Sobald mehrere Wahapedia-Snapshots gespeichert sind, markieren vertikale Linien Punkteänderungen.
             </p>
           </div>
           <div className="h-80">

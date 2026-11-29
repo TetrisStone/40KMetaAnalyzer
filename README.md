@@ -206,7 +206,7 @@ Turnierdaten haben oft stark unterschiedliche Stichprobengrößen (eine Einheit 
 - **Ko-Okkurrenz / Synergie (Lift)**:
   $$\text{Lift}(A, B) = \frac{P(A \cap B)}{P(A) \cdot P(B)}$$
   (ab mindestens `MIN_COOCCURRENCE_LISTS = 10` gemeinsamen Listen). Ein Lift > 1 bedeutet, dass zwei Einheiten überzufällig oft gemeinsam gespielt werden (z. B. Leader + Bodyguard oder Kombo-Paare).
-- **Force Dispositions**: Auswertung der 5 Dispositions (*Battlefield Dominance, Purge the Foe, Disruption, Reconnaissance, Priority Assets*) inklusive vollständiger 5×5-Matchup-Matrix (Winrate & durchschnittliche VP-Differenz).
+- **Force Dispositions**: Auswertung der 5 Dispositions (*Take and Hold, Purge the Foe, Disruption, Reconnaissance, Priority Assets*) inklusive vollständiger 5×5-Matchup-Matrix (Winrate & durchschnittliche VP-Differenz).
 
 ---
 

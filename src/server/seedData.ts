@@ -68,10 +68,10 @@ const FACTIONS = [
 ];
 
 const DETACHMENTS = [
-  { id: 'sm_gladius', faction: 'SM', name: 'Gladius Task Force', type: 'Detachment', disp: 'Battlefield Dominance' },
+  { id: 'sm_gladius', faction: 'SM', name: 'Gladius Task Force', type: 'Detachment', disp: 'Take and Hold' },
   { id: 'sm_ironstorm', faction: 'SM', name: 'Ironstorm Spearhead', type: 'Detachment', disp: 'Purge the Foe' },
   { id: 'sm_vanguard', faction: 'SM', name: 'Vanguard Spearhead', type: 'Detachment', disp: 'Reconnaissance' },
-  { id: 'tyr_invasion', faction: 'TYR', name: 'Invasion Fleet', type: 'Detachment', disp: 'Battlefield Dominance' },
+  { id: 'tyr_invasion', faction: 'TYR', name: 'Invasion Fleet', type: 'Detachment', disp: 'Take and Hold' },
   { id: 'tyr_subterranean', faction: 'TYR', name: 'Subterranean Assault', type: 'Detachment', disp: 'Disruption' },
   { id: 'nec_awakened', faction: 'NEC', name: 'Awakened Dynasty', type: 'Detachment', disp: 'Priority Assets' },
   { id: 'nec_hypercrypt', faction: 'NEC', name: 'Hypercrypt Legion', type: 'Detachment', disp: 'Disruption' },
@@ -121,7 +121,7 @@ const SEED_UNITS: SeedUnit[] = [
     weapons: [
       { line: '1', sub: '1', name: 'Master-crafted Power Weapon', melee: true, range: 0, skill: 3, s: 5, ap: 2, a: '4', d: '2', kws: [{ kw: 'Cleave', num: 1 }], defaultCount: 6 },
     ],
-    loadoutSource: '40kdc', metaUsageWeight: 0.36, metaWinBias: 0.02, preferredDisp: 'Battlefield Dominance', synergyWith: ['sm_impulsor'],
+    loadoutSource: '40kdc', metaUsageWeight: 0.36, metaWinBias: 0.02, preferredDisp: 'Take and Hold', synergyWith: ['sm_impulsor'],
   },
   {
     id: 'sm_gladiator_lancer', faction: 'SM', name: 'Gladiator Lancer', role: 'Vehicle',
@@ -143,7 +143,7 @@ const SEED_UNITS: SeedUnit[] = [
       { line: '1', sub: '1', name: 'Ballistus Lascannon', melee: false, range: 48, skill: 3, s: 12, ap: 3, a: '2', d: 'D6+1', kws: [], defaultCount: 1 },
       { line: '2', sub: '1', name: 'Ballistus Missile Launcher – Krak', melee: false, range: 48, skill: 3, s: 10, ap: 2, a: '2', d: 'D6', kws: [], defaultCount: 1 },
     ],
-    loadoutSource: 'list-derived', metaUsageWeight: 0.74, metaWinBias: 0.025, preferredDisp: 'Battlefield Dominance',
+    loadoutSource: 'list-derived', metaUsageWeight: 0.74, metaWinBias: 0.025, preferredDisp: 'Take and Hold',
   },
   {
     id: 'sm_redemptor', faction: 'SM', name: 'Redemptor Dreadnought', role: 'Vehicle',
@@ -154,7 +154,7 @@ const SEED_UNITS: SeedUnit[] = [
       { line: '1', sub: '1', name: 'Macro Plasma Incinerator – Supercharge', melee: false, range: 36, skill: 3, s: 9, ap: 4, a: 'D6+1', d: '3', kws: [{ kw: 'Blast', num: 1 }, { kw: 'Hazardous' }], defaultCount: 1 },
       { line: '2', sub: '1', name: 'Redemptor Fist', melee: true, range: 0, skill: 3, s: 12, ap: 2, a: '5', d: '3', kws: [], defaultCount: 1 },
     ],
-    loadoutSource: 'list-derived', metaUsageWeight: 0.51, metaWinBias: -0.015, preferredDisp: 'Battlefield Dominance',
+    loadoutSource: 'list-derived', metaUsageWeight: 0.51, metaWinBias: -0.015, preferredDisp: 'Take and Hold',
   },
   {
     id: 'sm_scouts', faction: 'SM', name: 'Scout Squad', role: 'Infantry',
@@ -195,7 +195,7 @@ const SEED_UNITS: SeedUnit[] = [
     weapons: [
       { line: '1', sub: '1', name: 'Storm Bolter', melee: false, range: 24, skill: 3, s: 4, ap: 0, a: '2', d: '1', kws: [{ kw: 'Rapid Fire', num: 2 }], defaultCount: 2 },
     ],
-    loadoutSource: '40kdc', metaUsageWeight: 0.48, metaWinBias: 0.02, preferredDisp: 'Battlefield Dominance', synergyWith: ['sm_bladeguard'],
+    loadoutSource: '40kdc', metaUsageWeight: 0.48, metaWinBias: 0.02, preferredDisp: 'Take and Hold', synergyWith: ['sm_bladeguard'],
   },
   {
     id: 'sm_whirlwind', faction: 'SM', name: 'Whirlwind', role: 'Vehicle',
@@ -239,7 +239,7 @@ const SEED_UNITS: SeedUnit[] = [
       { line: '1', sub: '1', name: 'Psychic Overload', melee: false, range: 18, skill: 3, s: 10, ap: 2, a: 'D6+3', d: '3', kws: [{ kw: 'Blast', num: 1 }, { kw: 'Psychic' }], defaultCount: 1 },
       { line: '2', sub: '1', name: 'Massive Scything Talons – Strike', melee: true, range: 0, skill: 3, s: 9, ap: 2, a: '3', d: 'D6+1', kws: [], defaultCount: 1 },
     ],
-    loadoutSource: 'list-derived', metaUsageWeight: 0.78, metaWinBias: 0.04, preferredDisp: 'Battlefield Dominance', synergyWith: ['tyr_exocrine'],
+    loadoutSource: 'list-derived', metaUsageWeight: 0.78, metaWinBias: 0.04, preferredDisp: 'Take and Hold', synergyWith: ['tyr_exocrine'],
   },
   {
     id: 'tyr_tfex', faction: 'TYR', name: 'Tyrannofex', role: 'Monster',
@@ -309,7 +309,7 @@ const SEED_UNITS: SeedUnit[] = [
     weapons: [
       { line: '1', sub: '1', name: 'Hormagaunt Talons', melee: true, range: 0, skill: 4, s: 3, ap: 1, a: '3', d: '1', kws: [], defaultCount: 10 },
     ],
-    loadoutSource: '40kdc', metaUsageWeight: 0.41, metaWinBias: 0.015, preferredDisp: 'Battlefield Dominance',
+    loadoutSource: '40kdc', metaUsageWeight: 0.41, metaWinBias: 0.015, preferredDisp: 'Take and Hold',
   },
 
   // ===== NECRONS =====
@@ -325,7 +325,7 @@ const SEED_UNITS: SeedUnit[] = [
       { line: '1', sub: '1', name: 'Gaze of Death', melee: false, range: 18, skill: 2, s: 12, ap: 3, a: 'D3', d: 'D6+3', kws: [], defaultCount: 1 },
       { line: '2', sub: '1', name: 'Scythe of the Nightbringer – Strike', melee: true, range: 0, skill: 2, s: 14, ap: 4, a: '6', d: 'D6+2', kws: [{ kw: 'Devastating Wounds' }], defaultCount: 1 },
     ],
-    loadoutSource: 'list-derived', metaUsageWeight: 0.72, metaWinBias: 0.045, preferredDisp: 'Battlefield Dominance', synergyWith: ['nec_wraiths'],
+    loadoutSource: 'list-derived', metaUsageWeight: 0.72, metaWinBias: 0.045, preferredDisp: 'Take and Hold', synergyWith: ['nec_wraiths'],
   },
   {
     id: 'nec_wraiths', faction: 'NEC', name: 'Canoptek Wraiths', role: 'Beast',
@@ -449,7 +449,7 @@ const SEED_UNITS: SeedUnit[] = [
     weapons: [
       { line: '1', sub: '1', name: 'Banshee Blade', melee: true, range: 0, skill: 2, s: 4, ap: 2, a: '3', d: '2', kws: [{ kw: 'Anti-Infantry', arg: 'Infantry', num: 3 }], defaultCount: 5 },
     ],
-    loadoutSource: '40kdc', metaUsageWeight: 0.58, metaWinBias: 0.03, preferredDisp: 'Battlefield Dominance',
+    loadoutSource: '40kdc', metaUsageWeight: 0.58, metaWinBias: 0.03, preferredDisp: 'Take and Hold',
   },
   {
     id: 'ael_windriders', faction: 'AEL', name: 'Windriders', role: 'Mounted',
@@ -469,7 +469,7 @@ const SEED_UNITS: SeedUnit[] = [
     weapons: [
       { line: '1', sub: '1', name: 'The Wailing Doom – Strike', melee: true, range: 0, skill: 2, s: 16, ap: 4, a: '6', d: 'D6+2', kws: [], defaultCount: 1 },
     ],
-    loadoutSource: 'list-derived', metaUsageWeight: 0.46, metaWinBias: 0.025, preferredDisp: 'Battlefield Dominance',
+    loadoutSource: 'list-derived', metaUsageWeight: 0.46, metaWinBias: 0.025, preferredDisp: 'Take and Hold',
   },
   {
     id: 'ael_support_weapon', faction: 'AEL', name: 'Support Weapons', role: 'Vehicle',
@@ -834,13 +834,13 @@ export function seedIfEmpty(force = false): void {
           const p2 = ordered[k + 1];
           if (!p1 || !p2) continue;
 
-          // Disposition matchup nudge (e.g. Disruption edges Priority Assets, Purge edges Battlefield Dominance)
+          // Disposition matchup nudge (e.g. Disruption edges Priority Assets, Purge edges Take and Hold)
           let dispEdge = 0;
           if (p1.disp === 'Disruption' && p2.disp === 'Priority Assets') dispEdge += 0.08;
-          if (p1.disp === 'Purge the Foe' && p2.disp === 'Battlefield Dominance') dispEdge += 0.07;
+          if (p1.disp === 'Purge the Foe' && p2.disp === 'Take and Hold') dispEdge += 0.07;
           if (p1.disp === 'Reconnaissance' && p2.disp === 'Purge the Foe') dispEdge += 0.06;
           if (p2.disp === 'Disruption' && p1.disp === 'Priority Assets') dispEdge -= 0.08;
-          if (p2.disp === 'Purge the Foe' && p1.disp === 'Battlefield Dominance') dispEdge -= 0.07;
+          if (p2.disp === 'Purge the Foe' && p1.disp === 'Take and Hold') dispEdge -= 0.07;
 
           const p1WinProb = Math.max(0.15, Math.min(0.85, 0.5 + (p1.strength - p2.strength) + dispEdge));
           const roll = rng();

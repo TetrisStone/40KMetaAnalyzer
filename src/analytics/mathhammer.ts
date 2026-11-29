@@ -703,6 +703,7 @@ function applyEffectsToWeaponBatch(
   let addDev = baseMods.add_dev;
   let addTwinLinked = false;
   let addIgnoresCover = false;
+  let addLance = false;
 
   for (const eff of effects) {
     if (!matchesOffensiveTargetCond(eff, target)) continue;
@@ -720,6 +721,7 @@ function applyEffectsToWeaponBatch(
     if (eff.addDev) addDev = true;
     if (eff.addTwinLinked) addTwinLinked = true;
     if (eff.ignoresCover) addIgnoresCover = true;
+    if (eff.addLance) addLance = true;
   }
 
   const nextMods: Modifiers = {
@@ -736,7 +738,7 @@ function applyEffectsToWeaponBatch(
     add_dev: addDev,
   };
 
-  if (extraA === 0 && extraS === 0 && !addTwinLinked && !addIgnoresCover) {
+  if (extraA === 0 && extraS === 0 && !addTwinLinked && !addIgnoresCover && !addLance) {
     return { weapons, mods: nextMods };
   }
 
@@ -747,6 +749,9 @@ function applyEffectsToWeaponBatch(
     }
     if (addIgnoresCover && !kws.some((k) => k.kw === 'ignores cover')) {
       kws = [...kws, { kw: 'ignores cover' }];
+    }
+    if (addLance && !kws.some((k) => k.kw === 'lance')) {
+      kws = [...kws, { kw: 'lance' }];
     }
     return {
       ...w,
@@ -786,7 +791,8 @@ export function crunchWithAbilityEffects(
       e.addSustained ||
       e.addDev ||
       e.addTwinLinked ||
-      e.ignoresCover
+      e.ignoresCover ||
+      e.addLance
   );
 
   if (offensiveEffects.length === 0) {
@@ -1652,7 +1658,8 @@ export function computeFactionRankings(
                   e.addSustained ||
                   e.addDev ||
                   e.addTwinLinked ||
-                  e.ignoresCover
+                  e.ignoresCover ||
+                  e.addLance
               );
 
               if (!leaderHasUnitOffBuff) {

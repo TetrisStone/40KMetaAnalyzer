@@ -45,7 +45,7 @@ export const DEFAULT_11TH_RULES: RulesConfig = {
 };
 
 export const FORCE_DISPOSITIONS = [
-  'Battlefield Dominance',
+  'Take and Hold',
   'Purge the Foe',
   'Disruption',
   'Reconnaissance',

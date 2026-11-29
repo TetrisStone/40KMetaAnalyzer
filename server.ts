@@ -1,8 +1,9 @@
 import 'dotenv/config';
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
-import { clearAllDemoData, getBootstrapPayload, getDb } from './src/server/db';
+import { clearAllDemoData, getBootstrapPayload, getDb, RAW_HERALD_DIR } from './src/server/db';
 import { seedIfEmpty } from './src/server/seedData';
 import {
   cancelHeraldSync,
@@ -23,6 +24,33 @@ import { runMandatoryEngineTests } from './src/engine/tests';
 async function startServer() {
   // Initialize SQLite DB and seed starter 11th-Ed dataset if empty
   seedIfEmpty(false);
+
+  // Self-heal: if raw Herald archives exist on disk but SQLite has 0 Herald events (e.g., after container restore), rebuild them automatically
+  try {
+    const db = getDb();
+    const heraldCount = (
+      db.prepare(`SELECT COUNT(*) AS n FROM events WHERE source = 'herald'`).get() as { n: number }
+    ).n;
+    if (heraldCount === 0 && fs.existsSync(RAW_HERALD_DIR)) {
+      const dirs = fs
+        .readdirSync(RAW_HERALD_DIR)
+        .filter((d) => fs.existsSync(path.join(RAW_HERALD_DIR, d, 'tournament.json')));
+      if (dirs.length > 0) {
+        let restored = 0;
+        for (const id of dirs) {
+          try {
+            rebuildHeraldEventFromRaw(id);
+            restored++;
+          } catch {
+            // Skip incomplete archive
+          }
+        }
+        console.log(`[startup] Restored ${restored}/${dirs.length} archived Herald tournaments from disk.`);
+      }
+    }
+  } catch (err) {
+    console.warn('[startup] Herald raw restore check failed:', err);
+  }
 
   const app = express();
   app.use(express.json({ limit: '15mb' }));
