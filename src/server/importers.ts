@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { parseDiceExpr } from '../engine/dice';
 import { FORCE_DISPOSITIONS, ForceDisposition } from '../engine/rules';
+import { AbilityEffect, AbilityPhase, AbilityScope, AbilityTargetCond, AbilityTiming } from '../types/domain';
 import {
   ensureDataDirs,
   getDb,
@@ -210,6 +211,279 @@ export function ingestWahapediaFiles(
   return rebuildWahapediaFromRaw(snapName, sourceLabel);
 }
 
+/**
+ * Extracts structured numeric combat modifiers from a Wahapedia ability row.
+ * Returns null for purely utility/mission/aura abilities; NEVER retains copyrighted rule text.
+ */
+function extractAbilityEffect(
+  name: string,
+  rawHtmlDesc: string,
+  type: string,
+  parameter: string
+): AbilityEffect | null {
+  const lowerName = name.toLowerCase().trim();
+
+  // 1. Core abilities (Stealth, Feel No Pain)
+  if (type === 'Core') {
+    if (lowerName === 'stealth') {
+      return {
+        timing: 'always',
+        scope: 'unit',
+        phase: 'ranged',
+        defBsMod: -1,
+        summary: 'Stealth (−1 BS Beschuss)',
+      };
+    }
+    if (lowerName === 'feel no pain') {
+      const m = `${name} ${parameter}`.match(/([2-6])\+/);
+      if (m) {
+        const val = Number(m[1]);
+        return {
+          timing: 'always',
+          scope: 'unit',
+          phase: 'all',
+          defFnpOverride: val,
+          summary: `Feel No Pain ${val}+`,
+        };
+      }
+    }
+    return null;
+  }
+
+  const text = stripHtml(rawHtmlDesc || '');
+  if (!text) return null;
+  const low = text.toLowerCase();
+
+  // Skip external buffs targeting OTHER friendly units or pure debuffs applied to enemy units
+  const targetsSelfUnit =
+    /\bthis unit\b|\bmodels in this unit\b|\bwhile this model is leading a unit\b|\bthat unit['’]s\b|\bthat unit has\b/.test(
+      low
+    );
+  const targetsSelfModel = /\bthis model\b|\bthe bearer\b/.test(low);
+  if (!targetsSelfUnit && !targetsSelfModel) return null;
+
+  // Exclude pure "select one friendly X unit within Y"" buffing other units (unless it explicitly says "this unit's attacks" / "attacks that target this unit")
+  if (
+    /select (up to )?one (visible )?(other )?friendly /.test(low) &&
+    !/this unit['’]s (ranged |melee )?attacks|attacks that target this unit|this unit has \d\+\s*insv/.test(
+      low
+    )
+  ) {
+    return null;
+  }
+
+  // Determine scope: unit-wide vs model-only (critical for Leader transfer!)
+  const isUnitScoped =
+    /\bthis unit['’]s\b|\bthis unit has\b|\bmodels in this unit\b|\btarget this unit\b|\bwhile this model is leading a unit\b|\bthat unit['’]s\b|\bthat unit has\b/.test(
+      low
+    ) && !/^\s*(this model|the bearer)\b/.test(low);
+  const scope: AbilityScope = isUnitScoped ? 'unit' : 'model';
+
+  // Determine timing
+  let timing: AbilityTiming = 'always';
+  if (/once per battle/.test(lowerName) || /once per battle/.test(low)) {
+    timing = 'once_per_battle';
+  } else if (
+    /\bif\b|\bwhen\b|\bwithin range of an objective\b|\bmade a charge move\b|\bbelow half-strength\b|\bremained stationary\b|\bclosest eligible target\b|\bselect one of the following\b|\bpsychic roll\b|\buntil the end of the phase\b|\bwithin \d+" of\b|\bengaged with\b|\bin the fight phase,\s*if\b|\bin your shooting phase,\s*if\b/.test(
+      low
+    ) &&
+    // Pure "Attacks that target this unit with a S greater than this unit's T have -1 to wound rolls" is ALWAYS passive (condition handled by targetCond!)
+    !/^attacks that target this (unit|model) with a s greater than/.test(low) &&
+    !/^(ranged |melee )?attacks that target this (unit|model) have /.test(low) &&
+    !/^each time an attack is allocated to this (unit|model), halve/.test(low)
+  ) {
+    timing = 'conditional';
+  }
+
+  // Determine phase (ranged vs melee vs all)
+  let phase: AbilityPhase = 'all';
+  const hasRanged = /\branged attacks?\b|\bshooting phase\b/.test(low);
+  const hasMelee = /\bmelee attacks?\b|\bfight phase\b/.test(low);
+  if (hasRanged && !hasMelee) phase = 'ranged';
+  else if (hasMelee && !hasRanged) phase = 'melee';
+
+  // Determine target condition
+  let targetCond: AbilityTargetCond | undefined;
+  if (/with a s greater than this unit['’]s t|strength characteristic is greater than/.test(low)) {
+    targetCond = 's_gt_t';
+  } else if (/non-monster\/vehicle|excluding monster|excluding vehicle/.test(low)) {
+    targetCond = 'non_monster_vehicle';
+  } else if (/target(s|ing)? (an? )?(enemy )?(monster\s*\/\s*vehicle|monster or vehicle|vehicle or monster|vehicle\/monster)/.test(low)) {
+    targetCond = 'monster_vehicle';
+  } else if (/target(s|ing)? (an? )?(enemy )?infantry\b/.test(low)) {
+    targetCond = 'infantry';
+  }
+
+  const eff: AbilityEffect = {
+    timing,
+    scope,
+    phase,
+    ...(targetCond ? { targetCond } : {}),
+    summary: '',
+  };
+  const parts: string[] = [];
+
+  // ----- DEFENSIVE EFFECTS -----
+  const isDefensiveTarget =
+    /(ranged |melee )?attacks that target this (unit|model)|allocated to this (unit|model)|targeting this (unit|model)/.test(
+      low
+    );
+
+  if (isDefensiveTarget) {
+    if (/-1 d\b|subtract 1 from the d(amage)?\b/.test(low)) {
+      eff.defDamageReduction = 1;
+      parts.push('−1 Schaden');
+    }
+    if (/halve the d(amage)?\b/.test(low)) {
+      eff.defHalveDamage = true;
+      parts.push('½ Schaden');
+    }
+    if (/-1 to wound|subtract 1 from (the )?wound/.test(low)) {
+      eff.defWoundMod = -1;
+      parts.push(targetCond === 's_gt_t' ? '−1 Verwunden (S>T)' : '−1 Verwunden');
+    }
+    if (/-1 to hit|subtract 1 from (the )?hit/.test(low)) {
+      eff.defHitMod = -1;
+      parts.push('−1 Hit (gegner.)');
+    }
+    if (/-1 ap\b|worsen the ap\b|worsen the armour penetration/.test(low)) {
+      eff.defApMod = -1;
+      parts.push('−1 AP (gegner.)');
+    }
+  }
+
+  // Invulnerable save (e.g. "This unit has 4+ InSv" / "This model has a 4+ InSv")
+  const invMatch = low.match(
+    /(?:this unit|models in this unit|this model|the bearer)\s+(?:has|have)\s+(?:a\s+)?([2-6])\+\s*(?:insv|invulnerable)/
+  );
+  if (invMatch && !/mortal wounds/.test(low)) {
+    const invVal = Number(invMatch[1]);
+    eff.defInvOverride = invVal;
+    parts.push(`${invVal}++ Retter`);
+  }
+
+  // General Feel No Pain (exclude mortal-wound-only / psychic-only FNP!)
+  const fnpMatch = low.match(/feel no pain\s+([2-6])\+/);
+  if (fnpMatch && !/against mortal wounds|against psychic/.test(low)) {
+    const fnpVal = Number(fnpMatch[1]);
+    eff.defFnpOverride = fnpVal;
+    parts.push(`FNP ${fnpVal}+`);
+  }
+
+  // +1 to saving throws
+  if (/\+1 to (armour )?saving throws|add 1 to saving throws/.test(low)) {
+    eff.defSaveMod = 1;
+    parts.push('+1 Save');
+  }
+
+  // ----- OFFENSIVE EFFECTS -----
+  const isOffensiveSelf =
+    /(?:this unit['’]s|this model['’]s|that unit['’]s|the bearer['’]s)\s+(?:ranged |melee )?attacks|makes? (?:a |an )?(?:ranged |melee )?attack/.test(
+      low
+    );
+
+  if (isOffensiveSelf) {
+    if (/\+1 to hit|\+1 to the hit|add 1 to (the )?hit/.test(low)) {
+      eff.hitMod = 1;
+      parts.push('+1 Hit');
+    }
+    if (/\+1 to wound|\+1 to the wound|add 1 to (the )?wound/.test(low)) {
+      eff.woundMod = 1;
+      parts.push('+1 Wound');
+    }
+    if (/\+1 ap\b|improve the ap|improve the armour penetration/.test(low)) {
+      eff.apMod = 1;
+      parts.push('+1 AP');
+    }
+    const extraAMatch = low.match(/\+(\d+)\s*a\b|add (\d+) to the a\b/);
+    if (extraAMatch) {
+      const val = Number(extraAMatch[1] || extraAMatch[2]);
+      if (val >= 1 && val <= 6) {
+        eff.extraAttacks = val;
+        parts.push(`+${val} A`);
+      }
+    }
+    const extraSMatch = low.match(/\+(\d+)\s*s\b|add (\d+) to the s\b/);
+    if (extraSMatch) {
+      const val = Number(extraSMatch[1] || extraSMatch[2]);
+      if (val >= 1 && val <= 6) {
+        eff.extraStrength = val;
+        parts.push(`+${val} S`);
+      }
+    }
+    const extraDMatch = low.match(/\+(\d+)\s*d\b|add (\d+) to the d\b/);
+    if (extraDMatch) {
+      const val = Number(extraDMatch[1] || extraDMatch[2]);
+      if (val >= 1 && val <= 3) {
+        eff.dmgMod = val;
+        parts.push(`+${val} D`);
+      }
+    }
+
+    // Rerolls
+    if (/re-?roll (a )?hit rolls? of 1|re-?roll 1s to hit/.test(low)) {
+      eff.rerollHits = 'ones';
+      parts.push('Hit-RR 1er');
+    } else if (/re-?roll (the )?hit rolls?/.test(low) && !/cannot re-?roll/.test(low)) {
+      eff.rerollHits = 'fails';
+      parts.push('Hit-RR alle');
+    }
+
+    if (/re-?roll (a )?wound rolls? of 1|re-?roll 1s to wound/.test(low)) {
+      eff.rerollWounds = 'ones';
+      parts.push('Wound-RR 1er');
+    } else if (/re-?roll (the )?wound rolls?/.test(low) && !/cannot re-?roll/.test(low)) {
+      eff.rerollWounds = 'fails';
+      parts.push('Wound-RR alle');
+    }
+
+    // Granted weapon keywords
+    if (/\[lethal hits[^\]]*\]/.test(low) || /\bhave lethal hits\b/.test(low)) {
+      eff.addLethal = true;
+      parts.push('Lethal Hits');
+    }
+    const susMatch = low.match(/\[sustained hits\s+(\d+)[^\]]*\]|sustained hits\s+(\d+)/);
+    if (susMatch) {
+      const val = Number(susMatch[1] || susMatch[2]);
+      if (val >= 1 && val <= 3) {
+        eff.addSustained = val;
+        parts.push(`Sustained ${val}`);
+      }
+    }
+    if (/\[devastating wounds[^\]]*\]/.test(low)) {
+      eff.addDev = true;
+      parts.push('Dev. Wounds');
+    }
+    if (/\[twin-linked[^\]]*\]/.test(low)) {
+      eff.addTwinLinked = true;
+      parts.push('Twin-Linked');
+    }
+    if (/\[ignores cover[^\]]*\]/.test(low)) {
+      eff.ignoresCover = true;
+      parts.push('Ignores Cover');
+    }
+    if (/\[lance[^\]]*\]/.test(low)) {
+      eff.woundMod = Math.max(eff.woundMod ?? 0, 1);
+      if (eff.timing === 'always') eff.timing = 'conditional';
+      parts.push('Lance (+1 Wound Charge)');
+    }
+  }
+
+  if (parts.length === 0) return null;
+
+  const phaseTag = phase === 'ranged' ? ' (Fernk.)' : phase === 'melee' ? ' (Nahk.)' : '';
+  const condTag =
+    targetCond === 'non_monster_vehicle'
+      ? ' [Nicht-Fzg/Mon]'
+      : targetCond === 'monster_vehicle'
+      ? ' [Fzg/Mon]'
+      : targetCond === 'infantry'
+      ? ' [Infantry]'
+      : '';
+  eff.summary = `${parts.join(' · ')}${phaseTag}${condTag}`;
+  return eff;
+}
+
 export function rebuildWahapediaFromRaw(
   snapshotName: string,
   sourceLabel = 'wahapedia-rebuild'
@@ -240,7 +514,14 @@ export function rebuildWahapediaFromRaw(
   const costRows = readCsv('Datasheets_models_cost.csv');
   const kwRows = readCsv('Datasheets_keywords.csv');
   const abRows = readCsv('Datasheets_abilities.csv');
+  const coreAbRows = readCsv('Abilities.csv');
+  const leaderRows = readCsv('Datasheets_leader.csv');
   const detRows = readCsv('Detachments.csv');
+
+  const coreAbilityNames = new Map<string, string>();
+  for (const ca of coreAbRows) {
+    if (ca.id && ca.name) coreAbilityNames.set(ca.id, ca.name);
+  }
 
   // Exclude Warhammer Legends sources & virtual placeholder datasheets (Matched Play only)
   const legendSourceIds = new Set(
@@ -278,6 +559,7 @@ export function rebuildWahapediaFromRaw(
       'wargear_costs',
       'keywords',
       'abilities',
+      'datasheet_leaders',
       'detachments',
       'parse_issues',
     ]) {
@@ -650,21 +932,47 @@ export function rebuildWahapediaFromRaw(
       }
     }
 
-    // Store ONLY ability names, types & numeric parameters — NEVER rule text!
+    // Store ONLY ability names, types, parameters & structured numeric effects — NEVER rule text!
     const insAb = db.prepare(
-      `INSERT INTO abilities (snapshot, datasheet_id, line, model, name, type, parameter) VALUES (?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO abilities (snapshot, datasheet_id, line, model, name, type, parameter, effect_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
     );
+    const seenCoreByDs = new Set<string>();
     for (const r of abRows) {
-      if (r.datasheet_id && r.name && allowedDsIds.has(r.datasheet_id)) {
-        insAb.run(
-          safeSnap,
-          r.datasheet_id,
-          r.line || '1',
-          r.model || '',
-          r.name,
-          r.type || '',
-          r.parameter || ''
-        );
+      if (!r.datasheet_id || !allowedDsIds.has(r.datasheet_id)) continue;
+      const abType = (r.type || '').trim();
+      let abName = (r.name || '').trim();
+      if (!abName && r.ability_id) {
+        abName = coreAbilityNames.get(r.ability_id) || '';
+      }
+      if (!abName) continue;
+      if (abType === 'Core' || abType === 'Faction') {
+        const dedupeKey = `${r.datasheet_id}|${abType}|${abName}|${r.parameter || ''}`;
+        if (seenCoreByDs.has(dedupeKey)) continue;
+        seenCoreByDs.add(dedupeKey);
+      }
+
+      const effect = extractAbilityEffect(abName, r.description || '', abType, r.parameter || '');
+      insAb.run(
+        safeSnap,
+        r.datasheet_id,
+        r.line || '1',
+        r.model || '',
+        abName,
+        abType,
+        r.parameter || '',
+        effect ? JSON.stringify(effect) : ''
+      );
+    }
+
+    // Store official Leader -> Attached Bodyguard mappings from Datasheets_leader.csv
+    const insLeader = db.prepare(
+      `INSERT OR IGNORE INTO datasheet_leaders (snapshot, leader_id, attached_id) VALUES (?, ?, ?)`
+    );
+    for (const r of leaderRows) {
+      const lid = (r.leader_id || '').trim();
+      const aid = (r.attached_id || '').trim();
+      if (lid && aid && allowedDsIds.has(lid) && allowedDsIds.has(aid)) {
+        insLeader.run(safeSnap, lid, aid);
       }
     }
 
@@ -709,8 +1017,11 @@ export async function fetchWahapediaLive(editionPath = 'wh40k11ed'): Promise<{
     'Datasheets_models_cost.csv',
     'Datasheets_keywords.csv',
     'Datasheets_abilities.csv',
+    'Datasheets_leader.csv',
+    'Abilities.csv',
     'Detachments.csv',
   ];
+  const optionalFiles = new Set(['Datasheets_leader.csv', 'Abilities.csv']);
 
   const downloaded: Record<string, string> = {};
   for (const file of fileList) {
@@ -725,6 +1036,7 @@ export async function fetchWahapediaLive(editionPath = 'wh40k11ed'): Promise<{
       signal: AbortSignal.timeout(15000),
     });
     if (!resp.ok) {
+      if (optionalFiles.has(file)) continue;
       throw new Error(
         `Wahapedia-Download fehlgeschlagen (${file}: HTTP ${resp.status}). Nutze den manuellen CSV-Upload als Ausweichweg.`
       );

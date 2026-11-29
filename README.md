@@ -20,8 +20,9 @@ Ziel des Projekts ist es, Einheiten nicht nur nach Bauchgefühl oder rohen Profi
    - [Haltbarkeit (Gegenrichtung)](#4-haltbarkeit-gegenrichtung)
    - [Gesamt-Rangliste (Kombi-Score / Lanchester-Prinzip)](#5-gesamt-rangliste-kombi-score--lanchester-prinzip)
    - [Waffen-Varianten & 11.-Edition-Ausrüstungskosten](#6-waffen-varianten--11-edition-ausrüstungskosten)
-   - [Turnier-Meta-Statistik (Empirical Bayes, Beta-CI, Lift)](#7-turnier-meta-statistik-empirical-bayes-beta-ci-lift)
-   - [Fehlbewertungs-Analyse (Mispricing / OLS-Regression)](#8-fehlbewertungs-analyse-mispricing--ols-regression)
+   - [Abilities & Attached Leader (Trupp-Kombinationen)](#7-abilities--attached-leader-trupp-kombinationen)
+   - [Turnier-Meta-Statistik (Empirical Bayes, Beta-CI, Lift)](#8-turnier-meta-statistik-empirical-bayes-beta-ci-lift)
+   - [Fehlbewertungs-Analyse (Mispricing / OLS-Regression)](#9-fehlbewertungs-analyse-mispricing--ols-regression)
 3. [Datenquellen, Datenschutz & Rechtliches](#datenquellen-datenschutz--rechtliches)
 4. [Technischer Aufbau & lokaler Start](#technischer-aufbau--lokaler-start)
 
@@ -32,12 +33,18 @@ Ziel des Projekts ist es, Einheiten nicht nur nach Bauchgefühl oder rohen Profi
 - **Rangliste (`Ranking`)**:
   - Drei Bewertungsmodi: **Schaden (Angriff)**, **Haltbarkeit** und **Gesamt (Kombi)** – jeweils umschaltbar zwischen **Pro Punkt** (Effizienz) und **Absolut**.
   - **Mehrere Waffen-Varianten gleichzeitig (`+ Varianten`)**: Zeigt alternative Schussmodi (z. B. *Superfrag* vs. *Superkrak*, *Standard* vs. *Supercharge*) sowie bepreiste Ausrüstungs-Upgrades der 11. Edition direkt als eigene Einträge inklusive korrekter Punktkosten.
+  - **Umschaltbare Abilities (`Aus | Passiv | Alle`)**: Strukturiert geparste Einheiten- und Leader-Fähigkeiten (z. B. *−1 Schaden*, *−1 Verwunden bei S>T*, *Stealth*, *4++ Retter*, *Sustained/Lethal Hits*, *Lance*) lassen sich global in der Rangliste und einzeln pro Fähigkeit auf der Detailseite ein- und ausschalten.
+  - **Attached Leader direkt in der Rangliste & Detailansicht**:
+    - Per **+ Leader**-Mehrfachauswahl direkt in jeder Zeile einer anführbaren Einheit beliebige legale Leader auswählen – jede Auswahl erscheint sofort als eigene Kombi-Zeile (`Einheit + Leader`) in der Rangliste.
+    - Über den fraktionsweiten Schalter **+ Alle Leader** alle legalen `Einheit × Leader`-Kombinationen der gewählten Fraktion auf einmal einblenden.
+    - Auf der Detailseite mit **Solo vs. mit Leader**-Direktvergleich und Möglichkeit zum dauerhaften Speichern als Variante.
   - **Multi-Select-Filter** für Einheiten-Keywords (*Infantry, Mounted, Vehicle, Monster, …*), Fraktionen sowie bei Space Marines zusätzlich nach Orden/Sub-Fraktion (*Dark Angels, Blood Angels, Space Wolves, …*).
   - **Modifikatoren- & Kontext-Simulator** (+1/-1 BS/WS, Hit/Wound, Rerolls, Lethal/Sustained/Devastating, Cover, Half Range, Heavy usw.) mit direktem **Rang-Delta** gegenüber dem ungebufften Grundprofil.
 - **Einheiten-Detailansicht (`Unit Detail`)**:
   - Vollständige Aufschlüsselung je Waffe, inkl. optionaler/alternativer Waffen und individueller Stückzahl-Anpassung.
+  - Individuelle Ein/Aus-Schalter für jede Kampffähigkeit der Einheit und des angehängten Leaders sowie Live-Vergleich **Solo vs. mit Leader**.
   - Live-Berechnung der 11.-Edition-Ausrüstungskosten, Effizienz gegen alle 11 Ziel-Archetypen, Kill-Wahrscheinlichkeitsverteilung und Wipe-Chance.
-  - **Eigene Varianten speichern**: Individuelle Wunsch-Loadouts können benannt, lokal in SQLite gespeichert und direkt in der Rangliste mitverglichen werden.
+  - **Eigene Varianten speichern**: Individuelle Wunsch-Loadouts (optional inklusive festem Leader) können benannt, lokal in SQLite gespeichert und direkt in der Rangliste mitverglichen werden.
 - **Turnier-Meta (`Meta`)**:
   - Auswertung importierter Turniere (Usage Rate, Undefeated Rate, Empirical-Bayes Win-Delta mit 90%-Konfidenzintervall, wöchentliche Trends).
   - **Synergie-Analyse (Ko-Okkurrenz / Lift)** und **5×5 Force-Disposition-Matchup-Matrix**.
@@ -168,7 +175,26 @@ Wenn **+ Varianten** aktiv ist, erzeugt die Engine zusätzlich zum Standard-Load
 
 ---
 
-### 7. Turnier-Meta-Statistik (Empirical Bayes, Beta-CI, Lift)
+### 7. Abilities & Attached Leader (Trupp-Kombinationen)
+
+#### Strukturierte Abilities (ohne Regeltexte)
+Beim Snapshot-Rebuild extrahiert der Importer aus `Datasheets_abilities.csv` und `Abilities.csv` ausschließlich **strukturierte numerische Kampfeffekte** (keine geschützten Regeltexte) und teilt sie in drei Timing-Kategorien ein:
+- **Passiv (`always`)**: Immer aktiv (z. B. *Deathwing Knights: Inner Circle −1 Schaden*, *Redemptor Dreadnought: Duty Eternal −1 Verwunden bei S>T*, *Stealth*, *Feel No Pain X+*, *Azrael: Sustained Hits 1 & 4++ Retter*, *Lieutenant: Lethal Hits [Nicht-Fzg/Mon]*).
+- **Situativ (`conditional`)**: Bedingungsabhängig (z. B. *Lance / +1 Wound im Charge*, Boni auf Missionszielen oder gegen bestimmte Zieltypen).
+- **1× pro Spiel (`once_per_battle`)**: Einmalige Burst-Fähigkeiten (z. B. *Captain: Finest Hour +3 A & Devastating Wounds*).
+
+Zusätzlich unterscheidet die Engine strikt nach **Wirkungsbereich (`unit` vs. `model`)**, **Phase (`ranged` / `melee` / `all`)** und **Zielbedingung (`S > T`, `Nicht-Fzg/Mon`, `Fzg/Mon`, `Infantry`)**. In der Rangliste steuert der 3-Stufen-Schalter **Abilities: Aus | Passiv | Alle** die Auswertung; auf der Detailseite lässt sich jede Fähigkeit einzeln per Checkbox umschalten.
+
+#### Attached Leader (offizielle 11.-Edition-Zuordnungen)
+Die legalen Leader-Bodyguard-Paare werden aus `Datasheets_leader.csv` importiert. Wird einer Einheit ein Leader angeschlossen, berechnet die Engine exakt:
+1. **Gesamtpunkte**: $\text{Punkte}_{\text{gesamt}} = \text{Bodyguard-Punkte} + \text{Leader-Punkte}$.
+2. **Angriff**: Eigene Waffen des Leaders werden addiert; `unit`-Abilities des Leaders wirken auf den gesamten Trupp, während `model`-Abilities (z. B. *Finest Hour* oder ein *Storm Shield 4++*) nur auf den Leader selbst wirken.
+3. **2-stufige Haltbarkeit**: Gemäß 11.-Edition-Regeln muss der Gegner zuerst den Bodyguard-Trupp (inkl. truppweiter Defensiv-Buffs des Leaders, z. B. *Azraels 4++ Retter*) ausschalten und anschließend den Leader gegen dessen eigenes Profil:
+   $$\text{PtsToKill}_{\text{kombi}} = \text{PtsToKill}_{\text{Bodyguard + Trupp-Buffs}} + \text{PtsToKill}_{\text{Leader}}$$
+
+---
+
+### 8. Turnier-Meta-Statistik (Empirical Bayes, Beta-CI, Lift)
 
 Turnierdaten haben oft stark unterschiedliche Stichprobengrößen (eine Einheit mit 4 Spielen und 75 % Winrate ist kaum aussagekräftig). Deshalb nutzt `src/analytics/meta.ts` statistisch robuste Verfahren:
 
@@ -184,7 +210,7 @@ Turnierdaten haben oft stark unterschiedliche Stichprobengrößen (eine Einheit 
 
 ---
 
-### 8. Fehlbewertungs-Analyse (Mispricing / OLS-Regression)
+### 9. Fehlbewertungs-Analyse (Mispricing / OLS-Regression)
 
 Um mathematische Stärke und echte Turnier-Praxis gegenüberzustellen, schätzt das Tool eine **multiple lineare Regression (OLS)** mit minimaler Ridge-Regularisierung ($10^{-6}$ zur numerischen Stabilität):
 
@@ -198,7 +224,7 @@ Das **Residuum** ($\text{tatsächliche Usage} - \widehat{\text{Usage}}$) trennt 
 
 ## Datenquellen, Datenschutz & Rechtliches
 
-- **Datasheets & Punktkosten**: Lokale Wahapedia-CSV-Snapshots unter `data/raw/wahapedia/<SNAPSHOT>/` (`Factions.csv`, `Datasheets.csv`, `Datasheets_models.csv`, `Datasheets_models_cost.csv`, `Datasheets_wargear.csv`, `Datasheets_keywords.csv`, `Datasheets_abilities.csv`, `Datasheets_options.csv`).
+- **Datasheets & Punktkosten**: Lokale Wahapedia-CSV-Snapshots unter `data/raw/wahapedia/<SNAPSHOT>/` (`Factions.csv`, `Datasheets.csv`, `Datasheets_models.csv`, `Datasheets_models_cost.csv`, `Datasheets_wargear.csv`, `Datasheets_keywords.csv`, `Datasheets_abilities.csv`, `Abilities.csv`, `Datasheets_leader.csv`, `Datasheets_options.csv`).
 - **Turnierdaten**: Import über Tabletop Herald (Archivierung unter `data/raw/herald/`). Zugangsdaten werden ausschließlich serverseitig über Umgebungsvariablen verwendet.
 - **Datenschutz**: Spielernamen aus Turnierdaten werden beim Import sofort mit **SHA-256 + lokalem Salt (`PLAYER_HASH_SALT`)** pseudonymisiert; Klarnamen landen nicht in der Datenbank.
 - **Keine geschützten Regeltexte**: Es werden ausschließlich strukturierte Zahlenwerte, Profil-Keywords und Fähigkeiten-Namen gespeichert – keine Fluff- oder Regeltexte.

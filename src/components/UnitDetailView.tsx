@@ -9,24 +9,44 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ArrowDown, ArrowLeft, ArrowUp, BookmarkPlus, Minus, Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowUp,
+  BookmarkPlus,
+  Check,
+  Minus,
+  Plus,
+  RotateCcw,
+  Save,
+  Sparkles,
+  Trash2,
+  Users,
+} from 'lucide-react';
 import {
   CombatContext,
-  crunch,
   Modifiers,
   TargetProfile,
   WeaponProfile,
 } from '../engine/crunch';
 import { RulesConfig } from '../engine/rules';
 import {
+  AbilityMode,
+  combineCrunchResults,
+  computeAttachedUnitDurability,
+  computeUnitDurability,
   computeWargearExtraPts,
+  crunchWithAbilityEffects,
   datasheetToTarget,
   datasheetWeaponToProfile,
   evaluateUnitAcrossArchetypes,
+  getAbilityKey,
+  getDatasheetBasePts,
+  getLeaderUnitBuffBadges,
   resolveUnitLoadout,
   WeaponModeFilter,
 } from '../analytics/mathhammer';
-import { DatasheetFull, TargetArchetype, UnitVariant } from '../types/domain';
+import { DatasheetAbility, DatasheetFull, TargetArchetype, UnitVariant } from '../types/domain';
 import { ModifierPanel } from './ModifierPanel';
 
 interface UnitDetailViewProps {
@@ -34,6 +54,8 @@ interface UnitDetailViewProps {
   initialUnitSize?: number;
   initialWeapons?: WeaponProfile[];
   initialVariantLabel?: string;
+  initialLeaderId?: string | null;
+  initialAbilityMode?: AbilityMode;
   allDatasheets: DatasheetFull[];
   archetypes: TargetArchetype[];
   mods: Modifiers;
@@ -51,6 +73,8 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
   initialUnitSize,
   initialWeapons,
   initialVariantLabel,
+  initialLeaderId,
+  initialAbilityMode = 'passive',
   allDatasheets,
   archetypes,
   mods,
@@ -158,7 +182,120 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
     return computeWargearExtraPts(datasheet, Array.from(mergedById.values()));
   }, [datasheet, resolvedLoadout.unitSize, orderedWeapons]);
 
+  const dsById = useMemo(
+    () => new Map(allDatasheets.map((d) => [d.id, d])),
+    [allDatasheets]
+  );
+
+  // Legal leaders for THIS unit, and legal bodyguards if THIS unit is itself a leader
+  const legalLeaders = useMemo(
+    () =>
+      (datasheet.leaderIds ?? [])
+        .map((id) => dsById.get(id))
+        .filter((d): d is DatasheetFull => Boolean(d))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [datasheet.leaderIds, dsById]
+  );
+
+  const ledBodyguards = useMemo(
+    () =>
+      (datasheet.ledDatasheetIds ?? [])
+        .map((id) => dsById.get(id))
+        .filter((d): d is DatasheetFull => Boolean(d))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [datasheet.ledDatasheetIds, dsById]
+  );
+
+  const [selectedLeaderId, setSelectedLeaderId] = useState<string | null>(initialLeaderId ?? null);
+
+  useEffect(() => {
+    if (initialLeaderId && legalLeaders.some((l) => l.id === initialLeaderId)) {
+      setSelectedLeaderId(initialLeaderId);
+    } else {
+      setSelectedLeaderId(null);
+    }
+  }, [datasheet.id, initialLeaderId, legalLeaders]);
+
+  const attachedLeaderDs = useMemo(
+    () => (selectedLeaderId ? dsById.get(selectedLeaderId) ?? null : null),
+    [selectedLeaderId, dsById]
+  );
+
+  const leaderResolvedLoadout = useMemo(
+    () => (attachedLeaderDs ? resolveUnitLoadout(attachedLeaderDs, weaponMode, 1) : null),
+    [attachedLeaderDs, weaponMode]
+  );
+
+  const buildDefaultAbilitySet = (
+    unitDs: DatasheetFull,
+    leaderDs: DatasheetFull | null,
+    mode: AbilityMode
+  ): Set<string> => {
+    const s = new Set<string>();
+    const addFrom = (d: DatasheetFull) => {
+      for (const ab of d.abilities) {
+        if (!ab.effect) continue;
+        if (mode === 'all' || (mode === 'passive' && ab.effect.timing === 'always')) {
+          s.add(getAbilityKey(ab));
+        }
+      }
+    };
+    addFrom(unitDs);
+    if (leaderDs) addFrom(leaderDs);
+    return s;
+  };
+
+  const [enabledAbilityKeys, setEnabledAbilityKeys] = useState<Set<string>>(() =>
+    buildDefaultAbilitySet(datasheet, attachedLeaderDs, initialAbilityMode)
+  );
+
+  useEffect(() => {
+    setEnabledAbilityKeys(buildDefaultAbilitySet(datasheet, attachedLeaderDs, initialAbilityMode));
+  }, [datasheet, attachedLeaderDs, initialAbilityMode]);
+
+  const toggleAbilityKey = (key: string) => {
+    setEnabledAbilityKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const unitCombatAbilities = useMemo(
+    () => datasheet.abilities.filter((a) => Boolean(a.effect)),
+    [datasheet.abilities]
+  );
+  const unitUtilityAbilities = useMemo(
+    () => datasheet.abilities.filter((a) => !a.effect),
+    [datasheet.abilities]
+  );
+  const leaderCombatAbilities = useMemo(
+    () => (attachedLeaderDs ? attachedLeaderDs.abilities.filter((a) => Boolean(a.effect)) : []),
+    [attachedLeaderDs]
+  );
+
+  const activeUnitEffects = useMemo(
+    () =>
+      unitCombatAbilities
+        .filter((a) => enabledAbilityKeys.has(getAbilityKey(a)))
+        .map((a) => a.effect!),
+    [unitCombatAbilities, enabledAbilityKeys]
+  );
+
+  const activeLeaderEffects = useMemo(
+    () =>
+      leaderCombatAbilities
+        .filter((a) => enabledAbilityKeys.has(getAbilityKey(a)))
+        .map((a) => a.effect!),
+    [leaderCombatAbilities, enabledAbilityKeys]
+  );
+
   const liveUnitPts = resolvedLoadout.basePts + liveWargearExtraPts;
+  const attachedLeaderPts = attachedLeaderDs
+    ? leaderResolvedLoadout?.pts ?? getDatasheetBasePts(attachedLeaderDs, 1)
+    : 0;
+  const combinedTotalPts = liveUnitPts + attachedLeaderPts;
 
   const hasWeaponEdits = useMemo(() => {
     if (orderedWeapons.length !== defaultWeaponList.length) return false;
@@ -188,10 +325,42 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
     };
   }, [targetType, selectedArchId, selectedTargetDsId, archetypes, allDatasheets]);
 
-  const detailResult = useMemo(
-    () => crunch(activeWeapons, activeTarget, mods, ctx, rules, true),
-    [activeWeapons, activeTarget, mods, ctx, rules]
-  );
+  const detailResult = useMemo(() => {
+    const leaderUnitEffects = activeLeaderEffects.filter((e) => e.scope === 'unit');
+    const bgUnitEffects = activeUnitEffects.filter((e) => e.scope === 'unit');
+    const resBg = crunchWithAbilityEffects(
+      activeWeapons,
+      activeTarget,
+      mods,
+      ctx,
+      rules,
+      [...activeUnitEffects, ...leaderUnitEffects],
+      true
+    );
+    if (attachedLeaderDs && leaderResolvedLoadout && leaderResolvedLoadout.weapons.length > 0) {
+      const resLeader = crunchWithAbilityEffects(
+        leaderResolvedLoadout.weapons,
+        activeTarget,
+        mods,
+        ctx,
+        rules,
+        [...activeLeaderEffects, ...bgUnitEffects],
+        true
+      );
+      return combineCrunchResults(resBg, resLeader, activeTarget);
+    }
+    return resBg;
+  }, [
+    activeWeapons,
+    activeTarget,
+    mods,
+    ctx,
+    rules,
+    activeUnitEffects,
+    activeLeaderEffects,
+    attachedLeaderDs,
+    leaderResolvedLoadout,
+  ]);
 
   const breakdownByWeaponId = useMemo(() => {
     const map = new Map<string, (typeof detailResult.weaponBreakdowns)[number]>();
@@ -201,6 +370,19 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
     });
     return map;
   }, [activeWeapons, detailResult.weaponBreakdowns]);
+
+  const attachedLeaderArg = useMemo(
+    () =>
+      attachedLeaderDs && leaderResolvedLoadout
+        ? {
+            ds: attachedLeaderDs,
+            weapons: leaderResolvedLoadout.weapons,
+            pts: attachedLeaderPts,
+            effects: activeLeaderEffects,
+          }
+        : null,
+    [attachedLeaderDs, leaderResolvedLoadout, attachedLeaderPts, activeLeaderEffects]
+  );
 
   const archetypeComparison = useMemo(
     () =>
@@ -214,10 +396,108 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
         activeWeapons,
         true,
         selectedUnitSize,
-        liveUnitPts
+        liveUnitPts,
+        activeUnitEffects,
+        attachedLeaderArg
       ),
-    [datasheet, archetypes, weaponMode, mods, ctx, rules, activeWeapons, selectedUnitSize, liveUnitPts]
+    [
+      datasheet,
+      archetypes,
+      weaponMode,
+      mods,
+      ctx,
+      rules,
+      activeWeapons,
+      selectedUnitSize,
+      liveUnitPts,
+      activeUnitEffects,
+      attachedLeaderArg,
+    ]
   );
+
+  // Solo vs. Leader live summary metrics (Average across all 11 archetypes + Durability + 50/50 Kombi)
+  const soloComparisonSummary = useMemo(() => {
+    const soloArch = evaluateUnitAcrossArchetypes(
+      datasheet,
+      archetypes,
+      weaponMode,
+      mods,
+      ctx,
+      rules,
+      activeWeapons,
+      false,
+      selectedUnitSize,
+      liveUnitPts,
+      activeUnitEffects,
+      null
+    );
+    const avgSoloEff =
+      soloArch.length > 0
+        ? soloArch.reduce((s, r) => s + r.efficiency, 0) / soloArch.length
+        : 0;
+    const soloDur = computeUnitDurability(
+      datasheet,
+      mods,
+      ctx,
+      rules,
+      'all',
+      resolvedLoadout.unitSize,
+      liveUnitPts,
+      activeUnitEffects
+    );
+    const soloKombi =
+      avgSoloEff > 0 && soloDur.durabilityPerPt > 0
+        ? Math.sqrt(avgSoloEff * soloDur.durabilityPerPt)
+        : 0;
+
+    const avgCurrEff =
+      archetypeComparison.length > 0
+        ? archetypeComparison.reduce((s, r) => s + r.efficiency, 0) / archetypeComparison.length
+        : 0;
+    const currDur = attachedLeaderDs
+      ? computeAttachedUnitDurability(
+          datasheet,
+          attachedLeaderDs,
+          mods,
+          ctx,
+          rules,
+          'all',
+          resolvedLoadout.unitSize,
+          combinedTotalPts,
+          activeUnitEffects,
+          activeLeaderEffects
+        )
+      : soloDur;
+    const currKombi =
+      avgCurrEff > 0 && currDur.durabilityPerPt > 0
+        ? Math.sqrt(avgCurrEff * currDur.durabilityPerPt)
+        : 0;
+
+    return {
+      soloEff: avgSoloEff,
+      currEff: avgCurrEff,
+      soloDurPerPt: soloDur.durabilityPerPt,
+      currDurPerPt: currDur.durabilityPerPt,
+      soloKombi,
+      currKombi,
+    };
+  }, [
+    datasheet,
+    archetypes,
+    weaponMode,
+    mods,
+    ctx,
+    rules,
+    activeWeapons,
+    selectedUnitSize,
+    liveUnitPts,
+    activeUnitEffects,
+    resolvedLoadout.unitSize,
+    archetypeComparison,
+    attachedLeaderDs,
+    combinedTotalPts,
+    activeLeaderEffects,
+  ]);
 
   const moveWeapon = (index: number, delta: -1 | 1) => {
     const targetIdx = index + delta;
@@ -297,8 +577,12 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
           datasheet_id: datasheet.id,
           unit_size: resolvedLoadout.unitSize,
           label,
+          leader_id: selectedLeaderId,
           pts_override:
-            parsedPts !== null && Number.isFinite(parsedPts) && parsedPts > 0 && parsedPts !== liveUnitPts
+            parsedPts !== null &&
+            Number.isFinite(parsedPts) &&
+            parsedPts > 0 &&
+            parsedPts !== combinedTotalPts
               ? Math.round(parsedPts)
               : null,
           entries,
@@ -333,6 +617,7 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
       if (w && e.count > 0) loaded.push(datasheetWeaponToProfile(w, e.count));
     }
     setOrderedWeapons(buildWeaponListFromActive(loaded));
+    setSelectedLeaderId(v.leader_id ?? null);
     setActiveVariantBanner(v.label);
   };
 
@@ -355,7 +640,7 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
   );
 
   const model = datasheet.models[0];
-  const efficiency = liveUnitPts > 0 ? detailResult.expectedPtsKilled / liveUnitPts : 0;
+  const efficiency = combinedTotalPts > 0 ? detailResult.expectedPtsKilled / combinedTotalPts : 0;
 
   // Funnel / Attack chain data
   const funnelData = [
@@ -396,7 +681,12 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-lg font-bold text-[#E6EDF5]">{datasheet.name}</h2>
-                {activeVariantBanner && (
+                {attachedLeaderDs && (
+                  <span className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded bg-violet-500/20 border border-violet-400/50 text-violet-200 font-medium">
+                    <Users className="w-3.5 h-3.5" />+ {attachedLeaderDs.name}
+                  </span>
+                )}
+                {activeVariantBanner && !attachedLeaderDs && (
                   <span className="text-xs px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/35 text-sky-300">
                     Variante: {activeVariantBanner}
                   </span>
@@ -404,12 +694,16 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
               </div>
               <div className="text-xs text-[#8C9DB5] mt-0.5">
                 {datasheet.faction_name} · {datasheet.role} · {resolvedLoadout.unitSize} Modelle ·{' '}
-                <span className="font-mono tabular-nums text-[#E6EDF5]">{liveUnitPts} Pkt</span>
-                {liveWargearExtraPts > 0 && (
+                <span className="font-mono tabular-nums text-[#E6EDF5]">{combinedTotalPts} Pkt</span>
+                {attachedLeaderDs ? (
+                  <span className="font-mono text-violet-300 ml-1">
+                    (Trupp {liveUnitPts} + Leader {attachedLeaderPts})
+                  </span>
+                ) : liveWargearExtraPts > 0 ? (
                   <span className="font-mono text-amber-300 ml-1">
                     (Basis {resolvedLoadout.basePts} + {liveWargearExtraPts} Ausrüstung)
                   </span>
-                )}{' '}
+                ) : null}{' '}
                 · Quelle: {resolvedLoadout.source}
               </div>
             </div>
@@ -482,7 +776,257 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
         <div className="text-xs text-[#8C9DB5]">
           Keywords: <span className="text-[#CBD5E1]">{datasheet.keywords.join(' · ')}</span>
         </div>
+
+        {/* If this unit is a Leader itself, show which Bodyguard units it can lead */}
+        {ledBodyguards.length > 0 && (
+          <div className="pt-2 border-t border-[#1F2A3C] flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="text-violet-300 font-medium inline-flex items-center gap-1">
+              <Users className="w-3.5 h-3.5" />
+              Kann anführen ({ledBodyguards.length}):
+            </span>
+            {ledBodyguards.map((bg) => (
+              <button
+                key={bg.id}
+                type="button"
+                onClick={() => onSelectUnit(bg.id)}
+                className="px-2 py-0.5 rounded bg-[#0B111B] border border-[#253347] text-[#CBD5E1] hover:border-violet-400/60 hover:text-violet-200 cursor-pointer"
+              >
+                {bg.name}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
+
+      {/* Leader Attachment & Toggleable Abilities Panel */}
+      {(legalLeaders.length > 0 || unitCombatAbilities.length > 0 || unitUtilityAbilities.length > 0) && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          {/* Attached Leader Card */}
+          {legalLeaders.length > 0 && (
+            <div className="lg:col-span-5 bg-[#111827] border border-[#1F2A3C] rounded-lg p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-[#E6EDF5] inline-flex items-center gap-1.5">
+                  <Users className="w-4 h-4 text-violet-400" />
+                  Leader anhängen ({legalLeaders.length} legal)
+                </h3>
+                {attachedLeaderDs && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedLeaderId(null)}
+                    className="text-xs text-[#8C9DB5] hover:text-red-300 cursor-pointer"
+                  >
+                    Entfernen
+                  </button>
+                )}
+              </div>
+
+              <select
+                value={selectedLeaderId ?? ''}
+                onChange={(e) => setSelectedLeaderId(e.target.value || null)}
+                className="w-full bg-[#0B111B] border border-[#253347] rounded-md px-3 py-2 text-xs text-[#E6EDF5] focus:outline-none focus:border-violet-400"
+              >
+                <option value="">Kein Leader (Solo — {liveUnitPts} Pkt)</option>
+                {legalLeaders.map((l) => {
+                  const pts = getDatasheetBasePts(l, 1);
+                  const buffs = getLeaderUnitBuffBadges(l, 'all');
+                  return (
+                    <option key={l.id} value={l.id}>
+                      {l.name} (+{pts} Pkt){buffs.length > 0 ? ` · ${buffs.slice(0, 2).join(', ')}` : ''}
+                    </option>
+                  );
+                })}
+              </select>
+
+              {attachedLeaderDs ? (
+                <div className="space-y-2.5 pt-2 border-t border-[#1F2A3C]">
+                  <div className="text-[11px] font-medium text-violet-300">
+                    Solo vs. mit {attachedLeaderDs.name} (Ø über alle 11 Ziel-Archetypen):
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    {[
+                      [
+                        'Gesamtpunkte',
+                        `${liveUnitPts} → ${combinedTotalPts} Pkt`,
+                        `+${attachedLeaderPts} Pkt`,
+                        0,
+                      ],
+                      [
+                        'Ø Angriff-Eff.',
+                        `${(soloComparisonSummary.soloEff * 100).toFixed(1)}% → ${(soloComparisonSummary.currEff * 100).toFixed(1)}%`,
+                        `${soloComparisonSummary.currEff - soloComparisonSummary.soloEff >= 0 ? '+' : ''}${((soloComparisonSummary.currEff - soloComparisonSummary.soloEff) * 100).toFixed(1)} pp`,
+                        soloComparisonSummary.currEff - soloComparisonSummary.soloEff,
+                      ],
+                      [
+                        'Haltbarkeit / Pkt',
+                        `${soloComparisonSummary.soloDurPerPt.toFixed(2)}× → ${soloComparisonSummary.currDurPerPt.toFixed(2)}×`,
+                        `${soloComparisonSummary.currDurPerPt - soloComparisonSummary.soloDurPerPt >= 0 ? '+' : ''}${(soloComparisonSummary.currDurPerPt - soloComparisonSummary.soloDurPerPt).toFixed(2)}×`,
+                        soloComparisonSummary.currDurPerPt - soloComparisonSummary.soloDurPerPt,
+                      ],
+                      [
+                        'Kombi-Score (50/50)',
+                        `${(soloComparisonSummary.soloKombi * 100).toFixed(1)} → ${(soloComparisonSummary.currKombi * 100).toFixed(1)}`,
+                        `${soloComparisonSummary.currKombi - soloComparisonSummary.soloKombi >= 0 ? '+' : ''}${((soloComparisonSummary.currKombi - soloComparisonSummary.soloKombi) * 100).toFixed(1)}`,
+                        soloComparisonSummary.currKombi - soloComparisonSummary.soloKombi,
+                      ],
+                    ].map(([lbl, val, deltaText, deltaNum]) => (
+                      <div key={lbl as string} className="bg-[#0B111B] border border-[#1A2434] rounded px-2.5 py-2">
+                        <div className="text-[10px] text-[#6E8099]">{lbl as string}</div>
+                        <div className="font-mono text-xs text-[#E6EDF5] mt-0.5">{val as string}</div>
+                        <div
+                          className={`font-mono text-[11px] mt-0.5 ${
+                            (deltaNum as number) > 1e-4
+                              ? 'text-emerald-400'
+                              : (deltaNum as number) < -1e-4
+                              ? 'text-red-400'
+                              : 'text-violet-300'
+                          }`}
+                        >
+                          {deltaText as string}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  {leaderResolvedLoadout && leaderResolvedLoadout.weapons.length > 0 && (
+                    <div className="text-[11px] text-[#8C9DB5]">
+                      Leader-Waffen inklusive:{' '}
+                      <span className="text-[#CBD5E1]">
+                        {leaderResolvedLoadout.weapons
+                          .map((w) => `${w.count}× ${w.name}`)
+                          .join(', ')}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="text-xs text-[#6E8099]">
+                  Wähle einen legalen Leader, um Punkte, zusätzliche Waffen, Trupp-Buffs und 2-stufige Haltbarkeit direkt gegen Solo zu vergleichen.
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Toggleable Abilities Card */}
+          <div
+            className={`${
+              legalLeaders.length > 0 ? 'lg:col-span-7' : 'lg:col-span-12'
+            } bg-[#111827] border border-[#1F2A3C] rounded-lg p-4 space-y-3`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-[#E6EDF5] inline-flex items-center gap-1.5">
+                <Sparkles className="w-4 h-4 text-amber-400" />
+                Abilities an-/ausschalten (
+                {activeUnitEffects.length + activeLeaderEffects.length} /{' '}
+                {unitCombatAbilities.length + leaderCombatAbilities.length} aktiv)
+              </h3>
+              {unitCombatAbilities.length + leaderCombatAbilities.length > 0 && (
+                <div className="inline-flex gap-1">
+                  {(
+                    [
+                      ['passive', 'Nur Passive'],
+                      ['all', 'Alle an'],
+                      ['off', 'Alle aus'],
+                    ] as Array<[AbilityMode, string]>
+                  ).map(([m, lbl]) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() =>
+                        setEnabledAbilityKeys(buildDefaultAbilitySet(datasheet, attachedLeaderDs, m))
+                      }
+                      className="px-2 py-1 text-[11px] rounded bg-[#0B111B] border border-[#253347] text-[#94A3B8] hover:text-[#E6EDF5] cursor-pointer"
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {unitCombatAbilities.length + leaderCombatAbilities.length > 0 ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {[
+                  ...unitCombatAbilities.map((ab) => ({ ab, fromLeader: false })),
+                  ...leaderCombatAbilities.map((ab) => ({ ab, fromLeader: true })),
+                ].map(({ ab, fromLeader }) => {
+                  const key = getAbilityKey(ab);
+                  const active = enabledAbilityKeys.has(key);
+                  const eff = ab.effect!;
+                  const timingLabel =
+                    eff.timing === 'always'
+                      ? 'Passiv'
+                      : eff.timing === 'once_per_battle'
+                      ? '1×/Spiel'
+                      : 'Situativ';
+                  const scopeLabel = eff.scope === 'unit' ? 'Trupp' : 'Modell';
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => toggleAbilityKey(key)}
+                      className={`p-2.5 rounded-md border text-left flex items-start gap-2.5 transition-colors cursor-pointer ${
+                        active
+                          ? fromLeader
+                            ? 'bg-violet-500/15 border-violet-400/50'
+                            : 'bg-amber-500/10 border-amber-500/45'
+                          : 'bg-[#0B111B] border-[#1F2A3C] opacity-65 hover:opacity-100'
+                      }`}
+                    >
+                      <span
+                        className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
+                          active
+                            ? fromLeader
+                              ? 'bg-violet-500 border-violet-400 text-white'
+                              : 'bg-amber-500 border-amber-400 text-[#0B111B]'
+                            : 'bg-[#0E1522] border-[#334155]'
+                        }`}
+                      >
+                        {active && <Check className="w-3 h-3" />}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-medium text-[#E6EDF5] truncate">
+                            {ab.name}
+                          </span>
+                          {fromLeader && (
+                            <span className="text-[10px] px-1 rounded bg-violet-500/20 text-violet-200">
+                              Leader
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] font-mono text-amber-300 mt-0.5">
+                          {eff.summary}
+                        </div>
+                        <div className="text-[10px] text-[#6E8099] mt-0.5">
+                          {timingLabel} · wirkt auf: {scopeLabel}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="text-xs text-[#6E8099]">
+                Keine direkt berechenbaren Kampf-Abilities erkannt (situative Sonderregeln kannst du unten im Modifikatoren-Panel setzen).
+              </div>
+            )}
+
+            {unitUtilityAbilities.length > 0 && (
+              <div className="pt-2 border-t border-[#1F2A3C] flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-[#6E8099]">Weitere Abilities (Utility/Info):</span>
+                {unitUtilityAbilities.map((ab: DatasheetAbility, i) => (
+                  <span
+                    key={`${ab.line}-${ab.name}-${i}`}
+                    className="text-[11px] px-1.5 py-0.5 rounded bg-[#0B111B] border border-[#1F2A3C] text-[#8C9DB5]"
+                  >
+                    {ab.name}
+                    {ab.parameter ? ` ${ab.parameter}` : ''}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Target & Weapon Order Controls */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
@@ -572,21 +1116,26 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
                 Waffen &amp; Abhandlungsreihenfolge ({activeWeapons.length} aktiv / {orderedWeapons.length} gesamt)
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
+                {(hasWeaponEdits || Boolean(attachedLeaderDs)) && (
+                  <button
+                    type="button"
+                    disabled={savingLoadout}
+                    onClick={() => {
+                      setShowVariantForm((v) => !v);
+                      if (!variantNameInput && attachedLeaderDs) {
+                        setVariantNameInput(`+ ${attachedLeaderDs.name}`);
+                      }
+                      setVariantPtsInput(String(combinedTotalPts));
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 rounded cursor-pointer disabled:opacity-50"
+                    title="Als eigene zusätzliche Variante (inkl. gewähltem Leader) im Ranking speichern"
+                  >
+                    <BookmarkPlus className="w-3 h-3" />
+                    Als Variante speichern
+                  </button>
+                )}
                 {hasWeaponEdits && (
                   <>
-                    <button
-                      type="button"
-                      disabled={savingLoadout}
-                      onClick={() => {
-                        setShowVariantForm((v) => !v);
-                        if (!variantPtsInput) setVariantPtsInput(String(liveUnitPts));
-                      }}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 rounded cursor-pointer disabled:opacity-50"
-                      title="Als eigene zusätzliche Variante im Ranking speichern (Standard bleibt daneben bestehen)"
-                    >
-                      <BookmarkPlus className="w-3 h-3" />
-                      Als Variante speichern
-                    </button>
                     <button
                       type="button"
                       disabled={savingLoadout}

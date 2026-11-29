@@ -317,6 +317,10 @@ async function startServer() {
         req.body?.pts_override === ''
           ? null
           : Number(req.body.pts_override);
+      const leaderId =
+        typeof req.body?.leader_id === 'string' && req.body.leader_id.trim()
+          ? req.body.leader_id.trim()
+          : null;
       const entries = Array.isArray(req.body?.entries)
         ? req.body.entries
             .map((e: Record<string, unknown>) => ({
@@ -339,14 +343,15 @@ async function startServer() {
 
       const db = getDb();
       db.prepare(
-        `INSERT OR REPLACE INTO unit_variants (id, datasheet_id, unit_size, label, pts_override, entries_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
+        `INSERT OR REPLACE INTO unit_variants (id, datasheet_id, unit_size, label, pts_override, leader_id, entries_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         id,
         dsId,
         unitSize,
         label,
         ptsOverride !== null && Number.isFinite(ptsOverride) && ptsOverride > 0 ? Math.round(ptsOverride) : null,
+        leaderId,
         JSON.stringify(entries),
         new Date().toISOString()
       );

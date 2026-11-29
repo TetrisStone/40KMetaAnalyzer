@@ -8,9 +8,11 @@ import {
   TargetProfile,
   WeaponProfile,
 } from '../engine/crunch';
-import { constDist, parseDiceExpr } from '../engine/dice';
+import { constDist, parseDiceExpr, shiftDist } from '../engine/dice';
 import { DEFAULT_11TH_RULES, RulesConfig } from '../engine/rules';
 import {
+  AbilityEffect,
+  DatasheetAbility,
   DatasheetFull,
   DatasheetWeapon,
   ListUnit,
@@ -22,6 +24,7 @@ export type WeaponModeFilter = 'both' | 'ranged' | 'melee';
 export type UnitSizeMode = 'min' | 'max' | 'all';
 export type TargetScopeMode = 'all' | 'keyword' | 'archetype' | 'datasheet';
 export type WeightingMode = 'equal' | 'meta' | 'manual';
+export type AbilityMode = 'off' | 'passive' | 'all';
 
 export interface RankingTargetSpec {
   scope: TargetScopeMode;
@@ -55,11 +58,16 @@ export interface ResolvedLoadoutVariant extends ResolvedLoadout {
 }
 
 export interface UnitRankingRow {
-  rowId: string; // `${datasheetId}:${unitSize}:${variantId}`
+  rowId: string; // `${datasheetId}:${unitSize}:${variantId}` or with `:L:${leaderId}`
   datasheetId: string;
   variantId: string;
   variantLabel: string;
   isCustomVariant: boolean;
+  leaderId: string | null;
+  leaderName: string | null;
+  leaderPts: number;
+  availableLeaderIds: string[];
+  activeAbilityBadges: string[];
   name: string;
   factionId: string;
   factionName: string;
@@ -612,10 +620,261 @@ export function generateLoadoutVariants(
   return results;
 }
 
+export function getAbilityKey(ab: DatasheetAbility): string {
+  return `${ab.datasheet_id}:${ab.line}:${ab.name}`;
+}
+
+export function getActiveAbilityEffects(
+  ds: DatasheetFull,
+  abilityMode: AbilityMode,
+  customEnabledKeys?: Set<string> | null,
+  scopeFilter?: 'unit' | 'all'
+): AbilityEffect[] {
+  const out: AbilityEffect[] = [];
+  for (const ab of ds.abilities) {
+    const eff = ab.effect;
+    if (!eff) continue;
+    if (scopeFilter === 'unit' && eff.scope !== 'unit') continue;
+    if (customEnabledKeys) {
+      if (!customEnabledKeys.has(getAbilityKey(ab))) continue;
+    } else {
+      if (abilityMode === 'off') continue;
+      if (abilityMode === 'passive' && eff.timing !== 'always') continue;
+    }
+    out.push(eff);
+  }
+  return out;
+}
+
+export function getLeaderUnitBuffBadges(
+  leader: DatasheetFull,
+  abilityMode: AbilityMode = 'all'
+): string[] {
+  const effects = getActiveAbilityEffects(leader, abilityMode === 'off' ? 'passive' : abilityMode, null, 'unit');
+  return Array.from(new Set(effects.map((e) => e.summary).filter(Boolean)));
+}
+
+export function getDatasheetBasePts(ds: DatasheetFull, selectedSize?: number): number {
+  const validCosts = [...ds.costs].filter((c) => c.pts > 0).sort((a, b) => a.models - b.models);
+  const cost =
+    (selectedSize ? validCosts.find((c) => c.models === selectedSize) : undefined) ??
+    validCosts[0] ??
+    ds.costs[0];
+  return cost?.pts && cost.pts > 0 ? cost.pts : 100;
+}
+
+function matchesOffensiveTargetCond(eff: AbilityEffect, target: TargetProfile): boolean {
+  if (!eff.targetCond || eff.targetCond === 'any' || eff.targetCond === 's_gt_t') return true;
+  const kws = new Set(target.keywords.map((k) => k.toLowerCase()));
+  const isMV = kws.has('monster') || kws.has('vehicle');
+  if (eff.targetCond === 'monster_vehicle') return isMV;
+  if (eff.targetCond === 'non_monster_vehicle') return !isMV;
+  if (eff.targetCond === 'infantry') return kws.has('infantry');
+  return true;
+}
+
+function mergeReroll(a: 'none' | 'ones' | 'fails', b?: 'ones' | 'fails'): 'none' | 'ones' | 'fails' {
+  if (!b) return a;
+  if (a === 'fails' || b === 'fails') return 'fails';
+  return 'ones';
+}
+
+function applyEffectsToWeaponBatch(
+  weapons: WeaponProfile[],
+  target: TargetProfile,
+  baseMods: Modifiers,
+  effects: AbilityEffect[]
+): { weapons: WeaponProfile[]; mods: Modifiers } {
+  if (effects.length === 0 || weapons.length === 0) {
+    return { weapons, mods: baseMods };
+  }
+
+  let hitModSum = 0;
+  let woundModSum = 0;
+  let bsModSum = 0;
+  let apModSum = 0;
+  let dmgModSum = 0;
+  let extraA = 0;
+  let extraS = 0;
+  let rrHit = baseMods.reroll_hits;
+  let rrWound = baseMods.reroll_wounds;
+  let addLethal = baseMods.add_lethal;
+  let addSustained = baseMods.add_sustained;
+  let addDev = baseMods.add_dev;
+  let addTwinLinked = false;
+  let addIgnoresCover = false;
+
+  for (const eff of effects) {
+    if (!matchesOffensiveTargetCond(eff, target)) continue;
+    if (eff.hitMod) hitModSum += eff.hitMod;
+    if (eff.woundMod) woundModSum += eff.woundMod;
+    if (eff.bsMod) bsModSum += eff.bsMod;
+    if (eff.apMod) apModSum += eff.apMod;
+    if (eff.dmgMod) dmgModSum += eff.dmgMod;
+    if (eff.extraAttacks) extraA += eff.extraAttacks;
+    if (eff.extraStrength) extraS += eff.extraStrength;
+    rrHit = mergeReroll(rrHit, eff.rerollHits);
+    rrWound = mergeReroll(rrWound, eff.rerollWounds);
+    if (eff.addLethal) addLethal = true;
+    if (eff.addSustained) addSustained = Math.max(addSustained, eff.addSustained);
+    if (eff.addDev) addDev = true;
+    if (eff.addTwinLinked) addTwinLinked = true;
+    if (eff.ignoresCover) addIgnoresCover = true;
+  }
+
+  const nextMods: Modifiers = {
+    ...baseMods,
+    bs_mods: bsModSum !== 0 ? [...baseMods.bs_mods, bsModSum] : baseMods.bs_mods,
+    hit_mods: hitModSum !== 0 ? [...baseMods.hit_mods, hitModSum] : baseMods.hit_mods,
+    wound_mods: woundModSum !== 0 ? [...baseMods.wound_mods, woundModSum] : baseMods.wound_mods,
+    ap_mod: baseMods.ap_mod + apModSum,
+    dmg_mod: baseMods.dmg_mod + dmgModSum,
+    reroll_hits: rrHit,
+    reroll_wounds: rrWound,
+    add_lethal: addLethal,
+    add_sustained: addSustained,
+    add_dev: addDev,
+  };
+
+  if (extraA === 0 && extraS === 0 && !addTwinLinked && !addIgnoresCover) {
+    return { weapons, mods: nextMods };
+  }
+
+  const nextWeapons = weapons.map((w) => {
+    let kws = w.kws;
+    if (addTwinLinked && !kws.some((k) => k.kw === 'twin-linked')) {
+      kws = [...kws, { kw: 'twin-linked' }];
+    }
+    if (addIgnoresCover && !kws.some((k) => k.kw === 'ignores cover')) {
+      kws = [...kws, { kw: 'ignores cover' }];
+    }
+    return {
+      ...w,
+      attacks: extraA > 0 ? shiftDist(w.attacks, extraA) : w.attacks,
+      s: extraS > 0 ? w.s + extraS : w.s,
+      kws,
+    };
+  });
+
+  return { weapons: nextWeapons, mods: nextMods };
+}
+
+/**
+ * Evaluates a weapon set against a target with structured offensive AbilityEffects cleanly applied per phase.
+ */
+export function crunchWithAbilityEffects(
+  weapons: WeaponProfile[],
+  target: TargetProfile,
+  mods: Modifiers,
+  ctx: CombatContext,
+  rules: RulesConfig,
+  effects: AbilityEffect[],
+  preserveOrder = false
+): CrunchResult {
+  const offensiveEffects = effects.filter(
+    (e) =>
+      e.hitMod ||
+      e.woundMod ||
+      e.bsMod ||
+      e.apMod ||
+      e.dmgMod ||
+      e.extraAttacks ||
+      e.extraStrength ||
+      e.rerollHits ||
+      e.rerollWounds ||
+      e.addLethal ||
+      e.addSustained ||
+      e.addDev ||
+      e.addTwinLinked ||
+      e.ignoresCover
+  );
+
+  if (offensiveEffects.length === 0) {
+    return crunch(weapons, target, mods, ctx, rules, preserveOrder);
+  }
+
+  const hasPhaseSpecific = offensiveEffects.some((e) => e.phase !== 'all');
+  if (!hasPhaseSpecific) {
+    const batch = applyEffectsToWeaponBatch(weapons, target, mods, offensiveEffects);
+    return crunch(batch.weapons, target, batch.mods, ctx, rules, preserveOrder);
+  }
+
+  const rangedWeps = weapons.filter((w) => !w.melee && w.count > 0);
+  const meleeWeps = weapons.filter((w) => w.melee && w.count > 0);
+
+  if (rangedWeps.length === 0) {
+    const mEffs = offensiveEffects.filter((e) => e.phase === 'all' || e.phase === 'melee');
+    const batch = applyEffectsToWeaponBatch(meleeWeps, target, mods, mEffs);
+    return crunch(batch.weapons, target, batch.mods, ctx, rules, preserveOrder);
+  }
+  if (meleeWeps.length === 0) {
+    const rEffs = offensiveEffects.filter((e) => e.phase === 'all' || e.phase === 'ranged');
+    const batch = applyEffectsToWeaponBatch(rangedWeps, target, mods, rEffs);
+    return crunch(batch.weapons, target, batch.mods, ctx, rules, preserveOrder);
+  }
+
+  // Both ranged and melee present with phase-specific abilities -> evaluate both batches & combine
+  const rBatch = applyEffectsToWeaponBatch(
+    rangedWeps,
+    target,
+    mods,
+    offensiveEffects.filter((e) => e.phase === 'all' || e.phase === 'ranged')
+  );
+  const mBatch = applyEffectsToWeaponBatch(
+    meleeWeps,
+    target,
+    mods,
+    offensiveEffects.filter((e) => e.phase === 'all' || e.phase === 'melee')
+  );
+  const resR = crunch(rBatch.weapons, target, rBatch.mods, ctx, rules, preserveOrder);
+  const resM = crunch(mBatch.weapons, target, mBatch.mods, ctx, rules, preserveOrder);
+  return combineCrunchResults(resR, resM, target);
+}
+
+export function combineCrunchResults(a: CrunchResult, b: CrunchResult, target: TargetProfile): CrunchResult {
+  const models = Math.max(1, target.models);
+  const killDist = new Array(models + 1).fill(0);
+  for (let i = 0; i < a.killDistribution.length; i++) {
+    const pa = a.killDistribution[i] ?? 0;
+    if (pa <= 1e-12) continue;
+    for (let j = 0; j < b.killDistribution.length; j++) {
+      const pb = b.killDistribution[j] ?? 0;
+      if (pb <= 1e-12) continue;
+      const tot = Math.min(models, i + j);
+      killDist[tot] += pa * pb;
+    }
+  }
+  const expectedModelsKilled = killDist.reduce((s, p, k) => s + k * p, 0);
+  const expectedDamage = a.expectedDamage + b.expectedDamage;
+  const ppm = target.pts_per_model ?? 0;
+  const expectedPtsKilled =
+    models === 1
+      ? Math.min(1, expectedDamage / Math.max(1, target.w)) * ppm
+      : expectedModelsKilled * ppm;
+
+  return {
+    expectedAttacks: a.expectedAttacks + b.expectedAttacks,
+    expectedHits: a.expectedHits + b.expectedHits,
+    expectedWounds: a.expectedWounds + b.expectedWounds,
+    expectedUnsaved: a.expectedUnsaved + b.expectedUnsaved,
+    expectedDevWounds: a.expectedDevWounds + b.expectedDevWounds,
+    expectedDamage,
+    expectedModelsKilled,
+    expectedPtsKilled,
+    killDistribution: killDist,
+    wipeProbability: killDist[models] ?? 0,
+    weaponBreakdowns: [...a.weaponBreakdowns, ...b.weaponBreakdowns],
+  };
+}
+
 /**
  * Converts a Datasheet into a TargetProfile for single-datasheet targeting or durability evaluation.
  */
-export function datasheetToTarget(ds: DatasheetFull, selectedSize?: number): TargetProfile {
+export function datasheetToTarget(
+  ds: DatasheetFull,
+  selectedSize?: number,
+  includeInferredAbilities = true
+): TargetProfile {
   const m = ds.models[0] ?? {
     t: 4,
     sv: 3,
@@ -633,8 +892,8 @@ export function datasheetToTarget(ds: DatasheetFull, selectedSize?: number): Tar
     ds.costs[0];
   const models = cost?.models ?? 1;
   const pts = cost?.pts && cost.pts > 0 ? cost.pts : 100;
-  const fnp = ds.defenseOverride?.fnp ?? ds.inferredFnp ?? null;
-  const dr = ds.defenseOverride?.damage_reduction ?? ds.inferredDr ?? 0;
+  const fnp = ds.defenseOverride?.fnp ?? (includeInferredAbilities ? ds.inferredFnp : null) ?? null;
+  const dr = ds.defenseOverride?.damage_reduction ?? (includeInferredAbilities ? ds.inferredDr : 0) ?? 0;
 
   return {
     id: ds.id,
@@ -824,6 +1083,7 @@ export function buildWeightedTargets(
 
 /**
  * Computes durability (Gegenrichtung): expected points of reference attacker needed to wipe the unit.
+ * Supports structured defensive AbilityEffects (DR, Halve D, -1 Wound if S>T, Stealth, 4++ InSv, FNP, -1 AP, etc.).
  */
 export function computeUnitDurability(
   ds: DatasheetFull,
@@ -832,26 +1092,18 @@ export function computeUnitDurability(
   rules: RulesConfig,
   refAttackerId?: string,
   selectedUnitSize?: number,
-  overrideUnitPts?: number
+  overrideUnitPts?: number,
+  activeDefensiveEffects?: AbilityEffect[]
 ): { ptsToKill: number; durabilityPerPt: number } {
-  const target = datasheetToTarget(ds, selectedUnitSize);
+  const useExplicitEffects = activeDefensiveEffects !== undefined;
+  const baseTarget = datasheetToTarget(ds, selectedUnitSize, !useExplicitEffects);
   const unitPts = Math.max(
     1,
-    overrideUnitPts && overrideUnitPts > 0 ? overrideUnitPts : target.models * (target.pts_per_model ?? 1)
+    overrideUnitPts && overrideUnitPts > 0
+      ? overrideUnitPts
+      : baseTarget.models * (baseTarget.pts_per_model ?? 1)
   );
-
-  // Incorporate datasheet defense overrides (e.g. built-in -1 to hit or -1 to wound)
-  const effectiveMods: Modifiers = {
-    ...mods,
-    hit_mods: [
-      ...mods.hit_mods,
-      ...(ds.defenseOverride?.hit_mod ? [ds.defenseOverride.hit_mod] : []),
-    ],
-    wound_mods: [
-      ...mods.wound_mods,
-      ...(ds.defenseOverride?.wound_mod ? [ds.defenseOverride.wound_mod] : []),
-    ],
-  };
+  const effects = activeDefensiveEffects ?? [];
 
   const attackers =
     refAttackerId && refAttackerId !== 'all'
@@ -861,9 +1113,75 @@ export function computeUnitDurability(
 
   let weightedPtsToKill = 0;
   for (const attacker of attackers) {
-    const res = crunch(attacker.weapons, target, effectiveMods, ctx, rules);
+    const isMeleeAtk = Boolean(attacker.weapons[0]?.melee);
+    const atkS = attacker.weapons[0]?.s ?? 4;
+
+    let extraBsMod = 0;
+    let extraHitMod = 0;
+    let extraWoundMod = 0;
+    let extraApMod = 0;
+    let extraSaveMod = 0;
+    let extraDr = 0;
+    let halveDamage = false;
+    let bestInv = baseTarget.inv;
+    let bestFnp = baseTarget.fnp ?? null;
+    let hasStealth = false;
+
+    for (const eff of effects) {
+      if (eff.phase === 'ranged' && isMeleeAtk) continue;
+      if (eff.phase === 'melee' && !isMeleeAtk) continue;
+      if (eff.targetCond === 's_gt_t' && !(atkS > baseTarget.t)) continue;
+
+      if (eff.defBsMod) {
+        if (eff.summary.toLowerCase().includes('stealth')) {
+          hasStealth = true;
+        } else {
+          extraBsMod += eff.defBsMod;
+        }
+      }
+      if (eff.defHitMod) extraHitMod += eff.defHitMod;
+      if (eff.defWoundMod) extraWoundMod += eff.defWoundMod;
+      if (eff.defApMod) extraApMod += eff.defApMod;
+      if (eff.defSaveMod) extraSaveMod += eff.defSaveMod;
+      if (eff.defDamageReduction) extraDr = Math.max(extraDr, eff.defDamageReduction);
+      if (eff.defHalveDamage) halveDamage = true;
+      if (eff.defInvOverride) {
+        bestInv = bestInv === null ? eff.defInvOverride : Math.min(bestInv, eff.defInvOverride);
+      }
+      if (eff.defFnpOverride) {
+        bestFnp = bestFnp === null ? eff.defFnpOverride : Math.min(bestFnp, eff.defFnpOverride);
+      }
+    }
+
+    const target: TargetProfile = {
+      ...baseTarget,
+      inv: bestInv,
+      fnp: bestFnp,
+      damage_reduction: Math.max(baseTarget.damage_reduction ?? 0, extraDr),
+      halve_damage: halveDamage,
+    };
+
+    const effectiveMods: Modifiers = {
+      ...mods,
+      bs_mods: extraBsMod !== 0 ? [...mods.bs_mods, extraBsMod] : mods.bs_mods,
+      hit_mods: [
+        ...mods.hit_mods,
+        ...(ds.defenseOverride?.hit_mod ? [ds.defenseOverride.hit_mod] : []),
+        ...(extraHitMod !== 0 ? [extraHitMod] : []),
+      ],
+      wound_mods: [
+        ...mods.wound_mods,
+        ...(ds.defenseOverride?.wound_mod ? [ds.defenseOverride.wound_mod] : []),
+        ...(extraWoundMod !== 0 ? [extraWoundMod] : []),
+      ],
+      ap_mod: mods.ap_mod + extraApMod,
+      save_mods: extraSaveMod !== 0 ? [...mods.save_mods, extraSaveMod] : mods.save_mods,
+    };
+
+    const effectiveCtx: CombatContext = hasStealth ? { ...ctx, target_stealth: true } : ctx;
+
+    const res = crunch(attacker.weapons, target, effectiveMods, effectiveCtx, rules);
     const totalUnitWounds = target.models * target.w;
-    // Fraction of unit destroyed per 100 pts of attacker (blend killed models & wound attrition for high-W single models)
     const fracDestroyed =
       target.models === 1
         ? res.expectedDamage / Math.max(1, totalUnitWounds)
@@ -883,7 +1201,56 @@ export function computeUnitDurability(
 }
 
 /**
- * Computes full Faction Rankings (Offense, Durability & Combined Allrounder) with Baseline vs. Modified Rank Deltas.
+ * Two-stage 11th Edition Attached Unit durability:
+ * Stage 1: Enemy must wipe Bodyguard (with Bodyguard abilities + Leader unit-wide defensive buffs).
+ * Stage 2: Remaining attacks then kill the Leader against the Leader's own profile + abilities.
+ */
+export function computeAttachedUnitDurability(
+  bodyguard: DatasheetFull,
+  leader: DatasheetFull,
+  mods: Modifiers,
+  ctx: CombatContext,
+  rules: RulesConfig,
+  refAttackerId: string,
+  bodyguardUnitSize: number | undefined,
+  totalCombinedPts: number,
+  bodyguardEffects: AbilityEffect[],
+  leaderEffects: AbilityEffect[]
+): { ptsToKill: number; durabilityPerPt: number } {
+  const leaderUnitEffects = leaderEffects.filter((e) => e.scope === 'unit');
+  const bgDur = computeUnitDurability(
+    bodyguard,
+    mods,
+    ctx,
+    rules,
+    refAttackerId,
+    bodyguardUnitSize,
+    undefined,
+    [...bodyguardEffects, ...leaderUnitEffects]
+  );
+  const leaderDur = computeUnitDurability(
+    leader,
+    mods,
+    ctx,
+    rules,
+    refAttackerId,
+    1,
+    undefined,
+    leaderEffects
+  );
+  const totalPtsToKill = bgDur.ptsToKill + leaderDur.ptsToKill;
+  return {
+    ptsToKill: totalPtsToKill,
+    durabilityPerPt: totalPtsToKill / Math.max(1, totalCombinedPts),
+  };
+}
+
+/**
+ * Computes full Faction Rankings (Offense, Durability & Combined Allrounder) with:
+ * - Baseline vs. Modified Rank Deltas
+ * - Toggleable AbilityMode ('off' | 'passive' | 'all')
+ * - Automatic weapon variants + custom saved variants (incl. saved leader combos)
+ * - Per-unit inline Leader multi-select (`selectedLeadersByUnit`) & faction-wide `+ Alle Leader` (`expandAllLeaders`)
  */
 export function computeFactionRankings(
   datasheets: DatasheetFull[],
@@ -894,9 +1261,54 @@ export function computeFactionRankings(
   rules: RulesConfig = DEFAULT_11TH_RULES,
   refAttackerId = 'all',
   unitSizeMode: UnitSizeMode = 'min',
-  includeAutoVariants = true
+  includeAutoVariants = true,
+  abilityMode: AbilityMode = 'passive',
+  allDatasheetsForLookup?: DatasheetFull[],
+  selectedLeadersByUnit?: Record<string, string[]>,
+  expandAllLeaders = false
 ): UnitRankingRow[] {
   const rows: UnitRankingRow[] = [];
+  const lookupList = allDatasheetsForLookup ?? datasheets;
+  const dsById = new Map(lookupList.map((d) => [d.id, d]));
+
+  // Cache leader durability & weapon loadouts so faction-wide leader expansion stays blazing fast!
+  const leaderDurCache = new Map<
+    string,
+    { mod: { ptsToKill: number }; base: { ptsToKill: number } }
+  >();
+  const leaderLoadoutCache = new Map<string, ResolvedLoadout>();
+  const leaderEffectsCache = new Map<string, AbilityEffect[]>();
+
+  const getLeaderData = (leader: DatasheetFull) => {
+    let effs = leaderEffectsCache.get(leader.id);
+    if (!effs) {
+      effs = getActiveAbilityEffects(leader, abilityMode);
+      leaderEffectsCache.set(leader.id, effs);
+    }
+    let lLoadout = leaderLoadoutCache.get(leader.id);
+    if (!lLoadout) {
+      lLoadout = resolveUnitLoadout(leader, weaponMode, 1);
+      leaderLoadoutCache.set(leader.id, lLoadout);
+    }
+    let dur = leaderDurCache.get(leader.id);
+    if (!dur) {
+      dur = {
+        mod: computeUnitDurability(leader, mods, ctx, rules, refAttackerId, 1, undefined, effs),
+        base: computeUnitDurability(
+          leader,
+          EMPTY_MODS,
+          DEFAULT_CTX,
+          rules,
+          refAttackerId,
+          1,
+          undefined,
+          effs
+        ),
+      };
+      leaderDurCache.set(leader.id, dur);
+    }
+    return { effects: effs, loadout: lLoadout, dur };
+  };
 
   for (const ds of datasheets) {
     const sortedCosts = [...ds.costs].filter((c) => c.pts > 0).sort((a, b) => a.models - b.models);
@@ -919,22 +1331,193 @@ export function computeFactionRankings(
       oc: 1,
     };
 
+    const dsEffects = getActiveAbilityEffects(ds, abilityMode);
+    const availableLeaderIds = (ds.leaderIds ?? []).filter((lid) => dsById.has(lid));
+
+    // Determine which leaders should generate attached rows for THIS datasheet
+    const leadersToExpandIds = new Set<string>();
+    if (expandAllLeaders) {
+      for (const lid of availableLeaderIds) leadersToExpandIds.add(lid);
+    }
+    const inlineSelected = selectedLeadersByUnit?.[ds.id] ?? [];
+    for (const lid of inlineSelected) {
+      if (dsById.has(lid)) leadersToExpandIds.add(lid);
+    }
+
     for (const chosenSize of sizesToEval) {
       const variants = generateLoadoutVariants(ds, weaponMode, chosenSize, includeAutoVariants);
 
-      // Compute durability once per datasheet+size (same defensive profile, scaled by each variant's exact pts!)
-      const baseDurMod = computeUnitDurability(ds, mods, ctx, rules, refAttackerId, variants[0]?.unitSize);
+      // Compute solo durability once per datasheet+size (scaled by each variant's exact pts!)
+      const baseDurMod = computeUnitDurability(
+        ds,
+        mods,
+        ctx,
+        rules,
+        refAttackerId,
+        variants[0]?.unitSize,
+        undefined,
+        dsEffects
+      );
       const baseDurBase = computeUnitDurability(
         ds,
         EMPTY_MODS,
         DEFAULT_CTX,
         rules,
         refAttackerId,
-        variants[0]?.unitSize
+        variants[0]?.unitSize,
+        undefined,
+        dsEffects
       );
 
       for (const loadout of variants) {
+        // Check if this is a custom saved variant that has a saved leader_id attached
+        const savedVariantMeta = loadout.isCustomVariant
+          ? ds.variants.find((v) => v.id === loadout.variantId)
+          : undefined;
+        const savedLeader = savedVariantMeta?.leader_id
+          ? dsById.get(savedVariantMeta.leader_id) ?? null
+          : null;
+
         const hasKnownLoadout = loadout.source !== 'unknown';
+
+        if (savedLeader) {
+          const lData = getLeaderData(savedLeader);
+          const leaderUnitEffects = lData.effects.filter((e) => e.scope === 'unit');
+          const bgUnitEffects = dsEffects.filter((e) => e.scope === 'unit');
+          const bgCombinedEffects = [...dsEffects, ...leaderUnitEffects];
+          const lCombinedEffects = [...lData.effects, ...bgUnitEffects];
+
+          let modDamage = 0;
+          let modKills = 0;
+          let modPtsKilled = 0;
+          let baseDamage = 0;
+          let baseKills = 0;
+          let basePtsKilled = 0;
+
+          if (hasKnownLoadout && weightedTargets.length > 0) {
+            for (const wt of weightedTargets) {
+              const resBgMod =
+                loadout.weapons.length > 0
+                  ? crunchWithAbilityEffects(loadout.weapons, wt.target, mods, ctx, rules, bgCombinedEffects)
+                  : null;
+              const resLMod =
+                lData.loadout.weapons.length > 0
+                  ? crunchWithAbilityEffects(lData.loadout.weapons, wt.target, mods, ctx, rules, lCombinedEffects)
+                  : null;
+              const resBgBase =
+                loadout.weapons.length > 0
+                  ? crunchWithAbilityEffects(loadout.weapons, wt.target, EMPTY_MODS, DEFAULT_CTX, rules, bgCombinedEffects)
+                  : null;
+              const resLBase =
+                lData.loadout.weapons.length > 0
+                  ? crunchWithAbilityEffects(lData.loadout.weapons, wt.target, EMPTY_MODS, DEFAULT_CTX, rules, lCombinedEffects)
+                  : null;
+
+              modDamage += wt.weight * ((resBgMod?.expectedDamage ?? 0) + (resLMod?.expectedDamage ?? 0));
+              modKills += wt.weight * ((resBgMod?.expectedModelsKilled ?? 0) + (resLMod?.expectedModelsKilled ?? 0));
+              modPtsKilled += wt.weight * ((resBgMod?.expectedPtsKilled ?? 0) + (resLMod?.expectedPtsKilled ?? 0));
+              baseDamage += wt.weight * ((resBgBase?.expectedDamage ?? 0) + (resLBase?.expectedDamage ?? 0));
+              baseKills += wt.weight * ((resBgBase?.expectedModelsKilled ?? 0) + (resLBase?.expectedModelsKilled ?? 0));
+              basePtsKilled += wt.weight * ((resBgBase?.expectedPtsKilled ?? 0) + (resLBase?.expectedPtsKilled ?? 0));
+            }
+          }
+
+          const totalPts = savedVariantMeta?.pts_override
+            ? loadout.pts
+            : loadout.pts + lData.loadout.pts;
+          const safePts = Math.max(1, totalPts);
+          const durMod = computeAttachedUnitDurability(
+            ds,
+            savedLeader,
+            mods,
+            ctx,
+            rules,
+            refAttackerId,
+            loadout.unitSize,
+            safePts,
+            dsEffects,
+            lData.effects
+          );
+          const durBase = computeAttachedUnitDurability(
+            ds,
+            savedLeader,
+            EMPTY_MODS,
+            DEFAULT_CTX,
+            rules,
+            refAttackerId,
+            loadout.unitSize,
+            safePts,
+            dsEffects,
+            lData.effects
+          );
+
+          const badges = Array.from(
+            new Set([...dsEffects, ...leaderUnitEffects].map((e) => e.summary).filter(Boolean))
+          );
+
+          rows.push({
+            rowId: `${ds.id}:${loadout.unitSize}:${loadout.variantId}:L:${savedLeader.id}`,
+            datasheetId: ds.id,
+            variantId: loadout.variantId,
+            variantLabel: loadout.variantLabel,
+            isCustomVariant: true,
+            leaderId: savedLeader.id,
+            leaderName: savedLeader.name,
+            leaderPts: lData.loadout.pts,
+            availableLeaderIds,
+            activeAbilityBadges: badges,
+            name: ds.name,
+            factionId: ds.faction_id,
+            factionName: ds.faction_name,
+            subFaction: getDatasheetSubFaction(ds),
+            role: ds.role,
+            unitSize: loadout.unitSize,
+            availableSizesCount,
+            pts: totalPts,
+            wargearExtraPts: loadout.wargearExtraPts,
+            loadoutSource: loadout.source,
+            hasKnownLoadout,
+            evaluatedWeapons: [
+              ...loadout.weapons.filter((w) => w.count > 0).map((w) => ({ name: w.name, count: w.count, melee: w.melee })),
+              ...lData.loadout.weapons.filter((w) => w.count > 0).map((w) => ({ name: `${w.name} (L)`, count: w.count, melee: w.melee })),
+            ],
+            variantWeapons: loadout.weapons,
+            expectedDamage: modDamage,
+            expectedModelsKilled: modKills,
+            expectedPtsKilled: modPtsKilled,
+            efficiency: modPtsKilled / safePts,
+            baselineDamage: baseDamage,
+            baselineModelsKilled: baseKills,
+            baselineExpectedPtsKilled: basePtsKilled,
+            baselineEfficiency: basePtsKilled / safePts,
+            damageDelta: modDamage - baseDamage,
+            efficiencyDelta: modPtsKilled / safePts - basePtsKilled / safePts,
+            baselineRank: null,
+            modifiedRank: null,
+            rankDelta: 0,
+            durabilityPtsToKill: durMod.ptsToKill,
+            baselineDurabilityPtsToKill: durBase.ptsToKill,
+            durabilityPtsDelta: durMod.ptsToKill - durBase.ptsToKill,
+            durabilityPerPt: durMod.durabilityPerPt,
+            baselineDurabilityPerPt: durBase.durabilityPerPt,
+            durabilityDelta: durMod.durabilityPerPt - durBase.durabilityPerPt,
+            baselineDefRank: null,
+            modifiedDefRank: null,
+            defRankDelta: 0,
+            m: m.m,
+            t: m.t,
+            sv: m.sv,
+            inv: m.inv,
+            w: m.w,
+            oc: m.oc,
+            fnp: ds.defenseOverride?.fnp ?? (abilityMode !== 'off' ? ds.inferredFnp : null) ?? null,
+            damageReduction: ds.defenseOverride?.damage_reduction ?? (abilityMode !== 'off' ? ds.inferredDr : 0) ?? 0,
+            keywords: ds.keywords,
+          });
+          continue;
+        }
+
+        // Standard / Auto-variant / Custom-solo row
         let modDamage = 0;
         let modKills = 0;
         let modPtsKilled = 0;
@@ -944,8 +1527,15 @@ export function computeFactionRankings(
 
         if (hasKnownLoadout && loadout.weapons.length > 0 && weightedTargets.length > 0) {
           for (const wt of weightedTargets) {
-            const resMod = crunch(loadout.weapons, wt.target, mods, ctx, rules);
-            const resBase = crunch(loadout.weapons, wt.target, EMPTY_MODS, DEFAULT_CTX, rules);
+            const resMod = crunchWithAbilityEffects(loadout.weapons, wt.target, mods, ctx, rules, dsEffects);
+            const resBase = crunchWithAbilityEffects(
+              loadout.weapons,
+              wt.target,
+              EMPTY_MODS,
+              DEFAULT_CTX,
+              rules,
+              dsEffects
+            );
 
             modDamage += wt.weight * resMod.expectedDamage;
             modKills += wt.weight * resMod.expectedModelsKilled;
@@ -966,12 +1556,19 @@ export function computeFactionRankings(
         const durPerPtMod = durPtsMod / safePts;
         const durPerPtBase = durPtsBase / safePts;
 
+        const badges = Array.from(new Set(dsEffects.map((e) => e.summary).filter(Boolean)));
+
         rows.push({
           rowId: `${ds.id}:${loadout.unitSize}:${loadout.variantId}`,
           datasheetId: ds.id,
           variantId: loadout.variantId,
           variantLabel: loadout.variantLabel,
           isCustomVariant: loadout.isCustomVariant,
+          leaderId: null,
+          leaderName: null,
+          leaderPts: 0,
+          availableLeaderIds,
+          activeAbilityBadges: badges,
           name: ds.name,
           factionId: ds.faction_id,
           factionName: ds.faction_name,
@@ -1015,10 +1612,232 @@ export function computeFactionRankings(
           inv: m.inv,
           w: m.w,
           oc: m.oc,
-          fnp: ds.defenseOverride?.fnp ?? ds.inferredFnp ?? null,
-          damageReduction: ds.defenseOverride?.damage_reduction ?? ds.inferredDr ?? 0,
+          fnp: ds.defenseOverride?.fnp ?? (abilityMode !== 'off' ? ds.inferredFnp : null) ?? null,
+          damageReduction: ds.defenseOverride?.damage_reduction ?? (abilityMode !== 'off' ? ds.inferredDr : 0) ?? 0,
           keywords: ds.keywords,
         });
+
+        // Expand Attached Leader rows on the base loadout (so each selected leader creates a dedicated row!)
+        if (loadout.variantId === 'base' && leadersToExpandIds.size > 0) {
+          const bgUnitEffects = dsEffects.filter((e) => e.scope === 'unit');
+          for (const lid of leadersToExpandIds) {
+            const leader = dsById.get(lid);
+            if (!leader) continue;
+            const lData = getLeaderData(leader);
+            const leaderUnitEffects = lData.effects.filter((e) => e.scope === 'unit');
+            const bgCombinedEffects = [...dsEffects, ...leaderUnitEffects];
+            const lCombinedEffects = [...lData.effects, ...bgUnitEffects];
+
+            let lModDamage = 0;
+            let lModKills = 0;
+            let lModPtsKilled = 0;
+            let lBaseDamage = 0;
+            let lBaseKills = 0;
+            let lBasePtsKilled = 0;
+
+            if (hasKnownLoadout && weightedTargets.length > 0) {
+              // Fast path: if leader has NO unit-scoped offensive buffs, reuse already-computed base bodyguard offense!
+              const leaderHasUnitOffBuff = leaderUnitEffects.some(
+                (e) =>
+                  e.hitMod ||
+                  e.woundMod ||
+                  e.bsMod ||
+                  e.apMod ||
+                  e.dmgMod ||
+                  e.extraAttacks ||
+                  e.extraStrength ||
+                  e.rerollHits ||
+                  e.rerollWounds ||
+                  e.addLethal ||
+                  e.addSustained ||
+                  e.addDev ||
+                  e.addTwinLinked ||
+                  e.ignoresCover
+              );
+
+              if (!leaderHasUnitOffBuff) {
+                lModDamage = modDamage;
+                lModKills = modKills;
+                lModPtsKilled = modPtsKilled;
+                lBaseDamage = baseDamage;
+                lBaseKills = baseKills;
+                lBasePtsKilled = basePtsKilled;
+              }
+
+              for (const wt of weightedTargets) {
+                if (leaderHasUnitOffBuff && loadout.weapons.length > 0) {
+                  const resBgMod = crunchWithAbilityEffects(
+                    loadout.weapons,
+                    wt.target,
+                    mods,
+                    ctx,
+                    rules,
+                    bgCombinedEffects
+                  );
+                  const resBgBase = crunchWithAbilityEffects(
+                    loadout.weapons,
+                    wt.target,
+                    EMPTY_MODS,
+                    DEFAULT_CTX,
+                    rules,
+                    bgCombinedEffects
+                  );
+                  lModDamage += wt.weight * resBgMod.expectedDamage;
+                  lModKills += wt.weight * resBgMod.expectedModelsKilled;
+                  lModPtsKilled += wt.weight * resBgMod.expectedPtsKilled;
+                  lBaseDamage += wt.weight * resBgBase.expectedDamage;
+                  lBaseKills += wt.weight * resBgBase.expectedModelsKilled;
+                  lBasePtsKilled += wt.weight * resBgBase.expectedPtsKilled;
+                }
+                if (lData.loadout.weapons.length > 0) {
+                  const resLMod = crunchWithAbilityEffects(
+                    lData.loadout.weapons,
+                    wt.target,
+                    mods,
+                    ctx,
+                    rules,
+                    lCombinedEffects
+                  );
+                  const resLBase = crunchWithAbilityEffects(
+                    lData.loadout.weapons,
+                    wt.target,
+                    EMPTY_MODS,
+                    DEFAULT_CTX,
+                    rules,
+                    lCombinedEffects
+                  );
+                  lModDamage += wt.weight * resLMod.expectedDamage;
+                  lModKills += wt.weight * resLMod.expectedModelsKilled;
+                  lModPtsKilled += wt.weight * resLMod.expectedPtsKilled;
+                  lBaseDamage += wt.weight * resLBase.expectedDamage;
+                  lBaseKills += wt.weight * resLBase.expectedModelsKilled;
+                  lBasePtsKilled += wt.weight * resLBase.expectedPtsKilled;
+                }
+              }
+            }
+
+            const totalPts = loadout.pts + lData.loadout.pts;
+            const safeComboPts = Math.max(1, totalPts);
+
+            // Fast path for durability: if leader has no unit-scoped defensive buffs, simply sum cached bodyguard + leader durability!
+            const leaderHasUnitDefBuff = leaderUnitEffects.some(
+              (e) =>
+                e.defBsMod ||
+                e.defHitMod ||
+                e.defWoundMod ||
+                e.defApMod ||
+                e.defSaveMod ||
+                e.defDamageReduction ||
+                e.defHalveDamage ||
+                e.defInvOverride ||
+                e.defFnpOverride
+            );
+
+            let comboDurPtsMod: number;
+            let comboDurPtsBase: number;
+            if (leaderHasUnitDefBuff) {
+              const bgBoostedMod = computeUnitDurability(
+                ds,
+                mods,
+                ctx,
+                rules,
+                refAttackerId,
+                loadout.unitSize,
+                undefined,
+                bgCombinedEffects
+              );
+              const bgBoostedBase = computeUnitDurability(
+                ds,
+                EMPTY_MODS,
+                DEFAULT_CTX,
+                rules,
+                refAttackerId,
+                loadout.unitSize,
+                undefined,
+                bgCombinedEffects
+              );
+              comboDurPtsMod = bgBoostedMod.ptsToKill + lData.dur.mod.ptsToKill;
+              comboDurPtsBase = bgBoostedBase.ptsToKill + lData.dur.base.ptsToKill;
+            } else {
+              comboDurPtsMod = baseDurMod.ptsToKill + lData.dur.mod.ptsToKill;
+              comboDurPtsBase = baseDurBase.ptsToKill + lData.dur.base.ptsToKill;
+            }
+
+            const comboDurPerPtMod = comboDurPtsMod / safeComboPts;
+            const comboDurPerPtBase = comboDurPtsBase / safeComboPts;
+            const comboEffMod = lModPtsKilled / safeComboPts;
+            const comboEffBase = lBasePtsKilled / safeComboPts;
+
+            const comboBadges = Array.from(
+              new Set([...dsEffects, ...leaderUnitEffects].map((e) => e.summary).filter(Boolean))
+            );
+
+            rows.push({
+              rowId: `${ds.id}:${loadout.unitSize}:base:L:${leader.id}`,
+              datasheetId: ds.id,
+              variantId: `leader_${leader.id}`,
+              variantLabel: `+ ${leader.name}`,
+              isCustomVariant: false,
+              leaderId: leader.id,
+              leaderName: leader.name,
+              leaderPts: lData.loadout.pts,
+              availableLeaderIds,
+              activeAbilityBadges: comboBadges,
+              name: ds.name,
+              factionId: ds.faction_id,
+              factionName: ds.faction_name,
+              subFaction: getDatasheetSubFaction(ds),
+              role: ds.role,
+              unitSize: loadout.unitSize,
+              availableSizesCount,
+              pts: totalPts,
+              wargearExtraPts: loadout.wargearExtraPts,
+              loadoutSource: loadout.source,
+              hasKnownLoadout,
+              evaluatedWeapons: [
+                ...loadout.weapons
+                  .filter((w) => w.count > 0)
+                  .map((w) => ({ name: w.name, count: w.count, melee: w.melee })),
+                ...lData.loadout.weapons
+                  .filter((w) => w.count > 0)
+                  .map((w) => ({ name: `${w.name} (L)`, count: w.count, melee: w.melee })),
+              ],
+              variantWeapons: loadout.weapons,
+              expectedDamage: lModDamage,
+              expectedModelsKilled: lModKills,
+              expectedPtsKilled: lModPtsKilled,
+              efficiency: comboEffMod,
+              baselineDamage: lBaseDamage,
+              baselineModelsKilled: lBaseKills,
+              baselineExpectedPtsKilled: lBasePtsKilled,
+              baselineEfficiency: comboEffBase,
+              damageDelta: lModDamage - lBaseDamage,
+              efficiencyDelta: comboEffMod - comboEffBase,
+              baselineRank: null,
+              modifiedRank: null,
+              rankDelta: 0,
+              durabilityPtsToKill: comboDurPtsMod,
+              baselineDurabilityPtsToKill: comboDurPtsBase,
+              durabilityPtsDelta: comboDurPtsMod - comboDurPtsBase,
+              durabilityPerPt: comboDurPerPtMod,
+              baselineDurabilityPerPt: comboDurPerPtBase,
+              durabilityDelta: comboDurPerPtMod - comboDurPerPtBase,
+              baselineDefRank: null,
+              modifiedDefRank: null,
+              defRankDelta: 0,
+              m: m.m,
+              t: m.t,
+              sv: m.sv,
+              inv: m.inv,
+              w: m.w,
+              oc: m.oc,
+              fnp: ds.defenseOverride?.fnp ?? (abilityMode !== 'off' ? ds.inferredFnp : null) ?? null,
+              damageReduction:
+                ds.defenseOverride?.damage_reduction ?? (abilityMode !== 'off' ? ds.inferredDr : 0) ?? 0,
+              keywords: ds.keywords,
+            });
+          }
+        }
       }
     }
   }
@@ -1052,7 +1871,7 @@ export function computeFactionRankings(
 }
 
 /**
- * Evaluates a single unit across all archetypes for the Unit Detail view.
+ * Evaluates a single unit (optionally with an attached leader & custom active ability effects) across all archetypes.
  */
 export function evaluateUnitAcrossArchetypes(
   ds: DatasheetFull,
@@ -1064,7 +1883,14 @@ export function evaluateUnitAcrossArchetypes(
   customWeapons?: WeaponProfile[],
   preserveOrder = false,
   selectedUnitSize?: number,
-  overridePts?: number
+  overridePts?: number,
+  activeUnitEffects: AbilityEffect[] = [],
+  attachedLeader?: {
+    ds: DatasheetFull;
+    weapons: WeaponProfile[];
+    pts: number;
+    effects: AbilityEffect[];
+  } | null
 ): Array<{
   archetype: TargetArchetype;
   result: CrunchResult;
@@ -1072,12 +1898,20 @@ export function evaluateUnitAcrossArchetypes(
 }> {
   const loadout = resolveUnitLoadout(ds, weaponMode, selectedUnitSize);
   const weapons = customWeapons ?? loadout.weapons;
-  const effectivePts =
+  const baseUnitPts =
     overridePts && overridePts > 0
       ? overridePts
       : customWeapons
       ? loadout.basePts + computeWargearExtraPts(ds, customWeapons)
       : loadout.pts;
+  const effectivePts = baseUnitPts + (attachedLeader ? attachedLeader.pts : 0);
+
+  const leaderUnitEffects = attachedLeader
+    ? attachedLeader.effects.filter((e) => e.scope === 'unit')
+    : [];
+  const bgUnitEffects = activeUnitEffects.filter((e) => e.scope === 'unit');
+  const bgAllEffects = [...activeUnitEffects, ...leaderUnitEffects];
+  const leaderAllEffects = attachedLeader ? [...attachedLeader.effects, ...bgUnitEffects] : [];
 
   return archetypes.map((arch) => {
     const target: TargetProfile = {
@@ -1093,11 +1927,32 @@ export function evaluateUnitAcrossArchetypes(
       keywords: arch.keywords,
       pts_per_model: arch.pts_per_model,
     };
-    const result = crunch(weapons, target, mods, ctx, rules, preserveOrder);
+    const resBg = crunchWithAbilityEffects(
+      weapons,
+      target,
+      mods,
+      ctx,
+      rules,
+      bgAllEffects,
+      preserveOrder
+    );
+    let finalRes = resBg;
+    if (attachedLeader && attachedLeader.weapons.length > 0) {
+      const resLeader = crunchWithAbilityEffects(
+        attachedLeader.weapons,
+        target,
+        mods,
+        ctx,
+        rules,
+        leaderAllEffects,
+        preserveOrder
+      );
+      finalRes = combineCrunchResults(resBg, resLeader, target);
+    }
     return {
       archetype: arch,
-      result,
-      efficiency: effectivePts > 0 ? result.expectedPtsKilled / effectivePts : 0,
+      result: finalRes,
+      efficiency: effectivePts > 0 ? finalRes.expectedPtsKilled / effectivePts : 0,
     };
   });
 }

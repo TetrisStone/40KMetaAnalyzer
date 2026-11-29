@@ -52,6 +52,7 @@ export default function App() {
   const [selectedUnitVariantLabel, setSelectedUnitVariantLabel] = useState<string | undefined>(
     undefined
   );
+  const [selectedUnitLeaderId, setSelectedUnitLeaderId] = useState<string | null>(null);
 
   const [mods, setMods] = useState<Modifiers>({ ...EMPTY_MODS });
   const [ctx, setCtx] = useState<CombatContext>({ ...DEFAULT_CTX });
@@ -120,12 +121,14 @@ export default function App() {
     datasheetId: string,
     unitSize?: number,
     initialWeapons?: WeaponProfile[],
-    initialVariantLabel?: string
+    initialVariantLabel?: string,
+    initialLeaderId?: string | null
   ) => {
     setSelectedUnitId(datasheetId);
     setSelectedUnitSize(unitSize);
     setSelectedUnitWeapons(initialWeapons);
     setSelectedUnitVariantLabel(initialVariantLabel);
+    setSelectedUnitLeaderId(initialLeaderId ?? null);
     setActiveTab('unit');
   };
 
@@ -276,7 +279,10 @@ export default function App() {
                 onChange={(e) => {
                   const nextF = e.target.value;
                   setActiveFactionId(nextF);
-                  handleUpdateRankingViewState({ selectedSubFactions: [] });
+                  handleUpdateRankingViewState({
+                    selectedSubFactions: [],
+                    ...(nextF === 'ALL' ? { expandAllLeaders: false } : {}),
+                  });
                   const firstUnit = data.datasheets.find(
                     (d) => nextF === 'ALL' || d.faction_id === nextF
                   );
@@ -356,6 +362,8 @@ export default function App() {
                   initialUnitSize={selectedUnitSize}
                   initialWeapons={selectedUnitWeapons}
                   initialVariantLabel={selectedUnitVariantLabel}
+                  initialLeaderId={selectedUnitLeaderId}
+                  initialAbilityMode={rankingViewState.abilityMode}
                   allDatasheets={data.datasheets}
                   archetypes={data.archetypes}
                   mods={mods}
@@ -368,6 +376,7 @@ export default function App() {
                     setSelectedUnitSize(sz);
                     setSelectedUnitWeapons(undefined);
                     setSelectedUnitVariantLabel(undefined);
+                    setSelectedUnitLeaderId(null);
                   }}
                   onBackToRanking={() => setActiveTab('ranking')}
                   onRefresh={() => loadBootstrap(selectedSnapshot)}

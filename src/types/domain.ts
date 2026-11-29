@@ -59,6 +59,44 @@ export interface DatasheetCost {
   pts: number;
 }
 
+export type AbilityTiming = 'always' | 'conditional' | 'once_per_battle';
+export type AbilityScope = 'unit' | 'model';
+export type AbilityPhase = 'all' | 'ranged' | 'melee';
+export type AbilityTargetCond = 'any' | 'monster_vehicle' | 'non_monster_vehicle' | 'infantry' | 's_gt_t';
+
+export interface AbilityEffect {
+  timing: AbilityTiming;
+  scope: AbilityScope;
+  phase: AbilityPhase;
+  targetCond?: AbilityTargetCond;
+  summary: string;
+  // Offensive modifiers
+  hitMod?: number;
+  woundMod?: number;
+  bsMod?: number;
+  apMod?: number;
+  dmgMod?: number;
+  extraAttacks?: number;
+  extraStrength?: number;
+  rerollHits?: 'ones' | 'fails';
+  rerollWounds?: 'ones' | 'fails';
+  addLethal?: boolean;
+  addSustained?: number;
+  addDev?: boolean;
+  addTwinLinked?: boolean;
+  ignoresCover?: boolean;
+  // Defensive modifiers (applied to incoming attacks against this unit/model)
+  defBsMod?: number; // e.g. Stealth = -1 BS vs ranged
+  defHitMod?: number; // e.g. -1 to hit incoming
+  defWoundMod?: number; // e.g. -1 to wound incoming (or if S > T via targetCond: 's_gt_t')
+  defApMod?: number; // e.g. -1 AP incoming (Armor of Contempt)
+  defSaveMod?: number; // e.g. +1 to saving throws
+  defDamageReduction?: number; // e.g. -1 D incoming
+  defHalveDamage?: boolean; // halve incoming damage
+  defInvOverride?: number; // e.g. 4++ invulnerable save
+  defFnpOverride?: number; // e.g. 5+ Feel No Pain
+}
+
 export interface DatasheetAbility {
   snapshot: string;
   datasheet_id: string;
@@ -67,6 +105,7 @@ export interface DatasheetAbility {
   name: string;
   type: string;
   parameter: string;
+  effect: AbilityEffect | null;
 }
 
 export interface UnitLoadoutEntry {
@@ -95,6 +134,7 @@ export interface UnitVariant {
   unit_size: number;
   label: string;
   pts_override: number | null;
+  leader_id: string | null;
   entries: UnitVariantEntry[];
 }
 
@@ -123,6 +163,8 @@ export interface DatasheetFull {
   keywords: string[];
   factionKeywords: string[];
   abilities: DatasheetAbility[];
+  leaderIds: string[]; // IDs of leaders that can attach to THIS unit
+  ledDatasheetIds: string[]; // IDs of bodyguard units THIS leader can lead
   loadouts: UnitLoadoutEntry[];
   variants: UnitVariant[];
   defenseOverride: DefenseOverride | null;

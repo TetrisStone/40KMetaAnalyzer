@@ -1,11 +1,26 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp, ArrowUpDown, ChevronRight, Info, SlidersHorizontal, Save } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  Check,
+  ChevronRight,
+  Info,
+  Save,
+  SlidersHorizontal,
+  Sparkles,
+  Users,
+  X,
+} from 'lucide-react';
 import { CombatContext, Modifiers, WeaponProfile } from '../engine/crunch';
 import { RulesConfig } from '../engine/rules';
 import {
+  AbilityMode,
   buildWeightedTargets,
   computeFactionRankings,
   computeMetaArchetypeWeights,
+  getDatasheetBasePts,
+  getLeaderUnitBuffBadges,
   RankingTargetSpec,
   REFERENCE_ATTACKERS,
   TargetScopeMode,
@@ -24,6 +39,9 @@ export interface RankingViewState {
   metricScale: 'per_pt' | 'absolute';
   offenseWeight: number; // 0.1 .. 0.9 for combined mode (default 0.5)
   showVariants: boolean; // show automatic & custom weapon variants simultaneously
+  abilityMode: AbilityMode; // 'off' | 'passive' | 'all'
+  expandAllLeaders: boolean; // faction-wide all legal Unit × Leader combinations
+  selectedLeadersByUnit: Record<string, string[]>; // inline per-unit multi-select leaders
   weaponMode: WeaponModeFilter;
   unitSizeMode: UnitSizeMode;
   refAttackerId: string;
@@ -45,6 +63,9 @@ export const DEFAULT_RANKING_VIEW_STATE: RankingViewState = {
   metricScale: 'per_pt',
   offenseWeight: 0.5,
   showVariants: true,
+  abilityMode: 'passive',
+  expandAllLeaders: false,
+  selectedLeadersByUnit: {},
   weaponMode: 'both',
   unitSizeMode: 'min',
   refAttackerId: 'all',
@@ -78,7 +99,8 @@ interface RankingViewProps {
     datasheetId: string,
     unitSize?: number,
     initialWeapons?: WeaponProfile[],
-    initialVariantLabel?: string
+    initialVariantLabel?: string,
+    initialLeaderId?: string | null
   ) => void;
   onSaveManualWeights: (weights: Record<string, number>) => Promise<void>;
 }
@@ -137,6 +159,9 @@ export const RankingView: React.FC<RankingViewProps> = ({
     metricScale,
     offenseWeight,
     showVariants,
+    abilityMode,
+    expandAllLeaders,
+    selectedLeadersByUnit,
     weaponMode,
     unitSizeMode,
     refAttackerId,
@@ -156,6 +181,36 @@ export const RankingView: React.FC<RankingViewProps> = ({
   const showFactionColumn = isAllFactions || isSpaceMarines;
 
   const [showAllFactionsFilter, setShowAllFactionsFilter] = useState(false);
+  const [leaderPickerUnitId, setLeaderPickerUnitId] = useState<string | null>(null);
+  const [leaderPickerQuery, setLeaderPickerQuery] = useState('');
+
+  const dsById = useMemo(
+    () => new Map(allDatasheets.map((d) => [d.id, d])),
+    [allDatasheets]
+  );
+
+  const inlineLeaderSelectionsCount = useMemo(
+    () => Object.values(selectedLeadersByUnit).reduce((s, arr) => s + arr.length, 0),
+    [selectedLeadersByUnit]
+  );
+
+  const toggleInlineLeader = (unitId: string, leaderId: string) => {
+    const current = selectedLeadersByUnit[unitId] ?? [];
+    const next = current.includes(leaderId)
+      ? current.filter((id) => id !== leaderId)
+      : [...current, leaderId];
+    const updated = { ...selectedLeadersByUnit };
+    if (next.length === 0) delete updated[unitId];
+    else updated[unitId] = next;
+    onChangeViewState({ selectedLeadersByUnit: updated });
+  };
+
+  const setUnitLeaders = (unitId: string, leaderIds: string[]) => {
+    const updated = { ...selectedLeadersByUnit };
+    if (leaderIds.length === 0) delete updated[unitId];
+    else updated[unitId] = leaderIds;
+    onChangeViewState({ selectedLeadersByUnit: updated });
+  };
 
   const selectedArchetypeId =
     viewState.selectedArchetypeId && archetypes.some((a) => a.id === viewState.selectedArchetypeId)
@@ -197,6 +252,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
   );
 
   const includeAutoVariants = direction !== 'defense' && showVariants;
+  const effectiveExpandAllLeaders = !isAllFactions && expandAllLeaders;
 
   const rows = useMemo(
     () =>
@@ -209,7 +265,11 @@ export const RankingView: React.FC<RankingViewProps> = ({
         rules,
         refAttackerId,
         unitSizeMode,
-        includeAutoVariants
+        includeAutoVariants,
+        abilityMode,
+        allDatasheets,
+        selectedLeadersByUnit,
+        effectiveExpandAllLeaders
       ),
     [
       factionDatasheets,
@@ -221,6 +281,10 @@ export const RankingView: React.FC<RankingViewProps> = ({
       refAttackerId,
       unitSizeMode,
       includeAutoVariants,
+      abilityMode,
+      allDatasheets,
+      selectedLeadersByUnit,
+      effectiveExpandAllLeaders,
     ]
   );
 
@@ -598,6 +662,73 @@ export const RankingView: React.FC<RankingViewProps> = ({
                   + Varianten
                 </button>
               </div>
+            )}
+
+            {/* Abilities Mode toggle: Aus | Passiv | Alle */}
+            <div
+              className="inline-flex items-center bg-[#0B111B] p-1 rounded-md border border-[#1F2A3C]"
+              title="Datasheet- & Leader-Abilities einbeziehen: Passiv = immer aktive Fähigkeiten (z. B. −1 D, Stealth, Azrael Sustained 1 & 4++), Alle = zusätzlich situative & einmalige Fähigkeiten"
+            >
+              <span className="px-2 text-[11px] text-[#6E8099] inline-flex items-center gap-1 whitespace-nowrap">
+                <Sparkles className="w-3 h-3 text-amber-400/80" />
+                Abilities:
+              </span>
+              {(
+                [
+                  ['off', 'Aus'],
+                  ['passive', 'Passiv'],
+                  ['all', 'Alle'],
+                ] as Array<[AbilityMode, string]>
+              ).map(([mode, lbl]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => onChangeViewState({ abilityMode: mode })}
+                  className={`px-2 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                    abilityMode === mode
+                      ? mode === 'off'
+                        ? 'bg-[#1F2A3C] text-[#E6EDF5]'
+                        : 'bg-amber-500/20 text-amber-300'
+                      : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+
+            {/* Faction-wide + Alle Leader toggle */}
+            <button
+              type="button"
+              disabled={isAllFactions}
+              onClick={() => onChangeViewState({ expandAllLeaders: !expandAllLeaders })}
+              title={
+                isAllFactions
+                  ? 'Wähle zuerst eine einzelne Fraktion, um alle Leader-Kombinationen gleichzeitig zu berechnen (einzelne Einheiten kannst du jederzeit direkt in der Zeile per "+ Leader" erweitern).'
+                  : 'Erzeugt für alle legalen Einheiten × Leader dieser Fraktion eigene Zeilen direkt in der Rangliste'
+              }
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                isAllFactions
+                  ? 'bg-[#0B111B] border-[#1F2A3C] text-[#54647B] cursor-not-allowed'
+                  : effectiveExpandAllLeaders
+                  ? 'bg-violet-500/20 border-violet-400/60 text-violet-200 cursor-pointer'
+                  : 'bg-[#0B111B] border-[#253347] text-[#94A3B8] hover:text-[#E6EDF5] hover:border-violet-500/40 cursor-pointer'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              {effectiveExpandAllLeaders ? 'Alle Leader aktiv' : '+ Alle Leader'}
+            </button>
+
+            {inlineLeaderSelectionsCount > 0 && (
+              <button
+                type="button"
+                onClick={() => onChangeViewState({ selectedLeadersByUnit: {} })}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-md bg-violet-500/15 border border-violet-500/40 text-violet-200 hover:bg-violet-500/25 cursor-pointer whitespace-nowrap"
+                title="Alle manuell pro Zeile gewählten Leader wieder entfernen"
+              >
+                {inlineLeaderSelectionsCount} Leader-Kombi{inlineLeaderSelectionsCount > 1 ? 's' : ''}
+                <X className="w-3 h-3" />
+              </button>
             )}
 
             {direction !== 'defense' ? (
@@ -1345,13 +1476,16 @@ export const RankingView: React.FC<RankingViewProps> = ({
                       onSelectUnit(
                         row.datasheetId,
                         row.unitSize,
-                        row.variantId !== 'base' ? row.variantWeapons : undefined,
-                        row.variantLabel || undefined
+                        row.variantId !== 'base' && !row.leaderId ? row.variantWeapons : undefined,
+                        row.variantLabel || undefined,
+                        row.leaderId
                       )
                     }
                     className={`h-10 transition-colors cursor-pointer ${
                       disabled
                         ? 'opacity-45 bg-[#0D131F] hover:bg-[#131C2D]'
+                        : row.leaderId
+                        ? 'bg-violet-950/15 hover:bg-violet-950/30'
                         : 'hover:bg-[#162033]'
                     }`}
                   >
@@ -1377,9 +1511,13 @@ export const RankingView: React.FC<RankingViewProps> = ({
                     )}
 
                     <td className="py-2 px-3">
-                      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                         <span className="font-medium text-[#E6EDF5]">{row.name}</span>
-                        {row.variantLabel && (
+                        {row.leaderName ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded border bg-violet-500/15 border-violet-400/50 text-violet-200 font-medium">
+                            <Users className="w-3 h-3" />+ {row.leaderName}
+                          </span>
+                        ) : row.variantLabel ? (
                           <span
                             className={`text-[11px] px-1.5 py-0.2 rounded border ${
                               row.isCustomVariant
@@ -1389,11 +1527,51 @@ export const RankingView: React.FC<RankingViewProps> = ({
                           >
                             {row.variantLabel}
                           </span>
-                        )}
+                        ) : null}
                         <span className="text-xs text-[#6E8099]">
                           {row.unitSize} Mod. · {row.role}
                         </span>
+                        {!row.leaderId &&
+                          row.variantId === 'base' &&
+                          row.availableLeaderIds.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setLeaderPickerQuery('');
+                                setLeaderPickerUnitId(row.datasheetId);
+                              }}
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] rounded border transition-colors cursor-pointer ${
+                                (selectedLeadersByUnit[row.datasheetId]?.length ?? 0) > 0
+                                  ? 'bg-violet-500/20 border-violet-400/60 text-violet-200 font-medium'
+                                  : 'bg-[#0B111B] border-[#253347] text-[#8C9DB5] hover:text-violet-200 hover:border-violet-400/50'
+                              }`}
+                              title="Leader für diese Einheit auswählen — jede Auswahl erzeugt eine eigene Zeile in der Rangliste"
+                            >
+                              <Users className="w-3 h-3" />
+                              {(selectedLeadersByUnit[row.datasheetId]?.length ?? 0) > 0
+                                ? `${selectedLeadersByUnit[row.datasheetId].length} Leader`
+                                : `+ Leader (${row.availableLeaderIds.length})`}
+                            </button>
+                          )}
                       </div>
+                      {row.activeAbilityBadges.length > 0 && (
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {row.activeAbilityBadges.slice(0, 3).map((b, i) => (
+                            <span
+                              key={i}
+                              className="text-[10px] px-1.5 py-0.2 rounded bg-amber-500/10 border border-amber-500/25 text-amber-200/90"
+                            >
+                              {b}
+                            </span>
+                          ))}
+                          {row.activeAbilityBadges.length > 3 && (
+                            <span className="text-[10px] text-[#6E8099]">
+                              +{row.activeAbilityBadges.length - 3}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </td>
 
                     {showFactionColumn && (
@@ -1413,17 +1591,23 @@ export const RankingView: React.FC<RankingViewProps> = ({
                     <td
                       className="py-2 px-3 text-right font-mono tabular-nums text-xs text-[#CBD5E1] whitespace-nowrap"
                       title={
-                        row.wargearExtraPts > 0
+                        row.leaderPts > 0
+                          ? `Trupp ${row.pts - row.leaderPts} Pkt + Leader ${row.leaderPts} Pkt`
+                          : row.wargearExtraPts > 0
                           ? `Basis ${row.pts - row.wargearExtraPts} Pkt + ${row.wargearExtraPts} Pkt Ausrüstung`
                           : undefined
                       }
                     >
                       {row.pts}
-                      {row.wargearExtraPts > 0 && (
+                      {row.leaderPts > 0 ? (
+                        <span className="text-[10px] text-violet-300/90 ml-1">
+                          +{row.leaderPts}L
+                        </span>
+                      ) : row.wargearExtraPts > 0 ? (
                         <span className="text-[10px] text-amber-300/90 ml-1">
                           +{row.wargearExtraPts}
                         </span>
-                      )}
+                      ) : null}
                     </td>
 
                     <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-[#E6EDF5]">
@@ -1555,6 +1739,162 @@ export const RankingView: React.FC<RankingViewProps> = ({
           </table>
         </div>
       </div>
+
+      {/* Inline Per-Unit Leader Multi-Select Modal */}
+      {leaderPickerUnitId && (() => {
+        const unitDs = dsById.get(leaderPickerUnitId);
+        if (!unitDs) return null;
+        const legalLeaders = (unitDs.leaderIds ?? [])
+          .map((id) => dsById.get(id))
+          .filter((d): d is DatasheetFull => Boolean(d))
+          .sort((a, b) => a.name.localeCompare(b.name));
+        const q = leaderPickerQuery.trim().toLowerCase();
+        const visibleLeaders = q
+          ? legalLeaders.filter((l) => l.name.toLowerCase().includes(q))
+          : legalLeaders;
+        const selectedForUnit = selectedLeadersByUnit[unitDs.id] ?? [];
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+            onClick={() => setLeaderPickerUnitId(null)}
+          >
+            <div
+              className="w-full max-w-lg bg-[#111827] border border-[#253347] rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[82vh]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-4 py-3.5 border-b border-[#1F2A3C] flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-[#E6EDF5] truncate">
+                    Leader für {unitDs.name}
+                  </div>
+                  <div className="text-xs text-[#8C9DB5] mt-0.5">
+                    Jeder ausgewählte Leader erzeugt eine eigene Zeile in der Rangliste ({legalLeaders.length} legal)
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLeaderPickerUnitId(null)}
+                  className="p-1.5 text-[#8C9DB5] hover:text-[#E6EDF5] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="px-4 py-2.5 border-b border-[#1F2A3C] flex flex-wrap items-center justify-between gap-2 bg-[#0E1522]">
+                {legalLeaders.length > 6 ? (
+                  <input
+                    type="text"
+                    value={leaderPickerQuery}
+                    onChange={(e) => setLeaderPickerQuery(e.target.value)}
+                    placeholder="Leader suchen…"
+                    className="flex-1 min-w-[160px] bg-[#0B111B] border border-[#253347] rounded-md px-2.5 py-1.5 text-xs text-[#E6EDF5] focus:outline-none focus:border-violet-400"
+                  />
+                ) : (
+                  <span className="text-xs text-[#6E8099]">
+                    {selectedForUnit.length} von {legalLeaders.length} ausgewählt
+                  </span>
+                )}
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setUnitLeaders(
+                        unitDs.id,
+                        legalLeaders.map((l) => l.id)
+                      )
+                    }
+                    className="px-2.5 py-1 text-xs rounded bg-[#182334] hover:bg-[#1F2A3C] text-violet-200 border border-violet-500/30 cursor-pointer"
+                  >
+                    Alle ({legalLeaders.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setUnitLeaders(unitDs.id, [])}
+                    className="px-2.5 py-1 text-xs rounded bg-[#182334] hover:bg-[#1F2A3C] text-[#94A3B8] border border-[#253347] cursor-pointer"
+                  >
+                    Keine
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto divide-y divide-[#1A2434]">
+                {visibleLeaders.map((leader) => {
+                  const checked = selectedForUnit.includes(leader.id);
+                  const pts = getDatasheetBasePts(leader, 1);
+                  const buffs = getLeaderUnitBuffBadges(leader, abilityMode);
+                  return (
+                    <button
+                      key={leader.id}
+                      type="button"
+                      onClick={() => toggleInlineLeader(unitDs.id, leader.id)}
+                      className={`w-full px-4 py-2.5 text-left flex items-start gap-3 transition-colors cursor-pointer ${
+                        checked ? 'bg-violet-500/15 hover:bg-violet-500/20' : 'hover:bg-[#162033]'
+                      }`}
+                    >
+                      <span
+                        className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
+                          checked
+                            ? 'bg-violet-500 border-violet-400 text-white'
+                            : 'bg-[#0B111B] border-[#334155]'
+                        }`}
+                      >
+                        {checked && <Check className="w-3 h-3" />}
+                      </span>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="text-sm font-medium text-[#E6EDF5] truncate">
+                            {leader.name}
+                          </span>
+                          <span className="font-mono text-xs text-[#CBD5E1] shrink-0">
+                            +{pts} Pkt
+                          </span>
+                        </div>
+                        {buffs.length > 0 ? (
+                          <div className="flex flex-wrap gap-1 mt-1">
+                            {buffs.map((b, idx) => (
+                              <span
+                                key={idx}
+                                className="text-[10px] px-1.5 py-0.2 rounded bg-amber-500/10 border border-amber-500/30 text-amber-200"
+                              >
+                                {b}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="text-[11px] text-[#6E8099] mt-0.5">
+                            Eigene Waffen &amp; Profil (keine statischen Trupp-Buffs)
+                          </div>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+                {visibleLeaders.length === 0 && (
+                  <div className="px-4 py-6 text-center text-xs text-[#6E8099]">
+                    Kein Leader passend zur Suche gefunden.
+                  </div>
+                )}
+              </div>
+
+              <div className="px-4 py-3 border-t border-[#1F2A3C] bg-[#0E1522] flex items-center justify-between">
+                <span className="text-xs text-[#8C9DB5]">
+                  {selectedForUnit.length > 0
+                    ? `${selectedForUnit.length} Kombi-Zeile${selectedForUnit.length > 1 ? 'n' : ''} aktiv`
+                    : 'Keine Leader ausgewählt'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setLeaderPickerUnitId(null)}
+                  className="px-4 py-1.5 text-xs font-semibold rounded-md bg-amber-500 hover:bg-amber-400 text-[#0B111B] cursor-pointer"
+                >
+                  Fertig
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

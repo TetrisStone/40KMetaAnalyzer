@@ -2,6 +2,7 @@ import Database from 'better-sqlite3';
 import fs from 'fs';
 import path from 'path';
 import {
+  AbilityEffect,
   ArmyList,
   BootstrapPayload,
   DatasheetAbility,
@@ -159,7 +160,15 @@ function initSchema(db: Database.Database): void {
       model TEXT NOT NULL DEFAULT '',
       name TEXT NOT NULL,
       type TEXT NOT NULL DEFAULT '',
-      parameter TEXT NOT NULL DEFAULT ''
+      parameter TEXT NOT NULL DEFAULT '',
+      effect_json TEXT NOT NULL DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS datasheet_leaders (
+      snapshot TEXT NOT NULL,
+      leader_id TEXT NOT NULL,
+      attached_id TEXT NOT NULL,
+      PRIMARY KEY (snapshot, leader_id, attached_id)
     );
 
     CREATE TABLE IF NOT EXISTS detachments (
@@ -198,6 +207,7 @@ function initSchema(db: Database.Database): void {
       unit_size INTEGER NOT NULL,
       label TEXT NOT NULL,
       pts_override INTEGER,
+      leader_id TEXT,
       entries_json TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
@@ -327,14 +337,29 @@ function initSchema(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_lists_event ON lists(event_id, faction_id);
     CREATE INDEX IF NOT EXISTS idx_lu_list ON list_units(list_id);
     CREATE INDEX IF NOT EXISTS idx_games_event ON games(event_id, player_hash);
+    CREATE INDEX IF NOT EXISTS idx_leaders_snap ON datasheet_leaders(snapshot, attached_id);
   `);
+
+  // Idempotent column migrations for existing databases
+  const abilityCols = db.prepare(`PRAGMA table_info(abilities)`).all() as Array<{ name: string }>;
+  if (!abilityCols.some((c) => c.name === 'effect_json')) {
+    db.exec(`ALTER TABLE abilities ADD COLUMN effect_json TEXT NOT NULL DEFAULT ''`);
+  }
+  const variantCols = db.prepare(`PRAGMA table_info(unit_variants)`).all() as Array<{ name: string }>;
+  if (!variantCols.some((c) => c.name === 'leader_id')) {
+    db.exec(`ALTER TABLE unit_variants ADD COLUMN leader_id TEXT`);
+  }
 }
 
 function inferFnpFromAbilities(abilities: DatasheetAbility[]): number | null {
   let best: number | null = null;
   for (const ab of abilities) {
+    if (ab.effect?.timing === 'always' && ab.effect.defFnpOverride) {
+      best = best === null ? ab.effect.defFnpOverride : Math.min(best, ab.effect.defFnpOverride);
+      continue;
+    }
     const name = ab.name.toLowerCase();
-    if (name.includes('feel no pain')) {
+    if (name.includes('feel no pain') && !ab.effect) {
       const m = `${ab.name} ${ab.parameter}`.match(/([2-6])\+/);
       if (m) {
         const val = Number(m[1]);
@@ -348,15 +373,8 @@ function inferFnpFromAbilities(abilities: DatasheetAbility[]): number | null {
 function inferDrFromAbilities(abilities: DatasheetAbility[]): number {
   let dr = 0;
   for (const ab of abilities) {
-    const combined = `${ab.name} ${ab.parameter}`.toLowerCase();
-    if (
-      combined.includes('damage reduction') ||
-      combined.includes('duty eternal') ||
-      combined.includes('necrodermis') ||
-      combined.includes('-1 damage') ||
-      combined.includes('−1 damage')
-    ) {
-      dr = Math.max(dr, 1);
+    if (ab.effect?.timing === 'always' && ab.effect.defDamageReduction) {
+      dr = Math.max(dr, ab.effect.defDamageReduction);
     }
   }
   return dr;
@@ -378,6 +396,7 @@ export function purgeDemoSnapshots(db: Database.Database = getDb()): number {
     'wargear_costs',
     'keywords',
     'abilities',
+    'datasheet_leaders',
     'detachments',
     'parse_issues',
     'snapshots_meta',
@@ -547,21 +566,26 @@ export function getBootstrapPayload(requestedSnapshot?: string): BootstrapPayloa
   }>;
 
   const abilityRows = db
-    .prepare(`SELECT * FROM abilities WHERE snapshot = ?`)
-    .all(activeSnapshot) as DatasheetAbility[];
+    .prepare(`SELECT snapshot, datasheet_id, line, model, name, type, parameter, effect_json FROM abilities WHERE snapshot = ?`)
+    .all(activeSnapshot) as Array<Omit<DatasheetAbility, 'effect'> & { effect_json?: string }>;
+
+  const leaderRows = db
+    .prepare(`SELECT leader_id, attached_id FROM datasheet_leaders WHERE snapshot = ?`)
+    .all(activeSnapshot) as Array<{ leader_id: string; attached_id: string }>;
 
   const loadoutRows = db
     .prepare(`SELECT * FROM unit_loadouts`)
     .all() as UnitLoadoutEntry[];
 
   const variantRows = db
-    .prepare(`SELECT id, datasheet_id, unit_size, label, pts_override, entries_json FROM unit_variants ORDER BY created_at ASC`)
+    .prepare(`SELECT id, datasheet_id, unit_size, label, pts_override, leader_id, entries_json FROM unit_variants ORDER BY created_at ASC`)
     .all() as Array<{
     id: string;
     datasheet_id: string;
     unit_size: number;
     label: string;
     pts_override: number | null;
+    leader_id: string | null;
     entries_json: string;
   }>;
 
@@ -647,9 +671,38 @@ export function getBootstrapPayload(requestedSnapshot?: string): BootstrapPayloa
 
   const absByDs = new Map<string, DatasheetAbility[]>();
   for (const a of abilityRows) {
+    let effect: AbilityEffect | null = null;
+    if (a.effect_json) {
+      try {
+        effect = JSON.parse(a.effect_json) as AbilityEffect;
+      } catch {
+        effect = null;
+      }
+    }
     const arr = absByDs.get(a.datasheet_id) ?? [];
-    arr.push(a);
+    arr.push({
+      snapshot: a.snapshot,
+      datasheet_id: a.datasheet_id,
+      line: a.line,
+      model: a.model,
+      name: a.name,
+      type: a.type,
+      parameter: a.parameter,
+      effect,
+    });
     absByDs.set(a.datasheet_id, arr);
+  }
+
+  const leadersForBodyguard = new Map<string, string[]>();
+  const bodyguardsForLeader = new Map<string, string[]>();
+  for (const lr of leaderRows) {
+    const lArr = leadersForBodyguard.get(lr.attached_id) ?? [];
+    if (!lArr.includes(lr.leader_id)) lArr.push(lr.leader_id);
+    leadersForBodyguard.set(lr.attached_id, lArr);
+
+    const bArr = bodyguardsForLeader.get(lr.leader_id) ?? [];
+    if (!bArr.includes(lr.attached_id)) bArr.push(lr.attached_id);
+    bodyguardsForLeader.set(lr.leader_id, bArr);
   }
 
   const loadoutsByDs = new Map<string, UnitLoadoutEntry[]>();
@@ -674,6 +727,7 @@ export function getBootstrapPayload(requestedSnapshot?: string): BootstrapPayloa
       unit_size: v.unit_size,
       label: v.label,
       pts_override: v.pts_override,
+      leader_id: v.leader_id ?? null,
       entries,
     });
     variantsByDs.set(v.datasheet_id, arr);
@@ -691,6 +745,8 @@ export function getBootstrapPayload(requestedSnapshot?: string): BootstrapPayloa
       keywords: kwsByDs.get(d.id) ?? [],
       factionKeywords: factionKwsByDs.get(d.id) ?? [],
       abilities: abs,
+      leaderIds: leadersForBodyguard.get(d.id) ?? [],
+      ledDatasheetIds: bodyguardsForLeader.get(d.id) ?? [],
       loadouts: loadoutsByDs.get(d.id) ?? [],
       variants: variantsByDs.get(d.id) ?? [],
       defenseOverride: defOverrideMap.get(d.id) ?? null,

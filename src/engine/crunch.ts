@@ -44,6 +44,7 @@ export interface TargetProfile {
   keywords: string[];
   fnp?: number | null;
   damage_reduction?: number;
+  halve_damage?: boolean;
   pts_per_model?: number;
 }
 
@@ -423,16 +424,19 @@ function buildEffectiveDamageDist(
   meltaBonus: number,
   dmgMod: number,
   damageReduction: number,
+  halveDamage: boolean,
   fnp: number | null,
   applyDr: boolean,
   rules: RulesConfig
 ): Dist {
-  // Step 1: modify damage value & clamp to DAMAGE_MIN
+  // Step 1: exact 40k modifier order: halve (rounding up) first, then add/subtract, then clamp to DAMAGE_MIN
   const preFnp: Dist = {};
   const delta = meltaBonus + dmgMod - (applyDr ? damageReduction : 0);
   for (const [dStr, p] of Object.entries(baseDamage)) {
     if (p <= 1e-15) continue;
-    const val = Math.max(rules.DAMAGE_MIN, Number(dStr) + delta);
+    const baseVal = Number(dStr);
+    const afterHalve = applyDr && halveDamage ? Math.ceil(baseVal / 2) : baseVal;
+    const val = Math.max(rules.DAMAGE_MIN, afterHalve + delta);
     preFnp[val] = (preFnp[val] ?? 0) + p;
   }
 
@@ -853,6 +857,7 @@ function evaluateSingleWeaponVariant(
     meltaBonus,
     mods.dmg_mod,
     target.damage_reduction ?? 0,
+    Boolean(target.halve_damage),
     target.fnp ?? null,
     true,
     rules
@@ -863,6 +868,7 @@ function evaluateSingleWeaponVariant(
     meltaBonus,
     mods.dmg_mod,
     target.damage_reduction ?? 0,
+    Boolean(target.halve_damage),
     target.fnp ?? null,
     rules.DR_APPLIES_TO_DEV_WOUNDS,
     rules
