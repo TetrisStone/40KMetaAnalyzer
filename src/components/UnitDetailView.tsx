@@ -9,7 +9,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ArrowDown, ArrowLeft, ArrowUp } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, BookmarkPlus, Minus, Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
 import {
   CombatContext,
   crunch,
@@ -19,16 +19,21 @@ import {
 } from '../engine/crunch';
 import { RulesConfig } from '../engine/rules';
 import {
+  computeWargearExtraPts,
   datasheetToTarget,
+  datasheetWeaponToProfile,
   evaluateUnitAcrossArchetypes,
   resolveUnitLoadout,
   WeaponModeFilter,
 } from '../analytics/mathhammer';
-import { DatasheetFull, TargetArchetype } from '../types/domain';
+import { DatasheetFull, TargetArchetype, UnitVariant } from '../types/domain';
 import { ModifierPanel } from './ModifierPanel';
 
 interface UnitDetailViewProps {
   datasheet: DatasheetFull;
+  initialUnitSize?: number;
+  initialWeapons?: WeaponProfile[];
+  initialVariantLabel?: string;
   allDatasheets: DatasheetFull[];
   archetypes: TargetArchetype[];
   mods: Modifiers;
@@ -36,12 +41,16 @@ interface UnitDetailViewProps {
   rules: RulesConfig;
   onChangeMods: (m: Modifiers) => void;
   onChangeCtx: (c: CombatContext) => void;
-  onSelectUnit: (datasheetId: string) => void;
+  onSelectUnit: (datasheetId: string, unitSize?: number) => void;
   onBackToRanking: () => void;
+  onRefresh: () => Promise<void> | void;
 }
 
 export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
   datasheet,
+  initialUnitSize,
+  initialWeapons,
+  initialVariantLabel,
   allDatasheets,
   archetypes,
   mods,
@@ -51,29 +60,112 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
   onChangeCtx,
   onSelectUnit,
   onBackToRanking,
+  onRefresh,
 }) => {
   const [weaponMode, setWeaponMode] = useState<WeaponModeFilter>('both');
   const [targetType, setTargetType] = useState<'archetype' | 'datasheet'>('archetype');
   const [selectedArchId, setSelectedArchId] = useState<string>(archetypes[2]?.id ?? archetypes[0]?.id ?? '');
   const [selectedTargetDsId, setSelectedTargetDsId] = useState<string>(allDatasheets[0]?.id ?? '');
 
-  const resolvedLoadout = useMemo(
-    () => resolveUnitLoadout(datasheet, weaponMode),
-    [datasheet, weaponMode]
+  const validCosts = useMemo(
+    () => [...datasheet.costs].filter((c) => c.pts > 0).sort((a, b) => a.models - b.models),
+    [datasheet.costs]
   );
 
-  // Allow user to reorder weapons and adjust counts locally to test overkill ordering
-  const [orderedWeapons, setOrderedWeapons] = useState<WeaponProfile[]>([]);
+  const [selectedUnitSize, setSelectedUnitSize] = useState<number | undefined>(initialUnitSize);
 
   useEffect(() => {
-    // Default order: highest expected damage per wound first (Spec 6.2)
-    const sorted = [...resolvedLoadout.weapons].sort((a, b) => {
-      const meanA = Object.entries(a.damage).reduce((s, [k, p]) => s + Number(k) * p, 0);
-      const meanB = Object.entries(b.damage).reduce((s, [k, p]) => s + Number(k) * p, 0);
-      return meanB - meanA;
+    if (initialUnitSize && validCosts.some((c) => c.models === initialUnitSize)) {
+      setSelectedUnitSize(initialUnitSize);
+    } else {
+      setSelectedUnitSize(validCosts[0]?.models);
+    }
+  }, [datasheet.id, initialUnitSize, validCosts]);
+
+  const resolvedLoadout = useMemo(
+    () => resolveUnitLoadout(datasheet, weaponMode, selectedUnitSize),
+    [datasheet, weaponMode, selectedUnitSize]
+  );
+
+  const buildWeaponListFromActive = (activeSource: WeaponProfile[]): WeaponProfile[] => {
+    const meanDmg = (w: WeaponProfile) =>
+      Object.entries(w.damage).reduce((s, [k, p]) => s + Number(k) * p, 0);
+
+    const filteredActive = activeSource.filter((w) => {
+      if (weaponMode === 'ranged' && w.melee) return false;
+      if (weaponMode === 'melee' && !w.melee) return false;
+      return w.count > 0;
     });
-    setOrderedWeapons(sorted);
-  }, [resolvedLoadout]);
+    const active = [...filteredActive].sort((a, b) => meanDmg(b) - meanDmg(a));
+    const activeIds = new Set(active.map((w) => w.id));
+
+    const optional = datasheet.weapons
+      .filter((w) => {
+        if (weaponMode === 'ranged' && w.melee) return false;
+        if (weaponMode === 'melee' && !w.melee) return false;
+        return !activeIds.has(`${w.line}:${w.line_in_wargear}`);
+      })
+      .map((w) => datasheetWeaponToProfile(w, 0))
+      .sort((a, b) => meanDmg(b) - meanDmg(a));
+
+    return [...active, ...optional];
+  };
+
+  const defaultWeaponList = useMemo(
+    () => buildWeaponListFromActive(resolvedLoadout.weapons),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [datasheet.weapons, resolvedLoadout, weaponMode]
+  );
+
+  const defaultCountById = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const w of resolvedLoadout.weapons) {
+      if (w.id) m.set(w.id, w.count);
+    }
+    return m;
+  }, [resolvedLoadout.weapons]);
+
+  // Allow user to reorder weapons and adjust counts locally (including activating optional weapons)
+  const [orderedWeapons, setOrderedWeapons] = useState<WeaponProfile[]>([]);
+  const [activeVariantBanner, setActiveVariantBanner] = useState<string>(initialVariantLabel ?? '');
+
+  useEffect(() => {
+    if (initialWeapons && initialWeapons.length > 0) {
+      setOrderedWeapons(buildWeaponListFromActive(initialWeapons));
+      setActiveVariantBanner(initialVariantLabel ?? '');
+    } else {
+      setOrderedWeapons(defaultWeaponList);
+      setActiveVariantBanner('');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [defaultWeaponList, initialWeapons, initialVariantLabel]);
+
+  const activeWeapons = useMemo(
+    () => orderedWeapons.filter((w) => w.count > 0),
+    [orderedWeapons]
+  );
+
+  const liveWargearExtraPts = useMemo(() => {
+    // Combine edited weapons with untouched weapons from the other mode so total unit points stay accurate
+    const fullResolved = resolveUnitLoadout(datasheet, 'both', resolvedLoadout.unitSize);
+    const mergedById = new Map<string, WeaponProfile>();
+    for (const w of fullResolved.weapons) {
+      if (w.id) mergedById.set(w.id, w);
+    }
+    for (const w of orderedWeapons) {
+      if (w.id) mergedById.set(w.id, w);
+    }
+    return computeWargearExtraPts(datasheet, Array.from(mergedById.values()));
+  }, [datasheet, resolvedLoadout.unitSize, orderedWeapons]);
+
+  const liveUnitPts = resolvedLoadout.basePts + liveWargearExtraPts;
+
+  const hasWeaponEdits = useMemo(() => {
+    if (orderedWeapons.length !== defaultWeaponList.length) return false;
+    return orderedWeapons.some(
+      (w, idx) => w.id !== defaultWeaponList[idx]?.id || w.count !== defaultWeaponList[idx]?.count
+    );
+  }, [orderedWeapons, defaultWeaponList]);
 
   const activeTarget: TargetProfile = useMemo(() => {
     if (targetType === 'datasheet') {
@@ -97,9 +189,18 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
   }, [targetType, selectedArchId, selectedTargetDsId, archetypes, allDatasheets]);
 
   const detailResult = useMemo(
-    () => crunch(orderedWeapons, activeTarget, mods, ctx, rules, true),
-    [orderedWeapons, activeTarget, mods, ctx, rules]
+    () => crunch(activeWeapons, activeTarget, mods, ctx, rules, true),
+    [activeWeapons, activeTarget, mods, ctx, rules]
   );
+
+  const breakdownByWeaponId = useMemo(() => {
+    const map = new Map<string, (typeof detailResult.weaponBreakdowns)[number]>();
+    activeWeapons.forEach((w, idx) => {
+      const bd = detailResult.weaponBreakdowns[idx];
+      if (w.id && bd) map.set(w.id, bd);
+    });
+    return map;
+  }, [activeWeapons, detailResult.weaponBreakdowns]);
 
   const archetypeComparison = useMemo(
     () =>
@@ -110,10 +211,12 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
         mods,
         ctx,
         rules,
-        orderedWeapons,
-        true
+        activeWeapons,
+        true,
+        selectedUnitSize,
+        liveUnitPts
       ),
-    [datasheet, archetypes, weaponMode, mods, ctx, rules, orderedWeapons]
+    [datasheet, archetypes, weaponMode, mods, ctx, rules, activeWeapons, selectedUnitSize, liveUnitPts]
   );
 
   const moveWeapon = (index: number, delta: -1 | 1) => {
@@ -125,13 +228,134 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
   };
 
   const updateWeaponCount = (index: number, nextCount: number) => {
+    const safeVal = Number.isFinite(nextCount) ? Math.max(0, Math.min(30, Math.round(nextCount))) : 0;
     setOrderedWeapons((prev) =>
-      prev.map((w, i) => (i === index ? { ...w, count: Math.max(0, Math.min(30, nextCount)) } : w))
+      prev.map((w, i) => (i === index ? { ...w, count: safeVal } : w))
     );
   };
 
+  const optionalWeaponCount = useMemo(
+    () => orderedWeapons.filter((w) => !defaultCountById.has(w.id ?? '')).length,
+    [orderedWeapons, defaultCountById]
+  );
+
+  const [savingLoadout, setSavingLoadout] = useState(false);
+  const [showVariantForm, setShowVariantForm] = useState(false);
+  const [variantNameInput, setVariantNameInput] = useState('');
+  const [variantPtsInput, setVariantPtsInput] = useState('');
+
+  const buildMergedEntriesForSave = () => {
+    const fullResolved = resolveUnitLoadout(datasheet, 'both', resolvedLoadout.unitSize);
+    const editedById = new Map(orderedWeapons.map((w) => [w.id ?? '', w.count]));
+    const mergedMap = new Map<string, number>();
+
+    for (const w of fullResolved.weapons) {
+      if (w.id) mergedMap.set(w.id, w.count);
+    }
+    for (const [id, cnt] of editedById.entries()) {
+      if (id) mergedMap.set(id, cnt);
+    }
+
+    return Array.from(mergedMap.entries())
+      .filter(([, count]) => count > 0)
+      .map(([id, count]) => {
+        const [weapon_line, weapon_line_in_wargear] = id.split(':');
+        return { weapon_line, weapon_line_in_wargear, count };
+      });
+  };
+
+  const handleSaveLoadoutForRanking = async () => {
+    setSavingLoadout(true);
+    try {
+      const entries = buildMergedEntriesForSave();
+      await fetch('/api/overrides/loadout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          datasheet_id: datasheet.id,
+          unit_size: resolvedLoadout.unitSize,
+          entries,
+        }),
+      });
+      await onRefresh();
+    } finally {
+      setSavingLoadout(false);
+    }
+  };
+
+  const handleSaveAsVariant = async () => {
+    const label = variantNameInput.trim();
+    if (!label) return;
+    setSavingLoadout(true);
+    try {
+      const entries = buildMergedEntriesForSave();
+      const parsedPts = variantPtsInput.trim() ? Number(variantPtsInput.trim()) : null;
+      await fetch('/api/variants', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          datasheet_id: datasheet.id,
+          unit_size: resolvedLoadout.unitSize,
+          label,
+          pts_override:
+            parsedPts !== null && Number.isFinite(parsedPts) && parsedPts > 0 && parsedPts !== liveUnitPts
+              ? Math.round(parsedPts)
+              : null,
+          entries,
+        }),
+      });
+      setShowVariantForm(false);
+      setVariantNameInput('');
+      setVariantPtsInput('');
+      setActiveVariantBanner(label);
+      await onRefresh();
+    } finally {
+      setSavingLoadout(false);
+    }
+  };
+
+  const handleDeleteVariant = async (variantId: string) => {
+    setSavingLoadout(true);
+    try {
+      await fetch(`/api/variants/${encodeURIComponent(variantId)}`, { method: 'DELETE' });
+      await onRefresh();
+    } finally {
+      setSavingLoadout(false);
+    }
+  };
+
+  const handleLoadSavedVariant = (v: UnitVariant) => {
+    const loaded: WeaponProfile[] = [];
+    for (const e of v.entries) {
+      const w = datasheet.weapons.find(
+        (item) => item.line === e.weapon_line && item.line_in_wargear === e.weapon_line_in_wargear
+      );
+      if (w && e.count > 0) loaded.push(datasheetWeaponToProfile(w, e.count));
+    }
+    setOrderedWeapons(buildWeaponListFromActive(loaded));
+    setActiveVariantBanner(v.label);
+  };
+
+  const handleResetManualLoadout = async () => {
+    setSavingLoadout(true);
+    try {
+      await fetch(
+        `/api/overrides/loadout/${encodeURIComponent(datasheet.id)}?unitSize=${resolvedLoadout.unitSize}`,
+        { method: 'DELETE' }
+      );
+      await onRefresh();
+    } finally {
+      setSavingLoadout(false);
+    }
+  };
+
+  const savedVariantsForSize = useMemo(
+    () => (datasheet.variants ?? []).filter((v) => v.unit_size === resolvedLoadout.unitSize),
+    [datasheet.variants, resolvedLoadout.unitSize]
+  );
+
   const model = datasheet.models[0];
-  const efficiency = resolvedLoadout.pts > 0 ? detailResult.expectedPtsKilled / resolvedLoadout.pts : 0;
+  const efficiency = liveUnitPts > 0 ? detailResult.expectedPtsKilled / liveUnitPts : 0;
 
   // Funnel / Attack chain data
   const funnelData = [
@@ -170,26 +394,59 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
               Ranking
             </button>
             <div>
-              <h2 className="text-lg font-bold text-[#E6EDF5]">{datasheet.name}</h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-lg font-bold text-[#E6EDF5]">{datasheet.name}</h2>
+                {activeVariantBanner && (
+                  <span className="text-xs px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/35 text-sky-300">
+                    Variante: {activeVariantBanner}
+                  </span>
+                )}
+              </div>
               <div className="text-xs text-[#8C9DB5] mt-0.5">
                 {datasheet.faction_name} · {datasheet.role} · {resolvedLoadout.unitSize} Modelle ·{' '}
-                <span className="font-mono tabular-nums text-[#E6EDF5]">{resolvedLoadout.pts} Pkt</span> ·{' '}
-                Quelle: {resolvedLoadout.source}
+                <span className="font-mono tabular-nums text-[#E6EDF5]">{liveUnitPts} Pkt</span>
+                {liveWargearExtraPts > 0 && (
+                  <span className="font-mono text-amber-300 ml-1">
+                    (Basis {resolvedLoadout.basePts} + {liveWargearExtraPts} Ausrüstung)
+                  </span>
+                )}{' '}
+                · Quelle: {resolvedLoadout.source}
               </div>
             </div>
           </div>
 
-          <select
-            value={datasheet.id}
-            onChange={(e) => onSelectUnit(e.target.value)}
-            className="bg-[#0B111B] border border-[#253347] rounded-md px-3 py-1.5 text-xs text-[#E6EDF5] focus:outline-none focus:border-amber-500"
-          >
-            {allDatasheets.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.faction_name} — {d.name}
-              </option>
-            ))}
-          </select>
+          <div className="flex flex-wrap items-center gap-2">
+            {validCosts.length > 1 && (
+              <div className="inline-flex bg-[#0B111B] p-1 rounded-md border border-[#1F2A3C]">
+                {validCosts.map((c) => (
+                  <button
+                    key={c.models}
+                    type="button"
+                    onClick={() => setSelectedUnitSize(c.models)}
+                    className={`px-2.5 py-1 text-xs font-mono rounded transition-colors whitespace-nowrap cursor-pointer ${
+                      resolvedLoadout.unitSize === c.models
+                        ? 'bg-amber-500 text-[#0B111B] font-semibold'
+                        : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
+                    }`}
+                  >
+                    {c.models} Mod. ({c.pts} Pkt)
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <select
+              value={datasheet.id}
+              onChange={(e) => onSelectUnit(e.target.value)}
+              className="bg-[#0B111B] border border-[#253347] rounded-md px-3 py-1.5 text-xs text-[#E6EDF5] focus:outline-none focus:border-amber-500"
+            >
+              {allDatasheets.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.faction_name} — {d.name}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
         {/* Statline */}
@@ -310,9 +567,142 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
 
           {/* Weapons list with order & count controls */}
           <div className="space-y-2 pt-2 border-t border-[#1F2A3C]">
-            <div className="text-xs text-[#8C9DB5]">
-              Abhandlungsreihenfolge (Standard: höchster Ø Schaden zuerst)
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs text-[#8C9DB5]">
+                Waffen &amp; Abhandlungsreihenfolge ({activeWeapons.length} aktiv / {orderedWeapons.length} gesamt)
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {hasWeaponEdits && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={savingLoadout}
+                      onClick={() => {
+                        setShowVariantForm((v) => !v);
+                        if (!variantPtsInput) setVariantPtsInput(String(liveUnitPts));
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 rounded cursor-pointer disabled:opacity-50"
+                      title="Als eigene zusätzliche Variante im Ranking speichern (Standard bleibt daneben bestehen)"
+                    >
+                      <BookmarkPlus className="w-3 h-3" />
+                      Als Variante speichern
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingLoadout}
+                      onClick={handleSaveLoadoutForRanking}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium bg-amber-500 hover:bg-amber-400 text-[#0B111B] rounded cursor-pointer disabled:opacity-50"
+                      title="Diese Bewaffnung als Standard-Loadout für das Fraktions-Ranking überschreiben"
+                    >
+                      <Save className="w-3 h-3" />
+                      {savingLoadout ? 'Speichere...' : 'Standard ersetzen'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOrderedWeapons(defaultWeaponList);
+                        setActiveVariantBanner('');
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] text-[#CBD5E1] hover:text-white bg-[#0B111B] border border-[#253347] rounded cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      Verwerfen
+                    </button>
+                  </>
+                )}
+                {!hasWeaponEdits && resolvedLoadout.source === 'manual' && (
+                  <button
+                    type="button"
+                    disabled={savingLoadout}
+                    onClick={handleResetManualLoadout}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] text-amber-300 hover:text-amber-200 bg-[#0B111B] border border-[#253347] rounded cursor-pointer disabled:opacity-50"
+                    title="Gespeicherte manuelle Bewaffnung löschen und wieder Wahapedia-Standard verwenden"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Auf Standard zurücksetzen
+                  </button>
+                )}
+              </div>
             </div>
+
+            {showVariantForm && (
+              <div className="p-2.5 bg-[#0B111B] border border-emerald-500/40 rounded-md space-y-2">
+                <div className="text-[11px] text-emerald-300 font-medium">
+                  Neue Ranking-Variante anlegen (erscheint zusätzlich neben dem Standard im Ranking)
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={variantNameInput}
+                    onChange={(e) => setVariantNameInput(e.target.value)}
+                    placeholder="z. B. Superkrak + Vengor oder Mit Multi-Melta"
+                    className="flex-1 min-w-[160px] bg-[#111827] border border-[#253347] rounded px-2.5 py-1 text-xs text-[#E6EDF5] placeholder:text-[#5B6E87] focus:outline-none focus:border-emerald-400"
+                  />
+                  <div className="flex items-center gap-1">
+                    <span className="text-[11px] text-[#8C9DB5]">Pkt:</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={2000}
+                      value={variantPtsInput}
+                      onChange={(e) => setVariantPtsInput(e.target.value)}
+                      placeholder={String(liveUnitPts)}
+                      className="w-16 bg-[#111827] border border-[#253347] rounded px-2 py-1 text-xs font-mono text-right text-[#E6EDF5]"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={savingLoadout || !variantNameInput.trim()}
+                    onClick={handleSaveAsVariant}
+                    className="px-2.5 py-1 text-xs font-medium bg-emerald-500 hover:bg-emerald-400 text-[#0B111B] rounded cursor-pointer disabled:opacity-50"
+                  >
+                    Speichern
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {savedVariantsForSize.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="text-[#8C9DB5]">Eigene Varianten:</span>
+                {savedVariantsForSize.map((v) => (
+                  <span
+                    key={v.id}
+                    className="inline-flex items-center gap-1 bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 rounded px-2 py-0.5"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleLoadSavedVariant(v)}
+                      className="hover:underline cursor-pointer"
+                    >
+                      {v.label}
+                      {v.pts_override ? ` (${v.pts_override} Pkt)` : ''}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingLoadout}
+                      onClick={() => handleDeleteVariant(v.id)}
+                      className="text-emerald-300/70 hover:text-red-400 cursor-pointer"
+                      title="Variante löschen"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {datasheet.wargearCosts && datasheet.wargearCosts.length > 0 && (
+              <div className="text-[11px] text-amber-300/85">
+                11. Edition Ausrüstungskosten:{' '}
+                {datasheet.wargearCosts.map((wc) => `${wc.name} (+${wc.pts} Pkt)`).join(' · ')}
+              </div>
+            )}
+            {optionalWeaponCount > 0 && (
+              <div className="text-[11px] text-[#6E8099]">
+                Optionale Ausrüstung &amp; Alternativprofile starten auf 0 (Standard-Loadout) und können direkt per + zugeschaltet werden.
+              </div>
+            )}
             {orderedWeapons.length === 0 ? (
               <div className="text-xs text-[#6E8099] py-4 text-center">
                 Keine Waffen für diese Auswahl hinterlegt. Unter „Datenpflege“ kann ein manuelles Loadout zugewiesen werden.
@@ -320,12 +710,33 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
             ) : (
               <div className="divide-y divide-[#1A2434] border border-[#1A2434] rounded-md">
                 {orderedWeapons.map((w, idx) => {
-                  const bd = detailResult.weaponBreakdowns[idx];
+                  const bd = w.id ? breakdownByWeaponId.get(w.id) : undefined;
+                  const isOptionalDefault = !defaultCountById.has(w.id ?? '');
+                  const isInactive = w.count === 0;
                   return (
-                    <div key={`${w.id}-${idx}`} className="p-2.5 flex items-center justify-between gap-2 bg-[#0E1522]">
+                    <div
+                      key={`${w.id}-${idx}`}
+                      className={`p-2.5 flex items-center justify-between gap-2 transition-colors ${
+                        isInactive ? 'bg-[#0B111B] opacity-70 hover:opacity-100' : 'bg-[#0E1522]'
+                      }`}
+                    >
                       <div className="min-w-0">
-                        <div className="text-xs font-medium text-[#E6EDF5] truncate">
-                          {idx + 1}. {w.name}
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-xs font-medium text-[#E6EDF5] truncate">
+                            {idx + 1}. {w.name}
+                          </span>
+                          {w.melee ? (
+                            <span className="text-[10px] font-mono text-[#6E8099] shrink-0">Nah</span>
+                          ) : (
+                            <span className="text-[10px] font-mono text-[#6E8099] shrink-0">
+                              {w.range_in}&quot;
+                            </span>
+                          )}
+                          {isOptionalDefault && (
+                            <span className="text-[10px] text-amber-300/80 bg-amber-500/10 border border-amber-500/25 rounded px-1 py-0.2 shrink-0">
+                              Optional
+                            </span>
+                          )}
                         </div>
                         <div className="text-[11px] font-mono tabular-nums text-[#8C9DB5] mt-0.5">
                           A {w.attacks_raw ?? '?'} · {w.skill ? `${w.skill}+` : 'Auto'} · S{w.s} · AP−{w.ap} · D {w.damage_raw ?? '?'}
@@ -338,15 +749,37 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
                         )}
                       </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => updateWeaponCount(idx, w.count - 1)}
+                          disabled={w.count <= 0}
+                          className="p-1 text-[#8C9DB5] hover:text-[#E6EDF5] bg-[#0B111B] border border-[#253347] rounded disabled:opacity-30 cursor-pointer"
+                          title="Anzahl verringern"
+                        >
+                          <Minus className="w-3 h-3" />
+                        </button>
                         <input
                           type="number"
                           min={0}
                           max={30}
                           value={w.count}
                           onChange={(e) => updateWeaponCount(idx, Number(e.target.value))}
-                          className="w-12 bg-[#0B111B] border border-[#253347] rounded px-1.5 py-1 text-xs font-mono text-right text-[#E6EDF5]"
+                          className={`w-11 bg-[#0B111B] border rounded px-1.5 py-0.5 text-xs font-mono text-right ${
+                            isInactive
+                              ? 'border-[#1F2A3C] text-[#6E8099]'
+                              : 'border-[#253347] text-[#E6EDF5]'
+                          }`}
                         />
+                        <button
+                          type="button"
+                          onClick={() => updateWeaponCount(idx, w.count + 1)}
+                          disabled={w.count >= 30}
+                          className="p-1 text-[#8C9DB5] hover:text-[#E6EDF5] bg-[#0B111B] border border-[#253347] rounded disabled:opacity-30 cursor-pointer"
+                          title="Anzahl erhöhen"
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => moveWeapon(idx, -1)}

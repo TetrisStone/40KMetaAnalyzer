@@ -12,12 +12,14 @@ import { constDist, parseDiceExpr } from '../engine/dice';
 import { DEFAULT_11TH_RULES, RulesConfig } from '../engine/rules';
 import {
   DatasheetFull,
+  DatasheetWeapon,
   ListUnit,
   LoadoutSource,
   TargetArchetype,
 } from '../types/domain';
 
 export type WeaponModeFilter = 'both' | 'ranged' | 'melee';
+export type UnitSizeMode = 'min' | 'max' | 'all';
 export type TargetScopeMode = 'all' | 'keyword' | 'archetype' | 'datasheet';
 export type WeightingMode = 'equal' | 'meta' | 'manual';
 
@@ -39,21 +41,38 @@ export interface WeightedTarget {
 
 export interface ResolvedLoadout {
   unitSize: number;
+  basePts: number;
+  wargearExtraPts: number;
   pts: number;
   source: LoadoutSource;
   weapons: WeaponProfile[];
 }
 
+export interface ResolvedLoadoutVariant extends ResolvedLoadout {
+  variantId: string;
+  variantLabel: string;
+  isCustomVariant: boolean;
+}
+
 export interface UnitRankingRow {
+  rowId: string; // `${datasheetId}:${unitSize}:${variantId}`
   datasheetId: string;
+  variantId: string;
+  variantLabel: string;
+  isCustomVariant: boolean;
   name: string;
   factionId: string;
   factionName: string;
+  subFaction: string;
   role: string;
   unitSize: number;
+  availableSizesCount: number;
   pts: number;
+  wargearExtraPts: number;
   loadoutSource: LoadoutSource;
   hasKnownLoadout: boolean;
+  evaluatedWeapons: Array<{ name: string; count: number; melee: boolean }>;
+  variantWeapons: WeaponProfile[];
   // Offense (modified)
   expectedDamage: number;
   expectedModelsKilled: number;
@@ -62,6 +81,7 @@ export interface UnitRankingRow {
   // Offense baseline & deltas
   baselineDamage: number;
   baselineModelsKilled: number;
+  baselineExpectedPtsKilled: number;
   baselineEfficiency: number;
   damageDelta: number;
   efficiencyDelta: number;
@@ -70,6 +90,8 @@ export interface UnitRankingRow {
   rankDelta: number; // positive = moved UP in rank (e.g. from #5 to #2 = +3)
   // Defense (Gegenrichtung: Durability)
   durabilityPtsToKill: number; // expected pts of reference attacker needed to wipe unit
+  baselineDurabilityPtsToKill: number;
+  durabilityPtsDelta: number;
   durabilityPerPt: number; // durabilityPtsToKill / unitPts
   baselineDurabilityPerPt: number;
   durabilityDelta: number;
@@ -183,11 +205,105 @@ export const REFERENCE_ATTACKERS: ReferenceAttacker[] = [
   },
 ];
 
+export function datasheetWeaponToProfile(
+  w: DatasheetWeapon,
+  count: number
+): WeaponProfile {
+  return {
+    id: `${w.line}:${w.line_in_wargear}`,
+    name: w.name,
+    melee: w.melee,
+    range_in: w.range_in,
+    attacks: w.a_dist,
+    attacks_raw: w.a_raw,
+    skill: w.bs_ws,
+    s: w.s,
+    ap: w.ap,
+    damage: w.d_dist,
+    damage_raw: w.d_raw,
+    kws: w.keywords,
+    count,
+  };
+}
+
+function normWeaponName(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/['’`]/g, '')
+    .replace(/[^a-z0-9\s-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function weaponBaseName(name: string): string {
+  const idx = name.search(/\s[-–—]\s/);
+  return idx > 0 ? name.slice(0, idx).trim() : name.trim();
+}
+
+function weaponMatchesCostName(weaponName: string, costName: string): boolean {
+  const wn = normWeaponName(weaponName);
+  const wBase = normWeaponName(weaponBaseName(weaponName));
+  const cn = normWeaponName(costName);
+  if (!cn) return false;
+  return (
+    wn === cn ||
+    wBase === cn ||
+    wn === cn.replace(/s$/, '') ||
+    wBase === cn.replace(/s$/, '') ||
+    cn === wn.replace(/s$/, '') ||
+    cn === wBase.replace(/s$/, '')
+  );
+}
+
 /**
- * Resolves unit loadout following the user-confirmed priority (O6):
- * 1. list-derived (most common tournament loadout)
- * 2. 40kdc (standard loadout)
- * 3. manual (user override)
+ * Computes 11th Edition extra points cost from wargear_costs ("per <WeaponName> | +X pts").
+ * Avoids double-charging if two firing profiles of the same multi-profile weapon are active.
+ */
+export function computeWargearExtraPts(
+  ds: DatasheetFull,
+  weapons: WeaponProfile[]
+): number {
+  const wgCosts = ds.wargearCosts ?? [];
+  if (wgCosts.length === 0 || weapons.length === 0) return 0;
+
+  let extra = 0;
+  for (const wc of wgCosts) {
+    if (wc.pts <= 0) continue;
+    // Group matching active weapons by base name (so Standard + Supercharge don't double-charge)
+    const maxCountByBase = new Map<string, number>();
+    for (const w of weapons) {
+      if (w.count <= 0) continue;
+      if (weaponMatchesCostName(w.name, wc.name)) {
+        const base = normWeaponName(weaponBaseName(w.name));
+        maxCountByBase.set(base, Math.max(maxCountByBase.get(base) ?? 0, w.count));
+      }
+    }
+    for (const cnt of maxCountByBase.values()) {
+      extra += cnt * wc.pts;
+    }
+  }
+  return extra;
+}
+
+/**
+ * Resolves the sub-faction / chapter label for a datasheet.
+ * For Space Marines (SM), returns the specific chapter (e.g. "Dark Angels", "Blood Angels")
+ * or "Adeptus Astartes" for generic codex units. For other factions, returns faction_name.
+ */
+export function getDatasheetSubFaction(ds: DatasheetFull): string {
+  if (ds.faction_id === 'SM') {
+    const fkws = ds.factionKeywords ?? [];
+    const chapter = fkws.find((k) => k.toLowerCase() !== 'adeptus astartes');
+    return chapter ?? 'Adeptus Astartes';
+  }
+  return ds.faction_name;
+}
+
+/**
+ * Resolves unit loadout following priority:
+ * 1. manual (explicit user override)
+ * 2. list-derived (most common tournament loadout)
+ * 3. 40kdc (standard loadout)
  * Returns 'unknown' if no loadout exists (grayed out in UI, never guessed).
  */
 export function resolveUnitLoadout(
@@ -195,29 +311,35 @@ export function resolveUnitLoadout(
   weaponMode: WeaponModeFilter,
   selectedUnitSize?: number
 ): ResolvedLoadout {
-  const validCosts = ds.costs.filter((c) => c.pts > 0);
+  const validCosts = [...ds.costs].filter((c) => c.pts > 0).sort((a, b) => a.models - b.models);
   const defaultCost =
     (selectedUnitSize
       ? validCosts.find((c) => c.models === selectedUnitSize)
       : undefined) ?? validCosts[0] ?? ds.costs[0];
   const unitSize = defaultCost?.models ?? 1;
-  const pts = defaultCost?.pts && defaultCost.pts > 0 ? defaultCost.pts : 100;
+  const basePts = defaultCost?.pts && defaultCost.pts > 0 ? defaultCost.pts : 100;
 
   const priorityOrder: Array<Exclude<LoadoutSource, 'unknown'>> = [
+    'manual',
     'list-derived',
     '40kdc',
-    'manual',
   ];
 
   let chosenSource: LoadoutSource = 'unknown';
-  let entries = ds.loadouts.filter((l) => l.unit_size === unitSize);
-  if (entries.length === 0) {
-    entries = ds.loadouts;
+  let exactEntries = ds.loadouts.filter((l) => l.unit_size === unitSize);
+  let scaleFromSize: number | null = null;
+  if (exactEntries.length === 0 && ds.loadouts.length > 0) {
+    // Fallback to closest saved unit_size and scale non-leader weapons proportionally
+    const baseSize = ds.loadouts[0].unit_size;
+    exactEntries = ds.loadouts.filter((l) => l.unit_size === baseSize);
+    if (baseSize > 0 && baseSize !== unitSize) {
+      scaleFromSize = baseSize;
+    }
   }
 
-  let matchedEntries: typeof entries = [];
+  let matchedEntries: typeof exactEntries = [];
   for (const src of priorityOrder) {
-    const bySrc = entries.filter((l) => l.source === src);
+    const bySrc = exactEntries.filter((l) => l.source === src);
     if (bySrc.length > 0) {
       chosenSource = src;
       matchedEntries = bySrc;
@@ -226,10 +348,12 @@ export function resolveUnitLoadout(
   }
 
   if (chosenSource === 'unknown' || matchedEntries.length === 0) {
-    return { unitSize, pts, source: 'unknown', weapons: [] };
+    return { unitSize, basePts, wargearExtraPts: 0, pts: basePts, source: 'unknown', weapons: [] };
   }
 
-  const weapons: WeaponProfile[] = [];
+  // Always resolve full weapons first so wargear extra pts remain consistent across ranged/melee filter
+  const allActiveWeapons: WeaponProfile[] = [];
+  const filteredWeapons: WeaponProfile[] = [];
   for (const entry of matchedEntries) {
     const w = ds.weapons.find(
       (item) =>
@@ -237,27 +361,255 @@ export function resolveUnitLoadout(
         item.line_in_wargear === entry.weapon_line_in_wargear
     );
     if (!w) continue;
+
+    let count = entry.count;
+    if (scaleFromSize && scaleFromSize > 0 && entry.count >= scaleFromSize) {
+      count = Math.max(1, Math.round((entry.count * unitSize) / scaleFromSize));
+    }
+
+    const prof = datasheetWeaponToProfile(w, count);
+    allActiveWeapons.push(prof);
     if (weaponMode === 'ranged' && w.melee) continue;
     if (weaponMode === 'melee' && !w.melee) continue;
+    filteredWeapons.push(prof);
+  }
 
-    weapons.push({
-      id: `${w.line}:${w.line_in_wargear}`,
-      name: w.name,
-      melee: w.melee,
-      range_in: w.range_in,
-      attacks: w.a_dist,
-      attacks_raw: w.a_raw,
-      skill: w.bs_ws,
-      s: w.s,
-      ap: w.ap,
-      damage: w.d_dist,
-      damage_raw: w.d_raw,
-      kws: w.keywords,
-      count: entry.count,
+  const wargearExtraPts = computeWargearExtraPts(ds, allActiveWeapons);
+  return {
+    unitSize,
+    basePts,
+    wargearExtraPts,
+    pts: basePts + wargearExtraPts,
+    source: chosenSource,
+    weapons: filteredWeapons,
+  };
+}
+
+function weaponListSignature(weapons: WeaponProfile[]): string {
+  return weapons
+    .filter((w) => w.count > 0)
+    .map((w) => `${w.id ?? w.name}:${w.count}`)
+    .sort()
+    .join('|');
+}
+
+function filterWeaponsByMode(weapons: WeaponProfile[], mode: WeaponModeFilter): WeaponProfile[] {
+  if (mode === 'ranged') return weapons.filter((w) => !w.melee);
+  if (mode === 'melee') return weapons.filter((w) => w.melee);
+  return weapons;
+}
+
+/**
+ * Generates the base loadout plus user-saved custom variants and (optionally) smart automatic
+ * weapon variants (alternate profiles like Frag/Krak or Standard/Supercharge, 11th-Ed priced
+ * wargear swaps like Redemptor Macro Plasma +10 Pkt or Repulsor Laser vs Plasma, and pure-melee swaps).
+ */
+export function generateLoadoutVariants(
+  ds: DatasheetFull,
+  weaponMode: WeaponModeFilter,
+  selectedUnitSize?: number,
+  includeAutoVariants = true
+): ResolvedLoadoutVariant[] {
+  const baseFull = resolveUnitLoadout(ds, 'both', selectedUnitSize);
+  const results: ResolvedLoadoutVariant[] = [
+    {
+      ...baseFull,
+      weapons: filterWeaponsByMode(baseFull.weapons, weaponMode),
+      variantId: 'base',
+      variantLabel: '',
+      isCustomVariant: false,
+    },
+  ];
+
+  const seenFullSigs = new Set<string>([weaponListSignature(baseFull.weapons)]);
+
+  // 1. Always include user-saved custom variants matching this unit size
+  const savedVariants = (ds.variants ?? []).filter((v) => v.unit_size === baseFull.unitSize);
+  for (const v of savedVariants) {
+    const allVarWeapons: WeaponProfile[] = [];
+    for (const e of v.entries) {
+      const w = ds.weapons.find(
+        (item) => item.line === e.weapon_line && item.line_in_wargear === e.weapon_line_in_wargear
+      );
+      if (w && e.count > 0) {
+        allVarWeapons.push(datasheetWeaponToProfile(w, e.count));
+      }
+    }
+    if (allVarWeapons.length === 0) continue;
+    const wgExtra = computeWargearExtraPts(ds, allVarWeapons);
+    const pts = v.pts_override !== null && v.pts_override > 0 ? v.pts_override : baseFull.basePts + wgExtra;
+    const sig = weaponListSignature(allVarWeapons);
+    seenFullSigs.add(sig);
+    results.push({
+      unitSize: baseFull.unitSize,
+      basePts: baseFull.basePts,
+      wargearExtraPts: pts - baseFull.basePts,
+      pts,
+      source: 'manual',
+      weapons: filterWeaponsByMode(allVarWeapons, weaponMode),
+      variantId: v.id,
+      variantLabel: v.label,
+      isCustomVariant: true,
     });
   }
 
-  return { unitSize, pts, source: chosenSource, weapons };
+  if (!includeAutoVariants || baseFull.source === 'unknown' || baseFull.weapons.length === 0) {
+    return results;
+  }
+
+  const activeIds = new Set(baseFull.weapons.map((w) => w.id));
+  const unusedWeapons = ds.weapons.filter((w) => !activeIds.has(`${w.line}:${w.line_in_wargear}`));
+  if (unusedWeapons.length === 0) return results;
+
+  let autoAdded = 0;
+  const MAX_AUTO_VARIANTS = 4;
+
+  const pushAutoVariant = (label: string, allVarWeapons: WeaponProfile[]) => {
+    if (autoAdded >= MAX_AUTO_VARIANTS) return;
+    const sig = weaponListSignature(allVarWeapons);
+    if (seenFullSigs.has(sig)) return;
+    seenFullSigs.add(sig);
+    const wgExtra = computeWargearExtraPts(ds, allVarWeapons);
+    results.push({
+      unitSize: baseFull.unitSize,
+      basePts: baseFull.basePts,
+      wargearExtraPts: wgExtra,
+      pts: baseFull.basePts + wgExtra,
+      source: baseFull.source,
+      weapons: filterWeaponsByMode(allVarWeapons, weaponMode),
+      variantId: `auto_${autoAdded + 1}`,
+      variantLabel: label,
+      isCustomVariant: false,
+    });
+    autoAdded++;
+  };
+
+  // Pattern A: Alternate firing/melee profiles of an already-equipped weapon
+  // (e.g. Standard ↔ Supercharge, Strike ↔ Sweep, Superfrag ↔ Superkrak, Frag ↔ Krak)
+  for (const activeW of baseFull.weapons) {
+    const activeBase = normWeaponName(weaponBaseName(activeW.name));
+    const activeNorm = normWeaponName(activeW.name);
+
+    for (const cand of unusedWeapons) {
+      if (cand.melee !== activeW.melee) continue;
+      const candBase = normWeaponName(weaponBaseName(cand.name));
+      const candNorm = normWeaponName(cand.name);
+
+      const sameMultiProfile = activeBase === candBase && activeNorm !== candNorm;
+      const fragToKrak =
+        activeNorm.includes('frag') &&
+        candNorm === activeNorm.replace(/frag/g, 'krak');
+      const krakToFrag =
+        activeNorm.includes('krak') &&
+        candNorm === activeNorm.replace(/krak/g, 'frag');
+
+      if (sameMultiProfile || fragToKrak || krakToFrag) {
+        const swapped = baseFull.weapons.map((w) =>
+          w.id === activeW.id ? datasheetWeaponToProfile(cand, activeW.count) : w
+        );
+        const shortLabel = sameMultiProfile
+          ? cand.name.replace(/^.+?\s[-–—]\s/, '').trim()
+          : cand.name.replace(/\s*rocket launcher$/i, '').trim();
+        pushAutoVariant(shortLabel || cand.name, swapped);
+      }
+    }
+  }
+
+  // Pattern B: Priced 11th-Edition wargear options (from Datasheets_models_cost.csv)
+  const wgCosts = ds.wargearCosts ?? [];
+  for (const wc of wgCosts) {
+    const matchingActive = baseFull.weapons.filter((w) => weaponMatchesCostName(w.name, wc.name));
+    const matchingUnused = unusedWeapons.filter((w) => weaponMatchesCostName(w.name, wc.name));
+
+    // Case B1: Priced weapon is NOT in default loadout (e.g. Redemptor Macro Plasma +10, Desolation Vengor +5)
+    if (matchingActive.length === 0 && matchingUnused.length > 0) {
+      for (const cand of matchingUnused) {
+        const sameModeActive = baseFull.weapons.filter((w) => w.melee === cand.melee);
+        if (sameModeActive.length === 0) continue;
+
+        let swapped: WeaponProfile[] | null = null;
+        if (baseFull.unitSize === 1) {
+          // Single-model vehicle/monster: replace main gun (highest S * meanDmg among count === 1)
+          const singleCandidates = sameModeActive.filter((w) => w.count === 1);
+          const targetPool = singleCandidates.length > 0 ? singleCandidates : sameModeActive;
+          const toReplace = [...targetPool].sort((a, b) => {
+            const scoreA = a.s * Object.entries(a.damage).reduce((s, [k, p]) => s + Number(k) * p, 0);
+            const scoreB = b.s * Object.entries(b.damage).reduce((s, [k, p]) => s + Number(k) * p, 0);
+            return scoreB - scoreA;
+          })[0];
+          if (toReplace) {
+            swapped = baseFull.weapons.map((w) =>
+              w.id === toReplace.id ? datasheetWeaponToProfile(cand, toReplace.count) : w
+            );
+          }
+        } else {
+          // Multi-model squad: upgrade 1 model (decrement full-squad main gun by 1, add 1x priced weapon)
+          const fullSquadWeapon = [...sameModeActive]
+            .filter((w) => w.count >= baseFull.unitSize)
+            .sort((a, b) => b.range_in - a.range_in || b.s - a.s)[0];
+          if (fullSquadWeapon) {
+            swapped = [
+              ...baseFull.weapons.map((w) =>
+                w.id === fullSquadWeapon.id ? { ...w, count: w.count - 1 } : w
+              ),
+              datasheetWeaponToProfile(cand, 1),
+            ];
+          } else {
+            const leaderWeapon = sameModeActive.find((w) => w.count === 1);
+            if (leaderWeapon) {
+              swapped = baseFull.weapons.map((w) =>
+                w.id === leaderWeapon.id ? datasheetWeaponToProfile(cand, 1) : w
+              );
+            }
+          }
+        }
+
+        if (swapped) {
+          pushAutoVariant(cand.name, swapped);
+        }
+      }
+    }
+
+    // Case B2: Priced weapon IS ALREADY in default loadout (e.g. Repulsor Executioner Heavy Laser Destroyer +10)
+    // Offer swapping it for the unit's major unpriced alternative weapon(s) (e.g. Macro Plasma Incinerator)
+    if (matchingActive.length > 0) {
+      const pricedActive = matchingActive[0];
+      const majorAlts = unusedWeapons.filter(
+        (u) =>
+          u.melee === pricedActive.melee &&
+          !wgCosts.some((otherWc) => weaponMatchesCostName(u.name, otherWc.name)) &&
+          (u.s >= 7 || u.d_mean >= 2)
+      );
+      for (const alt of majorAlts) {
+        const swapped = baseFull.weapons.map((w) =>
+          w.id === pricedActive.id ? datasheetWeaponToProfile(alt, pricedActive.count) : w
+        );
+        pushAutoVariant(alt.name, swapped);
+      }
+    }
+  }
+
+  // Pattern C: Pure-melee multi-model elite squads with an alternative primary melee weapon
+  // (e.g. Deathwing Knights: 4x Mace of Absolution ↔ 4x Power Weapon)
+  const hasAnyRanged = baseFull.weapons.some((w) => !w.melee);
+  if (!hasAnyRanged && baseFull.unitSize > 1) {
+    const squadMelee = [...baseFull.weapons]
+      .filter((w) => w.melee && w.count >= Math.max(2, baseFull.unitSize - 1))
+      .sort((a, b) => b.count - a.count)[0];
+    if (squadMelee) {
+      const altMelee = unusedWeapons.filter((u) => u.melee && u.s >= 5 && u.d_mean >= 2);
+      for (const alt of altMelee) {
+        // Avoid swapping for a single-model character relic weapon if name says "Relic"
+        if (/relic/i.test(alt.name) && squadMelee.count > 1) continue;
+        const swapped = baseFull.weapons.map((w) =>
+          w.id === squadMelee.id ? datasheetWeaponToProfile(alt, squadMelee.count) : w
+        );
+        pushAutoVariant(alt.name, swapped);
+      }
+    }
+  }
+
+  return results;
 }
 
 /**
@@ -274,11 +626,13 @@ export function datasheetToTarget(ds: DatasheetFull, selectedSize?: number): Tar
     oc: 1,
     ld: 6,
   };
+  const validCosts = [...ds.costs].filter((c) => c.pts > 0).sort((a, b) => a.models - b.models);
   const cost =
-    (selectedSize ? ds.costs.find((c) => c.models === selectedSize) : undefined) ??
+    (selectedSize ? validCosts.find((c) => c.models === selectedSize) : undefined) ??
+    validCosts[0] ??
     ds.costs[0];
   const models = cost?.models ?? 1;
-  const pts = cost?.pts ?? 100;
+  const pts = cost?.pts && cost.pts > 0 ? cost.pts : 100;
   const fnp = ds.defenseOverride?.fnp ?? ds.inferredFnp ?? null;
   const dr = ds.defenseOverride?.damage_reduction ?? ds.inferredDr ?? 0;
 
@@ -476,10 +830,15 @@ export function computeUnitDurability(
   mods: Modifiers,
   ctx: CombatContext,
   rules: RulesConfig,
-  refAttackerId?: string
+  refAttackerId?: string,
+  selectedUnitSize?: number,
+  overrideUnitPts?: number
 ): { ptsToKill: number; durabilityPerPt: number } {
-  const target = datasheetToTarget(ds);
-  const unitPts = Math.max(1, target.models * (target.pts_per_model ?? 1));
+  const target = datasheetToTarget(ds, selectedUnitSize);
+  const unitPts = Math.max(
+    1,
+    overrideUnitPts && overrideUnitPts > 0 ? overrideUnitPts : target.models * (target.pts_per_model ?? 1)
+  );
 
   // Incorporate datasheet defense overrides (e.g. built-in -1 to hit or -1 to wound)
   const effectiveMods: Modifiers = {
@@ -524,7 +883,7 @@ export function computeUnitDurability(
 }
 
 /**
- * Computes full Faction Rankings (both Offense & Durability) with Baseline vs. Modified Rank Deltas.
+ * Computes full Faction Rankings (Offense, Durability & Combined Allrounder) with Baseline vs. Modified Rank Deltas.
  */
 export function computeFactionRankings(
   datasheets: DatasheetFull[],
@@ -533,12 +892,24 @@ export function computeFactionRankings(
   mods: Modifiers,
   ctx: CombatContext,
   rules: RulesConfig = DEFAULT_11TH_RULES,
-  refAttackerId = 'all'
+  refAttackerId = 'all',
+  unitSizeMode: UnitSizeMode = 'min',
+  includeAutoVariants = true
 ): UnitRankingRow[] {
   const rows: UnitRankingRow[] = [];
 
   for (const ds of datasheets) {
-    const loadout = resolveUnitLoadout(ds, weaponMode);
+    const sortedCosts = [...ds.costs].filter((c) => c.pts > 0).sort((a, b) => a.models - b.models);
+    const availableSizesCount = Math.max(1, sortedCosts.length);
+    const sizesToEval: Array<number | undefined> =
+      sortedCosts.length === 0
+        ? [undefined]
+        : unitSizeMode === 'all'
+        ? sortedCosts.map((c) => c.models)
+        : unitSizeMode === 'max'
+        ? [sortedCosts[sortedCosts.length - 1].models]
+        : [sortedCosts[0].models];
+
     const m = ds.models[0] ?? {
       m: 6,
       t: 4,
@@ -548,74 +919,108 @@ export function computeFactionRankings(
       oc: 1,
     };
 
-    const hasKnownLoadout = loadout.source !== 'unknown';
-    let modDamage = 0;
-    let modKills = 0;
-    let modPtsKilled = 0;
-    let baseDamage = 0;
-    let baseKills = 0;
-    let basePtsKilled = 0;
+    for (const chosenSize of sizesToEval) {
+      const variants = generateLoadoutVariants(ds, weaponMode, chosenSize, includeAutoVariants);
 
-    if (hasKnownLoadout && loadout.weapons.length > 0 && weightedTargets.length > 0) {
-      for (const wt of weightedTargets) {
-        const resMod = crunch(loadout.weapons, wt.target, mods, ctx, rules);
-        const resBase = crunch(loadout.weapons, wt.target, EMPTY_MODS, DEFAULT_CTX, rules);
+      // Compute durability once per datasheet+size (same defensive profile, scaled by each variant's exact pts!)
+      const baseDurMod = computeUnitDurability(ds, mods, ctx, rules, refAttackerId, variants[0]?.unitSize);
+      const baseDurBase = computeUnitDurability(
+        ds,
+        EMPTY_MODS,
+        DEFAULT_CTX,
+        rules,
+        refAttackerId,
+        variants[0]?.unitSize
+      );
 
-        modDamage += wt.weight * resMod.expectedDamage;
-        modKills += wt.weight * resMod.expectedModelsKilled;
-        modPtsKilled += wt.weight * resMod.expectedPtsKilled;
+      for (const loadout of variants) {
+        const hasKnownLoadout = loadout.source !== 'unknown';
+        let modDamage = 0;
+        let modKills = 0;
+        let modPtsKilled = 0;
+        let baseDamage = 0;
+        let baseKills = 0;
+        let basePtsKilled = 0;
 
-        baseDamage += wt.weight * resBase.expectedDamage;
-        baseKills += wt.weight * resBase.expectedModelsKilled;
-        basePtsKilled += wt.weight * resBase.expectedPtsKilled;
+        if (hasKnownLoadout && loadout.weapons.length > 0 && weightedTargets.length > 0) {
+          for (const wt of weightedTargets) {
+            const resMod = crunch(loadout.weapons, wt.target, mods, ctx, rules);
+            const resBase = crunch(loadout.weapons, wt.target, EMPTY_MODS, DEFAULT_CTX, rules);
+
+            modDamage += wt.weight * resMod.expectedDamage;
+            modKills += wt.weight * resMod.expectedModelsKilled;
+            modPtsKilled += wt.weight * resMod.expectedPtsKilled;
+
+            baseDamage += wt.weight * resBase.expectedDamage;
+            baseKills += wt.weight * resBase.expectedModelsKilled;
+            basePtsKilled += wt.weight * resBase.expectedPtsKilled;
+          }
+        }
+
+        const safePts = Math.max(1, loadout.pts);
+        const effMod = modPtsKilled / safePts;
+        const effBase = basePtsKilled / safePts;
+
+        const durPtsMod = baseDurMod.ptsToKill;
+        const durPtsBase = baseDurBase.ptsToKill;
+        const durPerPtMod = durPtsMod / safePts;
+        const durPerPtBase = durPtsBase / safePts;
+
+        rows.push({
+          rowId: `${ds.id}:${loadout.unitSize}:${loadout.variantId}`,
+          datasheetId: ds.id,
+          variantId: loadout.variantId,
+          variantLabel: loadout.variantLabel,
+          isCustomVariant: loadout.isCustomVariant,
+          name: ds.name,
+          factionId: ds.faction_id,
+          factionName: ds.faction_name,
+          subFaction: getDatasheetSubFaction(ds),
+          role: ds.role,
+          unitSize: loadout.unitSize,
+          availableSizesCount,
+          pts: loadout.pts,
+          wargearExtraPts: loadout.wargearExtraPts,
+          loadoutSource: loadout.source,
+          hasKnownLoadout,
+          evaluatedWeapons: loadout.weapons
+            .filter((w) => w.count > 0)
+            .map((w) => ({ name: w.name, count: w.count, melee: w.melee })),
+          variantWeapons: loadout.weapons,
+          expectedDamage: modDamage,
+          expectedModelsKilled: modKills,
+          expectedPtsKilled: modPtsKilled,
+          efficiency: effMod,
+          baselineDamage: baseDamage,
+          baselineModelsKilled: baseKills,
+          baselineExpectedPtsKilled: basePtsKilled,
+          baselineEfficiency: effBase,
+          damageDelta: modDamage - baseDamage,
+          efficiencyDelta: effMod - effBase,
+          baselineRank: null,
+          modifiedRank: null,
+          rankDelta: 0,
+          durabilityPtsToKill: durPtsMod,
+          baselineDurabilityPtsToKill: durPtsBase,
+          durabilityPtsDelta: durPtsMod - durPtsBase,
+          durabilityPerPt: durPerPtMod,
+          baselineDurabilityPerPt: durPerPtBase,
+          durabilityDelta: durPerPtMod - durPerPtBase,
+          baselineDefRank: null,
+          modifiedDefRank: null,
+          defRankDelta: 0,
+          m: m.m,
+          t: m.t,
+          sv: m.sv,
+          inv: m.inv,
+          w: m.w,
+          oc: m.oc,
+          fnp: ds.defenseOverride?.fnp ?? ds.inferredFnp ?? null,
+          damageReduction: ds.defenseOverride?.damage_reduction ?? ds.inferredDr ?? 0,
+          keywords: ds.keywords,
+        });
       }
     }
-
-    const effMod = loadout.pts > 0 ? modPtsKilled / loadout.pts : 0;
-    const effBase = loadout.pts > 0 ? basePtsKilled / loadout.pts : 0;
-
-    const durMod = computeUnitDurability(ds, mods, ctx, rules, refAttackerId);
-    const durBase = computeUnitDurability(ds, EMPTY_MODS, DEFAULT_CTX, rules, refAttackerId);
-
-    rows.push({
-      datasheetId: ds.id,
-      name: ds.name,
-      factionId: ds.faction_id,
-      factionName: ds.faction_name,
-      role: ds.role,
-      unitSize: loadout.unitSize,
-      pts: loadout.pts,
-      loadoutSource: loadout.source,
-      hasKnownLoadout,
-      expectedDamage: modDamage,
-      expectedModelsKilled: modKills,
-      expectedPtsKilled: modPtsKilled,
-      efficiency: effMod,
-      baselineDamage: baseDamage,
-      baselineModelsKilled: baseKills,
-      baselineEfficiency: effBase,
-      damageDelta: modDamage - baseDamage,
-      efficiencyDelta: effMod - effBase,
-      baselineRank: null,
-      modifiedRank: null,
-      rankDelta: 0,
-      durabilityPtsToKill: durMod.ptsToKill,
-      durabilityPerPt: durMod.durabilityPerPt,
-      baselineDurabilityPerPt: durBase.durabilityPerPt,
-      durabilityDelta: durMod.durabilityPerPt - durBase.durabilityPerPt,
-      baselineDefRank: null,
-      modifiedDefRank: null,
-      defRankDelta: 0,
-      m: m.m,
-      t: m.t,
-      sv: m.sv,
-      inv: m.inv,
-      w: m.w,
-      oc: m.oc,
-      fnp: ds.defenseOverride?.fnp ?? ds.inferredFnp ?? null,
-      damageReduction: ds.defenseOverride?.damage_reduction ?? ds.inferredDr ?? 0,
-      keywords: ds.keywords,
-    });
   }
 
   // Assign offensive ranks (only for units with known loadouts & weapons)
@@ -657,14 +1062,22 @@ export function evaluateUnitAcrossArchetypes(
   ctx: CombatContext,
   rules: RulesConfig,
   customWeapons?: WeaponProfile[],
-  preserveOrder = false
+  preserveOrder = false,
+  selectedUnitSize?: number,
+  overridePts?: number
 ): Array<{
   archetype: TargetArchetype;
   result: CrunchResult;
   efficiency: number;
 }> {
-  const loadout = resolveUnitLoadout(ds, weaponMode);
+  const loadout = resolveUnitLoadout(ds, weaponMode, selectedUnitSize);
   const weapons = customWeapons ?? loadout.weapons;
+  const effectivePts =
+    overridePts && overridePts > 0
+      ? overridePts
+      : customWeapons
+      ? loadout.basePts + computeWargearExtraPts(ds, customWeapons)
+      : loadout.pts;
 
   return archetypes.map((arch) => {
     const target: TargetProfile = {
@@ -684,7 +1097,7 @@ export function evaluateUnitAcrossArchetypes(
     return {
       archetype: arch,
       result,
-      efficiency: loadout.pts > 0 ? result.expectedPtsKilled / loadout.pts : 0,
+      efficiency: effectivePts > 0 ? result.expectedPtsKilled / effectivePts : 0,
     };
   });
 }

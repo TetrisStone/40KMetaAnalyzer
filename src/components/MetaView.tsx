@@ -54,11 +54,11 @@ export const MetaView: React.FC<MetaViewProps> = ({
   const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null);
 
   const [filter, setFilter] = useState<Omit<MetaFilter, 'factionId'>>({
-    startDate: '2026-09-01',
+    startDate: '2026-06-01',
     endDate: '2026-12-31',
     minPlayers: 16,
-    minRounds: 5,
-    minListCoverage: 0.8,
+    minRounds: 3,
+    minListCoverage: 0.7,
     country: 'ALL',
     onlyUndefeated: false,
     onlyTopCut: false,

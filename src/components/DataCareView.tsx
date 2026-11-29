@@ -4,8 +4,11 @@ import {
   CheckCircle2,
   CloudDownload,
   FileUp,
+  KeyRound,
   RefreshCw,
   Save,
+  Search,
+  Square,
   Trash2,
   XCircle,
 } from 'lucide-react';
@@ -16,12 +19,18 @@ import {
   NameAlias,
   ParseIssue,
   SnapshotInfo,
+  TournamentEvent,
 } from '../types/domain';
-import type { ParsedListResult } from '../server/importers';
+import type {
+  HeraldSyncStatus,
+  HeraldTournamentSummary,
+  ParsedListResult,
+} from '../server/importers';
 
 interface DataCareViewProps {
   activeSnapshot: string;
   snapshots: SnapshotInfo[];
+  events: TournamentEvent[];
   hasDemoEvents: boolean;
   datasheets: DatasheetFull[];
   nameAliases: NameAlias[];
@@ -47,6 +56,7 @@ Scout Squad (65 Points) [5 Modelle]`;
 export const DataCareView: React.FC<DataCareViewProps> = ({
   activeSnapshot,
   snapshots,
+  events,
   hasDemoEvents,
   datasheets,
   nameAliases,
@@ -62,7 +72,19 @@ export const DataCareView: React.FC<DataCareViewProps> = ({
 
   // Wahapedia & Herald inputs
   const [wahaEdition, setWahaEdition] = useState('wh40k11ed');
-  const [heraldEventId, setHeraldEventId] = useState('xYZFIv3ffQuFW7K');
+  const [heraldEventId, setHeraldEventId] = useState('');
+  const [includeHeraldLists, setIncludeHeraldLists] = useState(true);
+  const [heraldSync, setHeraldSync] = useState<HeraldSyncStatus | null>(null);
+
+  // Herald Tournament Search (11th Edition: from June 2026, incl. 3-round RTTs)
+  const [searchStart, setSearchStart] = useState('2026-06-01');
+  const [searchEnd, setSearchEnd] = useState(() => new Date().toISOString().slice(0, 10));
+  const [searchMinRounds, setSearchMinRounds] = useState(3);
+  const [searchMinPlayers, setSearchMinPlayers] = useState(16);
+  const [searchCountry, setSearchCountry] = useState('ALL');
+  const [searchResults, setSearchResults] = useState<HeraldTournamentSummary[] | null>(null);
+  const [selectedEventIds, setSelectedEventIds] = useState<string[]>([]);
+  const [searchingHerald, setSearchingHerald] = useState(false);
 
   // List Parser state
   const [listText, setListText] = useState('');
@@ -192,6 +214,46 @@ export const DataCareView: React.FC<DataCareViewProps> = ({
     }
   };
 
+  // Check if a Herald sync job is already running on mount & poll while active
+  useEffect(() => {
+    let active = true;
+    fetch('/api/import/herald/status')
+      .then((r) => r.json())
+      .then((d) => {
+        if (active && d?.status && d.status.stage !== 'idle') {
+          setHeraldSync(d.status);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!heraldSync?.running) return;
+    let cancelled = false;
+    const timer = window.setInterval(async () => {
+      try {
+        const resp = await fetch('/api/import/herald/status');
+        const data = await resp.json();
+        if (cancelled || !data?.status) return;
+        const st = data.status as HeraldSyncStatus;
+        setHeraldSync(st);
+        if (!st.running) {
+          await onRefresh();
+          notify(st.stage === 'error' ? 'err' : 'ok', st.message || 'Herald-Abruf beendet.');
+        }
+      } catch {
+        // Ignore transient poll errors
+      }
+    }, 1500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [heraldSync?.running, onRefresh]);
+
   const handleHeraldFetch = async () => {
     setBusy(true);
     setStatusMsg(null);
@@ -199,23 +261,149 @@ export const DataCareView: React.FC<DataCareViewProps> = ({
       const resp = await fetch('/api/import/herald/event', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ eventId: heraldEventId }),
+        body: JSON.stringify({
+          eventId: heraldEventId,
+          includeLists: includeHeraldLists,
+        }),
       });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || 'Herald-Abruf fehlgeschlagen.');
-      await onRefresh();
-      notify(
-        'ok',
-        data.result.cached
-          ? `Event "${data.result.name}" ist bereits abgeschlossen im Cache.`
-          : `Event "${data.result.name}" importiert (${data.result.playersImported} Spieler anonymisiert).`
-      );
+      if (data.status) {
+        setHeraldSync(data.status);
+      }
     } catch (err) {
       notify('err', err instanceof Error ? err.message : 'Herald-Abruf fehlgeschlagen.');
     } finally {
       setBusy(false);
     }
   };
+
+  const handleHeraldCancel = async () => {
+    try {
+      const resp = await fetch('/api/import/herald/cancel', { method: 'POST' });
+      const data = await resp.json();
+      if (data.status) setHeraldSync(data.status);
+    } catch {
+      // Ignore
+    }
+  };
+
+  const handleHeraldTestLogin = async () => {
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const resp = await fetch('/api/import/herald/test-login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ eventId: heraldEventId }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'Login-Test fehlgeschlagen.');
+      notify('ok', data.result?.message || 'Herald-Login erfolgreich!');
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Login-Test fehlgeschlagen.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleHeraldSearch = async () => {
+    setSearchingHerald(true);
+    setStatusMsg(null);
+    try {
+      const resp = await fetch('/api/import/herald/search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          startDate: searchStart,
+          endDate: searchEnd,
+          minRounds: searchMinRounds,
+          minPlayers: searchMinPlayers,
+          countryCode: searchCountry === 'ALL' ? '' : searchCountry,
+          onlyConcluded: true,
+          excludeLeagues: true,
+          excludeTeamEvents: true,
+          maxPages: 8,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'Turniersuche fehlgeschlagen.');
+      const list = (data.tournaments ?? []) as HeraldTournamentSummary[];
+      setSearchResults(list);
+      // Preselect new (not yet imported) tournaments
+      setSelectedEventIds(list.filter((t) => !t.alreadyImported).map((t) => t.tournamentId));
+      notify(
+        'ok',
+        `${list.length} passende abgeschlossene 40k-Turniere gefunden (${data.scannedTotal} geprüft).`
+      );
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Turniersuche fehlgeschlagen.');
+    } finally {
+      setSearchingHerald(false);
+    }
+  };
+
+  const handleHeraldBatchImport = async () => {
+    if (selectedEventIds.length === 0) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const resp = await fetch('/api/import/herald/batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          eventIds: selectedEventIds,
+          includeLists: includeHeraldLists,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'Batch-Import fehlgeschlagen.');
+      if (data.status) {
+        setHeraldSync(data.status);
+      }
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Batch-Import fehlgeschlagen.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteEvent = async (eventId: string, eventName: string) => {
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const resp = await fetch(`/api/events/${encodeURIComponent(eventId)}`, {
+        method: 'DELETE',
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'Löschen fehlgeschlagen.');
+      await onRefresh();
+      notify('ok', `Turnier "${eventName}" vollständig entfernt.`);
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Löschen fehlgeschlagen.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleSelectEvent = (tid: string) => {
+    setSelectedEventIds((prev) =>
+      prev.includes(tid) ? prev.filter((id) => id !== tid) : [...prev, tid]
+    );
+  };
+
+  const estimatedMinutes = useMemo(() => {
+    if (!searchResults || selectedEventIds.length === 0) return 0;
+    const selSet = new Set(selectedEventIds);
+    const totalPlayers = searchResults
+      .filter((t) => selSet.has(t.tournamentId))
+      .reduce((acc, t) => acc + t.players, 0);
+    const totalRounds = searchResults
+      .filter((t) => selSet.has(t.tournamentId))
+      .reduce((acc, t) => acc + t.rounds, 0);
+    const reqs = selectedEventIds.length * 3 + totalRounds + (includeHeraldLists ? totalPlayers : 0);
+    return Math.max(1, Math.round((reqs * 2.1) / 60));
+  }, [searchResults, selectedEventIds, includeHeraldLists]);
 
   const handleParseList = async (saveToDb: boolean) => {
     setBusy(true);
@@ -484,23 +672,311 @@ export const DataCareView: React.FC<DataCareViewProps> = ({
               </p>
             </div>
 
+            {/* Turnier-Suche nach Zeitraum (ab 11. Edition) */}
+            <div className="bg-[#0B111B] border border-[#1E2A3C] rounded-md p-3 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-medium text-[#E6EDF5]">
+                  Turnier-Suche (ab 11. Edition · inkl. 3-Runden-Turniere)
+                </div>
+                {heraldConfigured && !heraldSync?.running && (
+                  <button
+                    type="button"
+                    disabled={busy || searchingHerald}
+                    onClick={handleHeraldTestLogin}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] bg-[#161F2E] hover:bg-[#1E2A3D] border border-[#253347] rounded text-[#CBD5E1] cursor-pointer disabled:opacity-50"
+                  >
+                    <KeyRound className="w-3 h-3 text-amber-400" />
+                    Login testen
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                <label className="space-y-1">
+                  <span className="text-[11px] text-[#8C9DB5]">Von</span>
+                  <input
+                    type="date"
+                    value={searchStart}
+                    disabled={Boolean(heraldSync?.running)}
+                    onChange={(e) => setSearchStart(e.target.value)}
+                    className="w-full bg-[#111827] border border-[#253347] rounded px-2 py-1.5 text-xs font-mono text-[#E6EDF5]"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] text-[#8C9DB5]">Bis</span>
+                  <input
+                    type="date"
+                    value={searchEnd}
+                    disabled={Boolean(heraldSync?.running)}
+                    onChange={(e) => setSearchEnd(e.target.value)}
+                    className="w-full bg-[#111827] border border-[#253347] rounded px-2 py-1.5 text-xs font-mono text-[#E6EDF5]"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] text-[#8C9DB5]">Min. Runden</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10}
+                    value={searchMinRounds}
+                    disabled={Boolean(heraldSync?.running)}
+                    onChange={(e) => setSearchMinRounds(Number(e.target.value))}
+                    className="w-full bg-[#111827] border border-[#253347] rounded px-2 py-1.5 text-xs font-mono text-[#E6EDF5]"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] text-[#8C9DB5]">Min. Spieler</span>
+                  <input
+                    type="number"
+                    min={4}
+                    max={200}
+                    value={searchMinPlayers}
+                    disabled={Boolean(heraldSync?.running)}
+                    onChange={(e) => setSearchMinPlayers(Number(e.target.value))}
+                    className="w-full bg-[#111827] border border-[#253347] rounded px-2 py-1.5 text-xs font-mono text-[#E6EDF5]"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] text-[#8C9DB5]">Land</span>
+                  <select
+                    value={searchCountry}
+                    disabled={Boolean(heraldSync?.running)}
+                    onChange={(e) => setSearchCountry(e.target.value)}
+                    className="w-full bg-[#111827] border border-[#253347] rounded px-2 py-1.5 text-xs text-[#E6EDF5]"
+                  >
+                    <option value="ALL">Alle</option>
+                    <option value="DE">DE</option>
+                    <option value="AT">AT</option>
+                    <option value="CH">CH</option>
+                    <option value="US">US</option>
+                    <option value="GB">GB</option>
+                    <option value="FR">FR</option>
+                    <option value="PL">PL</option>
+                    <option value="NL">NL</option>
+                    <option value="ES">ES</option>
+                    <option value="IT">IT</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 text-xs text-[#CBD5E1] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeHeraldLists}
+                    disabled={Boolean(heraldSync?.running)}
+                    onChange={(e) => setIncludeHeraldLists(e.target.checked)}
+                    className="accent-amber-500 w-3.5 h-3.5 cursor-pointer"
+                  />
+                  <span>Inkl. Runden-Spiele &amp; Armeelisten (2s Pause)</span>
+                </label>
+
+                <button
+                  type="button"
+                  disabled={busy || searchingHerald || Boolean(heraldSync?.running)}
+                  onClick={handleHeraldSearch}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-amber-500 hover:bg-amber-400 text-[#0B111B] rounded transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                >
+                  <Search className="w-3.5 h-3.5" />
+                  {searchingHerald ? 'Suche läuft...' : 'Turniere suchen'}
+                </button>
+              </div>
+
+              {searchResults && (
+                <div className="pt-2 border-t border-[#1A2434] space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="flex items-center gap-2 text-[#94A3B8]">
+                      <span>{searchResults.length} Treffer</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedEventIds(
+                            searchResults.filter((t) => !t.alreadyImported).map((t) => t.tournamentId)
+                          )
+                        }
+                        className="text-amber-300 hover:text-amber-200 cursor-pointer"
+                      >
+                        Alle neuen
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedEventIds(searchResults.map((t) => t.tournamentId))}
+                        className="text-amber-300 hover:text-amber-200 cursor-pointer"
+                      >
+                        Alle
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedEventIds([])}
+                        className="text-[#8C9DB5] hover:text-[#E6EDF5] cursor-pointer"
+                      >
+                        Keine
+                      </button>
+                    </div>
+                    {selectedEventIds.length > 0 && !heraldSync?.running && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={handleHeraldBatchImport}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium bg-emerald-500 hover:bg-emerald-400 text-[#0B111B] rounded cursor-pointer disabled:opacity-50"
+                      >
+                        <CloudDownload className="w-3.5 h-3.5" />
+                        {selectedEventIds.length} importieren (~{estimatedMinutes} Min.)
+                      </button>
+                    )}
+                  </div>
+
+                  {searchResults.length === 0 ? (
+                    <div className="text-xs text-[#6E8099] py-3 text-center">
+                      Keine abgeschlossenen Turniere mit diesen Filtern gefunden.
+                    </div>
+                  ) : (
+                    <div className="max-h-56 overflow-y-auto divide-y divide-[#1A2434] border border-[#1A2434] rounded">
+                      {searchResults.map((t) => {
+                        const checked = selectedEventIds.includes(t.tournamentId);
+                        return (
+                          <label
+                            key={t.tournamentId}
+                            className="px-2.5 py-2 flex items-center justify-between gap-2 text-xs bg-[#0E1522] hover:bg-[#131D2E] cursor-pointer"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                disabled={Boolean(heraldSync?.running)}
+                                onChange={() => toggleSelectEvent(t.tournamentId)}
+                                className="accent-amber-500 w-3.5 h-3.5 shrink-0"
+                              />
+                              <div className="min-w-0">
+                                <div className="text-[#E6EDF5] font-medium truncate">{t.name}</div>
+                                <div className="text-[11px] font-mono text-[#8C9DB5]">
+                                  {t.startDate} · {t.country} · {t.players} Sp. · {t.rounds} R.
+                                  {t.gameSystemVersion ? ` · ${t.gameSystemVersion}` : ''}
+                                </div>
+                              </div>
+                            </div>
+                            <span
+                              className={`text-[10px] font-mono shrink-0 ${
+                                t.alreadyImported ? 'text-emerald-400' : 'text-amber-300'
+                              }`}
+                            >
+                              {t.alreadyImported ? `Importiert (${t.existingListsCount} L.)` : 'Neu'}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Live Sync Progress */}
+            {heraldSync && heraldSync.stage !== 'idle' && (
+              <div className="bg-[#0B111B] border border-[#253347] rounded p-3 space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-[#E6EDF5] truncate">
+                    {heraldSync.running
+                      ? heraldSync.queueTotal > 1
+                        ? `Batch (${heraldSync.queueIndex}/${heraldSync.queueTotal}): ${heraldSync.eventName || heraldSync.eventId}`
+                        : `Sync läuft: ${heraldSync.eventName || heraldSync.eventId}`
+                      : `Letzter Lauf: ${heraldSync.eventName || heraldSync.eventId}`}
+                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {heraldSync.total > 0 && (
+                      <span className="font-mono tabular-nums text-amber-300">
+                        {heraldSync.current} / {heraldSync.total}
+                      </span>
+                    )}
+                    {heraldSync.running && (
+                      <button
+                        type="button"
+                        onClick={handleHeraldCancel}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-200 rounded cursor-pointer"
+                      >
+                        <Square className="w-3 h-3" />
+                        Stoppen
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {heraldSync.running && heraldSync.total > 0 && (
+                  <div className="w-full h-1.5 bg-[#161F2E] rounded overflow-hidden">
+                    <div
+                      className="h-full bg-amber-500 transition-all duration-300"
+                      style={{
+                        width: `${Math.min(100, Math.round((heraldSync.current / heraldSync.total) * 100))}%`,
+                      }}
+                    />
+                  </div>
+                )}
+                <div className="text-[#94A3B8]">{heraldSync.message}</div>
+                <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px] text-[#6E8099]">
+                  <span>Spieler: {heraldSync.playersImported}</span>
+                  <span>Spiele: {heraldSync.gamesImported}</span>
+                  <span>Listen: {heraldSync.listsImported}</span>
+                  {heraldSync.listsCached > 0 && <span>Aus Cache: {heraldSync.listsCached}</span>}
+                </div>
+              </div>
+            )}
+
+            {/* Einzelne Event-ID direkt abrufen */}
             <div className="flex gap-2">
               <input
                 type="text"
                 value={heraldEventId}
                 onChange={(e) => setHeraldEventId(e.target.value)}
-                placeholder="Event-ID (z. B. xYZFIv3ffQuFW7K)"
-                className="flex-1 bg-[#0B111B] border border-[#253347] rounded px-3 py-2 text-xs font-mono text-[#E6EDF5]"
+                disabled={Boolean(heraldSync?.running)}
+                placeholder="Einzelne Herald Event-ID (optional)"
+                className="flex-1 bg-[#0B111B] border border-[#253347] rounded px-3 py-1.5 text-xs font-mono text-[#E6EDF5] disabled:opacity-60"
               />
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || Boolean(heraldSync?.running) || !heraldEventId.trim()}
                 onClick={handleHeraldFetch}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-amber-500 hover:bg-amber-400 text-[#0B111B] rounded transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#161F2E] hover:bg-[#1E2A3D] border border-[#253347] text-[#E6EDF5] rounded transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
               >
                 <CloudDownload className="w-3.5 h-3.5" />
-                Event abrufen
+                Einzel-Event
               </button>
+            </div>
+
+            {/* Gespeicherte Turniere verwalten */}
+            <div className="pt-2 border-t border-[#1F2A3C] space-y-2">
+              <div className="text-xs text-[#CBD5E1]">
+                Importierte Turniere ({events.length})
+              </div>
+              {events.length === 0 ? (
+                <div className="text-xs text-[#6E8099] bg-[#0B111B] border border-[#1A2434] rounded px-3 py-2.5">
+                  Noch keine Turniere importiert. Nutze oben „Turniere suchen“, um 11.-Edition-Turniere ab Juni 2026 zu laden.
+                </div>
+              ) : (
+                <div className="max-h-44 overflow-y-auto divide-y divide-[#1A2434] border border-[#1A2434] rounded-md">
+                  {events.map((ev) => (
+                    <div
+                      key={ev.id}
+                      className="px-3 py-2 flex items-center justify-between gap-2 text-xs bg-[#0E1522]"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[#E6EDF5] font-medium truncate">{ev.name}</div>
+                        <div className="text-[11px] font-mono text-[#6E8099]">
+                          {ev.start_date} · {ev.country} · {ev.players} Sp. · {ev.rounds} R. ·{' '}
+                          {Math.round(ev.list_coverage * 100)} % Listen
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busy || Boolean(heraldSync?.running)}
+                        onClick={() => handleDeleteEvent(ev.id, ev.name)}
+                        className="p-1.5 text-[#6E8099] hover:text-red-400 cursor-pointer disabled:opacity-40"
+                        title="Turnier und Rohdaten entfernen"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="text-xs text-[#94A3B8] bg-[#0B111B] border border-[#1A2434] rounded p-3 space-y-1">
@@ -511,7 +987,7 @@ export const DataCareView: React.FC<DataCareViewProps> = ({
                 </span>
               </div>
               <div>
-                Abbruchregel aktiv: Bei HTTP 401, 403 oder 429 wird der Abruf sofort beendet (kein Retry).
+                Bereits geladene Runden &amp; Listen werden unter data/raw/herald/ zwischengespeichert (bei Neustart kein Doppelabruf). Bei HTTP 401/403/429 sofortiger Abbruch ohne Retry.
               </div>
             </div>
 

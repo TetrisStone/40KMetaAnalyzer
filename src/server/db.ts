@@ -22,6 +22,7 @@ import {
   TournamentGame,
   TournamentParticipant,
   UnitLoadoutEntry,
+  UnitVariant,
 } from '../types/domain';
 import { ForceDisposition } from '../engine/rules';
 
@@ -135,6 +136,14 @@ function initSchema(db: Database.Database): void {
       pts INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS wargear_costs (
+      snapshot TEXT NOT NULL,
+      datasheet_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      pts INTEGER NOT NULL,
+      PRIMARY KEY (snapshot, datasheet_id, name)
+    );
+
     CREATE TABLE IF NOT EXISTS keywords (
       snapshot TEXT NOT NULL,
       datasheet_id TEXT NOT NULL,
@@ -181,6 +190,16 @@ function initSchema(db: Database.Database): void {
       weapon_line_in_wargear TEXT NOT NULL,
       count INTEGER NOT NULL,
       source TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS unit_variants (
+      id TEXT PRIMARY KEY,
+      datasheet_id TEXT NOT NULL,
+      unit_size INTEGER NOT NULL,
+      label TEXT NOT NULL,
+      pts_override INTEGER,
+      entries_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS defense_overrides (
@@ -356,6 +375,7 @@ export function purgeDemoSnapshots(db: Database.Database = getDb()): number {
     'weapons',
     'weapon_kw',
     'costs',
+    'wargear_costs',
     'keywords',
     'abilities',
     'detachments',
@@ -514,9 +534,17 @@ export function getBootstrapPayload(requestedSnapshot?: string): BootstrapPayloa
     .prepare(`SELECT * FROM costs WHERE snapshot = ? ORDER BY models ASC`)
     .all(activeSnapshot) as DatasheetCost[];
 
+  const wargearCostRows = db
+    .prepare(`SELECT datasheet_id, name, pts FROM wargear_costs WHERE snapshot = ? ORDER BY name ASC`)
+    .all(activeSnapshot) as Array<{ datasheet_id: string; name: string; pts: number }>;
+
   const kwRows = db
-    .prepare(`SELECT datasheet_id, keyword FROM keywords WHERE snapshot = ?`)
-    .all(activeSnapshot) as Array<{ datasheet_id: string; keyword: string }>;
+    .prepare(`SELECT datasheet_id, keyword, is_faction_keyword FROM keywords WHERE snapshot = ?`)
+    .all(activeSnapshot) as Array<{
+    datasheet_id: string;
+    keyword: string;
+    is_faction_keyword: string;
+  }>;
 
   const abilityRows = db
     .prepare(`SELECT * FROM abilities WHERE snapshot = ?`)
@@ -525,6 +553,17 @@ export function getBootstrapPayload(requestedSnapshot?: string): BootstrapPayloa
   const loadoutRows = db
     .prepare(`SELECT * FROM unit_loadouts`)
     .all() as UnitLoadoutEntry[];
+
+  const variantRows = db
+    .prepare(`SELECT id, datasheet_id, unit_size, label, pts_override, entries_json FROM unit_variants ORDER BY created_at ASC`)
+    .all() as Array<{
+    id: string;
+    datasheet_id: string;
+    unit_size: number;
+    label: string;
+    pts_override: number | null;
+    entries_json: string;
+  }>;
 
   const defOverrideRows = db
     .prepare(`SELECT * FROM defense_overrides`)
@@ -585,11 +624,25 @@ export function getBootstrapPayload(requestedSnapshot?: string): BootstrapPayloa
     costsByDs.set(c.datasheet_id, arr);
   }
 
+  const wargearCostsByDs = new Map<string, Array<{ name: string; pts: number }>>();
+  for (const wc of wargearCostRows) {
+    const arr = wargearCostsByDs.get(wc.datasheet_id) ?? [];
+    arr.push({ name: wc.name, pts: wc.pts });
+    wargearCostsByDs.set(wc.datasheet_id, arr);
+  }
+
   const kwsByDs = new Map<string, string[]>();
+  const factionKwsByDs = new Map<string, string[]>();
   for (const k of kwRows) {
     const arr = kwsByDs.get(k.datasheet_id) ?? [];
     if (!arr.includes(k.keyword)) arr.push(k.keyword);
     kwsByDs.set(k.datasheet_id, arr);
+
+    if (String(k.is_faction_keyword).toLowerCase() === 'true' || k.is_faction_keyword === '1') {
+      const farr = factionKwsByDs.get(k.datasheet_id) ?? [];
+      if (!farr.includes(k.keyword)) farr.push(k.keyword);
+      factionKwsByDs.set(k.datasheet_id, farr);
+    }
   }
 
   const absByDs = new Map<string, DatasheetAbility[]>();
@@ -606,6 +659,26 @@ export function getBootstrapPayload(requestedSnapshot?: string): BootstrapPayloa
     loadoutsByDs.set(l.datasheet_id, arr);
   }
 
+  const variantsByDs = new Map<string, UnitVariant[]>();
+  for (const v of variantRows) {
+    let entries: UnitVariant['entries'] = [];
+    try {
+      entries = JSON.parse(v.entries_json);
+    } catch {
+      entries = [];
+    }
+    const arr = variantsByDs.get(v.datasheet_id) ?? [];
+    arr.push({
+      id: v.id,
+      datasheet_id: v.datasheet_id,
+      unit_size: v.unit_size,
+      label: v.label,
+      pts_override: v.pts_override,
+      entries,
+    });
+    variantsByDs.set(v.datasheet_id, arr);
+  }
+
   const datasheets: DatasheetFull[] = dsRows.map((d) => {
     const abs = absByDs.get(d.id) ?? [];
     return {
@@ -614,9 +687,12 @@ export function getBootstrapPayload(requestedSnapshot?: string): BootstrapPayloa
       models: modelsByDs.get(d.id) ?? [],
       weapons: weaponsByDs.get(d.id) ?? [],
       costs: costsByDs.get(d.id) ?? [],
+      wargearCosts: wargearCostsByDs.get(d.id) ?? [],
       keywords: kwsByDs.get(d.id) ?? [],
+      factionKeywords: factionKwsByDs.get(d.id) ?? [],
       abilities: abs,
       loadouts: loadoutsByDs.get(d.id) ?? [],
+      variants: variantsByDs.get(d.id) ?? [],
       defenseOverride: defOverrideMap.get(d.id) ?? null,
       inferredFnp: inferFnpFromAbilities(abs),
       inferredDr: inferDrFromAbilities(abs),

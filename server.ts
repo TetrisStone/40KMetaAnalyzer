@@ -5,11 +5,18 @@ import { createServer as createViteServer } from 'vite';
 import { clearAllDemoData, getBootstrapPayload, getDb } from './src/server/db';
 import { seedIfEmpty } from './src/server/seedData';
 import {
-  fetchHeraldEvent,
+  cancelHeraldSync,
+  deleteTournamentEvent,
   fetchWahapediaLive,
+  getHeraldSyncStatus,
   ingestWahapediaFiles,
   parseArmyListText,
+  rebuildHeraldEventFromRaw,
   rebuildWahapediaFromRaw,
+  searchHeraldTournaments,
+  startHeraldBatchSync,
+  startHeraldEventSync,
+  testHeraldLoginAndSampleList,
 } from './src/server/importers';
 import { runMandatoryEngineTests } from './src/engine/tests';
 
@@ -78,17 +85,113 @@ async function startServer() {
     }
   });
 
-  app.post('/api/import/herald/event', async (req, res) => {
+  app.post('/api/import/herald/event', (req, res) => {
+    try {
+      const eventId = typeof req.body?.eventId === 'string' ? req.body.eventId.trim() : '';
+      const includeLists = req.body?.includeLists !== false;
+      const forceRefresh = Boolean(req.body?.forceRefresh);
+      if (!eventId) {
+        res.status(400).json({ error: 'Bitte eine Tabletop-Herald Event-ID angeben.' });
+        return;
+      }
+      const status = startHeraldEventSync(eventId, { includeLists, forceRefresh });
+      res.json({ ok: true, status });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Herald-Abruf fehlgeschlagen.' });
+    }
+  });
+
+  app.get('/api/import/herald/status', (_req, res) => {
+    res.json({ ok: true, status: getHeraldSyncStatus() });
+  });
+
+  app.post('/api/import/herald/cancel', (_req, res) => {
+    res.json({ ok: true, status: cancelHeraldSync() });
+  });
+
+  app.post('/api/import/herald/rebuild', (req, res) => {
     try {
       const eventId = typeof req.body?.eventId === 'string' ? req.body.eventId.trim() : '';
       if (!eventId) {
         res.status(400).json({ error: 'Bitte eine Tabletop-Herald Event-ID angeben.' });
         return;
       }
-      const result = await fetchHeraldEvent(eventId);
+      const result = rebuildHeraldEventFromRaw(eventId);
       res.json({ ok: true, result });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Herald-Abruf fehlgeschlagen.' });
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Herald-Rebuild fehlgeschlagen.' });
+    }
+  });
+
+  app.post('/api/import/herald/search', async (req, res) => {
+    try {
+      const startDate =
+        typeof req.body?.startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.startDate)
+          ? req.body.startDate
+          : '2026-06-01';
+      const endDate =
+        typeof req.body?.endDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.endDate)
+          ? req.body.endDate
+          : new Date().toISOString().slice(0, 10);
+      const minPlayers = Number(req.body?.minPlayers) || 16;
+      const minRounds = Number(req.body?.minRounds) || 3;
+      const countryCode = typeof req.body?.countryCode === 'string' ? req.body.countryCode : '';
+      const onlyConcluded = req.body?.onlyConcluded !== false;
+      const excludeLeagues = req.body?.excludeLeagues !== false;
+      const excludeTeamEvents = req.body?.excludeTeamEvents !== false;
+      const maxPages = Number(req.body?.maxPages) || 6;
+
+      const result = await searchHeraldTournaments({
+        startDate,
+        endDate,
+        minPlayers,
+        minRounds,
+        countryCode,
+        onlyConcluded,
+        excludeLeagues,
+        excludeTeamEvents,
+        maxPages,
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Herald-Turniersuche fehlgeschlagen.' });
+    }
+  });
+
+  app.post('/api/import/herald/batch', (req, res) => {
+    try {
+      const eventIds = Array.isArray(req.body?.eventIds)
+        ? (req.body.eventIds as unknown[]).filter((x): x is string => typeof x === 'string')
+        : [];
+      const includeLists = req.body?.includeLists !== false;
+      const forceRefresh = Boolean(req.body?.forceRefresh);
+      if (eventIds.length === 0) {
+        res.status(400).json({ error: 'Bitte mindestens ein Turnier auswählen.' });
+        return;
+      }
+      const status = startHeraldBatchSync(eventIds, { includeLists, forceRefresh });
+      res.json({ ok: true, status });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Batch-Import fehlgeschlagen.' });
+    }
+  });
+
+  app.delete('/api/events/:id', (req, res) => {
+    try {
+      const result = deleteTournamentEvent(req.params.id);
+      res.json({ ok: true, result });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Löschen fehlgeschlagen.' });
+    }
+  });
+
+  app.post('/api/import/herald/test-login', async (req, res) => {
+    try {
+      const eventId = typeof req.body?.eventId === 'string' ? req.body.eventId.trim() : '';
+      const result = await testHeraldLoginAndSampleList(eventId);
+      res.json({ ok: true, result });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Herald-Login-Test fehlgeschlagen.' });
     }
   });
 
@@ -182,6 +285,84 @@ async function startServer() {
       res.json({ ok: true });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Loadout-Speicherung fehlgeschlagen.' });
+    }
+  });
+
+  app.delete('/api/overrides/loadout/:datasheetId', (req, res) => {
+    try {
+      const dsId = req.params.datasheetId;
+      const unitSizeParam = req.query.unitSize ? Number(req.query.unitSize) : null;
+      const db = getDb();
+      if (unitSizeParam && Number.isFinite(unitSizeParam)) {
+        db.prepare(
+          `DELETE FROM unit_loadouts WHERE datasheet_id = ? AND unit_size = ? AND source = 'manual'`
+        ).run(dsId, unitSizeParam);
+      } else {
+        db.prepare(`DELETE FROM unit_loadouts WHERE datasheet_id = ? AND source = 'manual'`).run(dsId);
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Loadout-Reset fehlgeschlagen.' });
+    }
+  });
+
+  app.post('/api/variants', (req, res) => {
+    try {
+      const dsId = typeof req.body?.datasheet_id === 'string' ? req.body.datasheet_id.trim() : '';
+      const unitSize = Number(req.body?.unit_size) || 1;
+      const label = typeof req.body?.label === 'string' ? req.body.label.trim().slice(0, 60) : '';
+      const ptsOverride =
+        req.body?.pts_override === null ||
+        req.body?.pts_override === undefined ||
+        req.body?.pts_override === ''
+          ? null
+          : Number(req.body.pts_override);
+      const entries = Array.isArray(req.body?.entries)
+        ? req.body.entries
+            .map((e: Record<string, unknown>) => ({
+              weapon_line: String(e.weapon_line ?? ''),
+              weapon_line_in_wargear: String(e.weapon_line_in_wargear ?? '1'),
+              count: Math.max(0, Math.min(30, Math.round(Number(e.count) || 0))),
+            }))
+            .filter((e: { weapon_line: string; count: number }) => e.weapon_line && e.count > 0)
+        : [];
+
+      if (!dsId || !label || entries.length === 0) {
+        res.status(400).json({ error: 'Einheit, Varianten-Name und mindestens 1 aktive Waffe erforderlich.' });
+        return;
+      }
+
+      const id =
+        typeof req.body?.id === 'string' && req.body.id.trim()
+          ? req.body.id.trim()
+          : `var_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+      const db = getDb();
+      db.prepare(
+        `INSERT OR REPLACE INTO unit_variants (id, datasheet_id, unit_size, label, pts_override, entries_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        id,
+        dsId,
+        unitSize,
+        label,
+        ptsOverride !== null && Number.isFinite(ptsOverride) && ptsOverride > 0 ? Math.round(ptsOverride) : null,
+        JSON.stringify(entries),
+        new Date().toISOString()
+      );
+      res.json({ ok: true, id });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Variante konnte nicht gespeichert werden.' });
+    }
+  });
+
+  app.delete('/api/variants/:id', (req, res) => {
+    try {
+      const db = getDb();
+      db.prepare(`DELETE FROM unit_variants WHERE id = ?`).run(req.params.id);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Variante konnte nicht gelöscht werden.' });
     }
   });
 

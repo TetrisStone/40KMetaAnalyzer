@@ -9,10 +9,14 @@ import {
   Scale,
   X,
 } from 'lucide-react';
-import { CombatContext, DEFAULT_CTX, EMPTY_MODS, Modifiers } from './engine/crunch';
+import { CombatContext, DEFAULT_CTX, EMPTY_MODS, Modifiers, WeaponProfile } from './engine/crunch';
 import { DEFAULT_11TH_RULES, RulesConfig } from './engine/rules';
 import { BootstrapPayload } from './types/domain';
-import { RankingView } from './components/RankingView';
+import {
+  DEFAULT_RANKING_VIEW_STATE,
+  RankingView,
+  RankingViewState,
+} from './components/RankingView';
 import { UnitDetailView } from './components/UnitDetailView';
 import { MetaView } from './components/MetaView';
 import { MispricingView } from './components/MispricingView';
@@ -41,10 +45,24 @@ export default function App() {
   const [selectedSnapshot, setSelectedSnapshot] = useState<string>('');
   const [activeFactionId, setActiveFactionId] = useState<string>('SM');
   const [selectedUnitId, setSelectedUnitId] = useState<string>('');
+  const [selectedUnitSize, setSelectedUnitSize] = useState<number | undefined>(undefined);
+  const [selectedUnitWeapons, setSelectedUnitWeapons] = useState<WeaponProfile[] | undefined>(
+    undefined
+  );
+  const [selectedUnitVariantLabel, setSelectedUnitVariantLabel] = useState<string | undefined>(
+    undefined
+  );
 
   const [mods, setMods] = useState<Modifiers>({ ...EMPTY_MODS });
   const [ctx, setCtx] = useState<CombatContext>({ ...DEFAULT_CTX });
   const [rules, setRules] = useState<RulesConfig>({ ...DEFAULT_11TH_RULES });
+  const [rankingViewState, setRankingViewState] = useState<RankingViewState>(
+    DEFAULT_RANKING_VIEW_STATE
+  );
+
+  const handleUpdateRankingViewState = useCallback((patch: Partial<RankingViewState>) => {
+    setRankingViewState((prev) => ({ ...prev, ...patch }));
+  }, []);
 
   const loadBootstrap = useCallback(async (snap?: string) => {
     setLoading(true);
@@ -94,8 +112,20 @@ export default function App() {
     );
   }, [data, selectedUnitId, factionDatasheets]);
 
-  const handleSelectUnit = (datasheetId: string) => {
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+  }, [activeTab, selectedUnitId]);
+
+  const handleSelectUnit = (
+    datasheetId: string,
+    unitSize?: number,
+    initialWeapons?: WeaponProfile[],
+    initialVariantLabel?: string
+  ) => {
     setSelectedUnitId(datasheetId);
+    setSelectedUnitSize(unitSize);
+    setSelectedUnitWeapons(initialWeapons);
+    setSelectedUnitVariantLabel(initialVariantLabel);
     setActiveTab('unit');
   };
 
@@ -246,6 +276,7 @@ export default function App() {
                 onChange={(e) => {
                   const nextF = e.target.value;
                   setActiveFactionId(nextF);
+                  handleUpdateRankingViewState({ selectedSubFactions: [] });
                   const firstUnit = data.datasheets.find(
                     (d) => nextF === 'ALL' || d.faction_id === nextF
                   );
@@ -302,6 +333,7 @@ export default function App() {
             <>
               {activeTab === 'ranking' && (
                 <RankingView
+                  activeFactionId={activeFactionId}
                   factionDatasheets={factionDatasheets}
                   allDatasheets={data.datasheets}
                   archetypes={data.archetypes}
@@ -309,6 +341,8 @@ export default function App() {
                   mods={mods}
                   ctx={ctx}
                   rules={rules}
+                  viewState={rankingViewState}
+                  onChangeViewState={handleUpdateRankingViewState}
                   onChangeMods={setMods}
                   onChangeCtx={setCtx}
                   onSelectUnit={handleSelectUnit}
@@ -319,6 +353,9 @@ export default function App() {
               {activeTab === 'unit' && activeDatasheet && (
                 <UnitDetailView
                   datasheet={activeDatasheet}
+                  initialUnitSize={selectedUnitSize}
+                  initialWeapons={selectedUnitWeapons}
+                  initialVariantLabel={selectedUnitVariantLabel}
                   allDatasheets={data.datasheets}
                   archetypes={data.archetypes}
                   mods={mods}
@@ -326,8 +363,14 @@ export default function App() {
                   rules={rules}
                   onChangeMods={setMods}
                   onChangeCtx={setCtx}
-                  onSelectUnit={setSelectedUnitId}
+                  onSelectUnit={(id, sz) => {
+                    setSelectedUnitId(id);
+                    setSelectedUnitSize(sz);
+                    setSelectedUnitWeapons(undefined);
+                    setSelectedUnitVariantLabel(undefined);
+                  }}
                   onBackToRanking={() => setActiveTab('ranking')}
+                  onRefresh={() => loadBootstrap(selectedSnapshot)}
                 />
               )}
 
@@ -366,6 +409,7 @@ export default function App() {
                 <DataCareView
                   activeSnapshot={data.activeSnapshot}
                   snapshots={data.snapshots}
+                  events={data.events}
                   hasDemoEvents={data.events.some((e) => e.source === 'demo')}
                   datasheets={data.datasheets}
                   nameAliases={data.nameAliases}

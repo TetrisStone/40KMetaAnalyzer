@@ -78,6 +78,26 @@ export interface UnitLoadoutEntry {
   source: Exclude<LoadoutSource, 'unknown'>;
 }
 
+export interface DatasheetWargearCost {
+  name: string;
+  pts: number;
+}
+
+export interface UnitVariantEntry {
+  weapon_line: string;
+  weapon_line_in_wargear: string;
+  count: number;
+}
+
+export interface UnitVariant {
+  id: string;
+  datasheet_id: string;
+  unit_size: number;
+  label: string;
+  pts_override: number | null;
+  entries: UnitVariantEntry[];
+}
+
 export interface DefenseOverride {
   datasheet_id: string;
   fnp: number | null;
@@ -99,9 +119,12 @@ export interface DatasheetFull {
   models: DatasheetModel[];
   weapons: DatasheetWeapon[];
   costs: DatasheetCost[];
+  wargearCosts: DatasheetWargearCost[];
   keywords: string[];
+  factionKeywords: string[];
   abilities: DatasheetAbility[];
   loadouts: UnitLoadoutEntry[];
+  variants: UnitVariant[];
   defenseOverride: DefenseOverride | null;
   inferredFnp: number | null;
   inferredDr: number;

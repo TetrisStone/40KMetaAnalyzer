@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp, ArrowUpDown, ChevronRight, SlidersHorizontal, Save } from 'lucide-react';
-import { CombatContext, Modifiers } from '../engine/crunch';
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronRight, Info, SlidersHorizontal, Save } from 'lucide-react';
+import { CombatContext, Modifiers, WeaponProfile } from '../engine/crunch';
 import { RulesConfig } from '../engine/rules';
 import {
   buildWeightedTargets,
@@ -10,13 +10,59 @@ import {
   REFERENCE_ATTACKERS,
   TargetScopeMode,
   UnitRankingRow,
+  UnitSizeMode,
   WeaponModeFilter,
   WeightingMode,
 } from '../analytics/mathhammer';
 import { DatasheetFull, ListUnit, LoadoutSource, TargetArchetype } from '../types/domain';
 import { ModifierPanel } from './ModifierPanel';
 
+export type RankingDirection = 'offense' | 'defense' | 'combined';
+
+export interface RankingViewState {
+  direction: RankingDirection;
+  metricScale: 'per_pt' | 'absolute';
+  offenseWeight: number; // 0.1 .. 0.9 for combined mode (default 0.5)
+  showVariants: boolean; // show automatic & custom weapon variants simultaneously
+  weaponMode: WeaponModeFilter;
+  unitSizeMode: UnitSizeMode;
+  refAttackerId: string;
+  scope: TargetScopeMode;
+  weighting: WeightingMode;
+  selectedKeyword: string;
+  selectedArchetypeId: string;
+  selectedTargetDsId: string;
+  selectedUnitKeywords: string[];
+  selectedSubFactions: string[];
+  sortCol: string;
+  sortAsc: boolean;
+  searchQuery: string;
+  showManualSliders: boolean;
+}
+
+export const DEFAULT_RANKING_VIEW_STATE: RankingViewState = {
+  direction: 'offense',
+  metricScale: 'per_pt',
+  offenseWeight: 0.5,
+  showVariants: true,
+  weaponMode: 'both',
+  unitSizeMode: 'min',
+  refAttackerId: 'all',
+  scope: 'all',
+  weighting: 'meta',
+  selectedKeyword: 'Infantry',
+  selectedArchetypeId: '',
+  selectedTargetDsId: '',
+  selectedUnitKeywords: [],
+  selectedSubFactions: [],
+  sortCol: 'primary',
+  sortAsc: false,
+  searchQuery: '',
+  showManualSliders: false,
+};
+
 interface RankingViewProps {
+  activeFactionId: string;
   factionDatasheets: DatasheetFull[];
   allDatasheets: DatasheetFull[];
   archetypes: TargetArchetype[];
@@ -24,20 +70,38 @@ interface RankingViewProps {
   mods: Modifiers;
   ctx: CombatContext;
   rules: RulesConfig;
+  viewState: RankingViewState;
+  onChangeViewState: (patch: Partial<RankingViewState>) => void;
   onChangeMods: (m: Modifiers) => void;
   onChangeCtx: (c: CombatContext) => void;
-  onSelectUnit: (datasheetId: string) => void;
+  onSelectUnit: (
+    datasheetId: string,
+    unitSize?: number,
+    initialWeapons?: WeaponProfile[],
+    initialVariantLabel?: string
+  ) => void;
   onSaveManualWeights: (weights: Record<string, number>) => Promise<void>;
 }
 
 const KEYWORD_GROUPS = ['Infantry', 'Monster', 'Vehicle', 'Mounted', 'Character', 'Beast', 'Fly'];
+const UNIT_FILTER_KEYWORDS = [
+  'Infantry',
+  'Mounted',
+  'Vehicle',
+  'Monster',
+  'Character',
+  'Beast',
+  'Fly',
+  'Battleline',
+  'Walker',
+];
 
 function loadoutSourceLabel(src: LoadoutSource): string {
   switch (src) {
     case 'list-derived':
       return 'Turnierlisten';
     case '40kdc':
-      return '40kdc-Standard';
+      return 'Standard';
     case 'manual':
       return 'Manuell';
     default:
@@ -45,7 +109,15 @@ function loadoutSourceLabel(src: LoadoutSource): string {
   }
 }
 
+function fmtDe(val: number, digits = 2): string {
+  return val.toLocaleString('de-DE', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  });
+}
+
 export const RankingView: React.FC<RankingViewProps> = ({
+  activeFactionId,
   factionDatasheets,
   allDatasheets,
   archetypes,
@@ -53,33 +125,54 @@ export const RankingView: React.FC<RankingViewProps> = ({
   mods,
   ctx,
   rules,
+  viewState,
+  onChangeViewState,
   onChangeMods,
   onChangeCtx,
   onSelectUnit,
   onSaveManualWeights,
 }) => {
-  const [direction, setDirection] = useState<'offense' | 'defense'>('offense');
-  const [metricScale, setMetricScale] = useState<'per_pt' | 'absolute'>('per_pt');
-  const [weaponMode, setWeaponMode] = useState<WeaponModeFilter>('both');
-  const [refAttackerId, setRefAttackerId] = useState<string>('all');
+  const {
+    direction,
+    metricScale,
+    offenseWeight,
+    showVariants,
+    weaponMode,
+    unitSizeMode,
+    refAttackerId,
+    scope,
+    weighting,
+    selectedKeyword,
+    selectedUnitKeywords,
+    selectedSubFactions,
+    sortCol,
+    sortAsc,
+    searchQuery,
+    showManualSliders,
+  } = viewState;
 
-  const [scope, setScope] = useState<TargetScopeMode>('all');
-  const [weighting, setWeighting] = useState<WeightingMode>('meta');
-  const [selectedKeyword, setSelectedKeyword] = useState<string>('Infantry');
-  const [selectedArchetypeId, setSelectedArchetypeId] = useState<string>(archetypes[2]?.id ?? archetypes[0]?.id ?? '');
-  const [selectedTargetDsId, setSelectedTargetDsId] = useState<string>(allDatasheets[0]?.id ?? '');
+  const isAllFactions = activeFactionId === 'ALL';
+  const isSpaceMarines = activeFactionId === 'SM';
+  const showFactionColumn = isAllFactions || isSpaceMarines;
 
-  const [showManualSliders, setShowManualSliders] = useState(false);
+  const [showAllFactionsFilter, setShowAllFactionsFilter] = useState(false);
+
+  const selectedArchetypeId =
+    viewState.selectedArchetypeId && archetypes.some((a) => a.id === viewState.selectedArchetypeId)
+      ? viewState.selectedArchetypeId
+      : archetypes[2]?.id ?? archetypes[0]?.id ?? '';
+
+  const selectedTargetDsId =
+    viewState.selectedTargetDsId && allDatasheets.some((d) => d.id === viewState.selectedTargetDsId)
+      ? viewState.selectedTargetDsId
+      : allDatasheets[0]?.id ?? '';
+
   const [manualWeights, setManualWeights] = useState<Record<string, number>>(() => {
     const init: Record<string, number> = {};
     for (const a of archetypes) init[a.id] = a.weight_manual;
     return init;
   });
   const [savingWeights, setSavingWeights] = useState(false);
-
-  const [sortCol, setSortCol] = useState<string>('primary');
-  const [sortAsc, setSortAsc] = useState<boolean>(false);
-  const [searchQuery, setSearchQuery] = useState('');
 
   const metaWeights = useMemo(
     () => computeMetaArchetypeWeights(archetypes, allDatasheets, listUnits),
@@ -103,6 +196,8 @@ export const RankingView: React.FC<RankingViewProps> = ({
     [targetSpec, archetypes, allDatasheets, metaWeights]
   );
 
+  const includeAutoVariants = direction !== 'defense' && showVariants;
+
   const rows = useMemo(
     () =>
       computeFactionRankings(
@@ -112,63 +207,260 @@ export const RankingView: React.FC<RankingViewProps> = ({
         mods,
         ctx,
         rules,
-        refAttackerId
+        refAttackerId,
+        unitSizeMode,
+        includeAutoVariants
       ),
-    [factionDatasheets, weightedTargets, weaponMode, mods, ctx, rules, refAttackerId]
+    [
+      factionDatasheets,
+      weightedTargets,
+      weaponMode,
+      mods,
+      ctx,
+      rules,
+      refAttackerId,
+      unitSizeMode,
+      includeAutoVariants,
+    ]
   );
+
+  const hasActiveMods = useMemo(
+    () =>
+      mods.bs_mods.length > 0 ||
+      mods.hit_mods.length > 0 ||
+      mods.wound_mods.length > 0 ||
+      mods.save_mods.length > 0 ||
+      mods.ap_mod !== 0 ||
+      mods.dmg_mod !== 0 ||
+      mods.reroll_hits !== 'none' ||
+      mods.reroll_wounds !== 'none' ||
+      mods.crit_hit_on !== 6 ||
+      mods.crit_wound_on !== 6 ||
+      mods.add_lethal ||
+      mods.add_sustained > 0 ||
+      mods.add_dev ||
+      ctx.half_range ||
+      ctx.heavy_eligible ||
+      ctx.charged ||
+      ctx.target_in_cover ||
+      ctx.target_stealth ||
+      ctx.plunging_fire ||
+      ctx.indirect_spotted ||
+      ctx.target_inv_active,
+    [mods, ctx]
+  );
+
+  const availableSubFactions = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of rows) {
+      set.add(isSpaceMarines ? r.subFaction : r.factionName);
+    }
+    const list = Array.from(set).sort((a, b) => a.localeCompare(b));
+    if (isSpaceMarines) {
+      const idx = list.indexOf('Adeptus Astartes');
+      if (idx > 0) {
+        list.splice(idx, 1);
+        list.unshift('Adeptus Astartes');
+      }
+    }
+    return list;
+  }, [rows, isSpaceMarines]);
+
+  const getRowFactionDisplay = (r: UnitRankingRow): string => {
+    if (isSpaceMarines) return r.subFaction;
+    if (r.factionId === 'SM' && r.subFaction !== 'Adeptus Astartes') {
+      return `${r.factionName} (${r.subFaction})`;
+    }
+    return r.factionName;
+  };
+
+  // Multi-select sub-faction / chapter + unit keyword filtering
+  const filteredBaseRows = useMemo(() => {
+    let list = rows;
+    if (showFactionColumn && selectedSubFactions.length > 0) {
+      const allowed = new Set(selectedSubFactions);
+      list = list.filter((r) => allowed.has(isSpaceMarines ? r.subFaction : r.factionName));
+    }
+    if (selectedUnitKeywords.length > 0) {
+      const wanted = new Set(selectedUnitKeywords.map((k) => k.toLowerCase()));
+      list = list.filter((r) => r.keywords.some((k) => wanted.has(k.toLowerCase())));
+    }
+    return list;
+  }, [rows, showFactionColumn, isSpaceMarines, selectedSubFactions, selectedUnitKeywords]);
+
+  const computeCombinedMod = (r: UnitRankingRow) => {
+    const w = Math.max(0.1, Math.min(0.9, offenseWeight));
+    if (metricScale === 'per_pt') {
+      if (r.efficiency <= 0 || r.durabilityPerPt <= 0) return 0;
+      return Math.pow(r.efficiency, w) * Math.pow(r.durabilityPerPt, 1 - w);
+    }
+    if (r.expectedPtsKilled <= 0 || r.durabilityPtsToKill <= 0) return 0;
+    return Math.pow(r.expectedPtsKilled, w) * Math.pow(r.durabilityPtsToKill, 1 - w);
+  };
+
+  const computeCombinedBase = (r: UnitRankingRow) => {
+    const w = Math.max(0.1, Math.min(0.9, offenseWeight));
+    if (metricScale === 'per_pt') {
+      if (r.baselineEfficiency <= 0 || r.baselineDurabilityPerPt <= 0) return 0;
+      return Math.pow(r.baselineEfficiency, w) * Math.pow(r.baselineDurabilityPerPt, 1 - w);
+    }
+    if (r.baselineExpectedPtsKilled <= 0 || r.baselineDurabilityPtsToKill <= 0) return 0;
+    return Math.pow(r.baselineExpectedPtsKilled, w) * Math.pow(r.baselineDurabilityPtsToKill, 1 - w);
+  };
+
+  // Compute exact rank and rank delta matching the ACTIVE direction + metricScale + filters
+  const rankInfoById = useMemo(() => {
+    const getModMetric = (r: UnitRankingRow) => {
+      if (direction === 'offense') {
+        return metricScale === 'per_pt' ? r.efficiency : r.expectedDamage;
+      }
+      if (direction === 'combined') {
+        return computeCombinedMod(r);
+      }
+      return metricScale === 'per_pt' ? r.durabilityPerPt : r.durabilityPtsToKill;
+    };
+    const getBaseMetric = (r: UnitRankingRow) => {
+      if (direction === 'offense') {
+        return metricScale === 'per_pt' ? r.baselineEfficiency : r.baselineDamage;
+      }
+      if (direction === 'combined') {
+        return computeCombinedBase(r);
+      }
+      return metricScale === 'per_pt' ? r.baselineDurabilityPerPt : r.baselineDurabilityPtsToKill;
+    };
+
+    const rankable =
+      direction === 'defense'
+        ? filteredBaseRows
+        : filteredBaseRows.filter((r) => r.hasKnownLoadout);
+    const sortedBase = [...rankable].sort(
+      (a, b) => getBaseMetric(b) - getBaseMetric(a) || a.name.localeCompare(b.name) || a.unitSize - b.unitSize
+    );
+    const sortedMod = [...rankable].sort(
+      (a, b) => getModMetric(b) - getModMetric(a) || a.name.localeCompare(b.name) || a.unitSize - b.unitSize
+    );
+
+    const baseRankMap = new Map<string, number>();
+    sortedBase.forEach((r, idx) => baseRankMap.set(r.rowId, idx + 1));
+
+    const map = new Map<string, { rank: number; rankDelta: number }>();
+    sortedMod.forEach((r, idx) => {
+      const modRank = idx + 1;
+      const baseRank = baseRankMap.get(r.rowId) ?? modRank;
+      map.set(r.rowId, { rank: modRank, rankDelta: baseRank - modRank });
+    });
+    return map;
+  }, [filteredBaseRows, direction, metricScale, offenseWeight]);
 
   const sortedRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const filtered = q
-      ? rows.filter(
+      ? filteredBaseRows.filter(
           (r) =>
             r.name.toLowerCase().includes(q) ||
-            r.keywords.some((k) => k.toLowerCase().includes(q))
+            r.variantLabel.toLowerCase().includes(q) ||
+            r.factionName.toLowerCase().includes(q) ||
+            r.subFaction.toLowerCase().includes(q) ||
+            r.keywords.some((k) => k.toLowerCase().includes(q)) ||
+            r.evaluatedWeapons.some((w) => w.name.toLowerCase().includes(q))
         )
-      : rows;
+      : filteredBaseRows;
 
     const getPrimary = (r: UnitRankingRow) => {
       if (direction === 'offense') {
         return metricScale === 'per_pt' ? r.efficiency : r.expectedDamage;
       }
+      if (direction === 'combined') {
+        return computeCombinedMod(r);
+      }
       return metricScale === 'per_pt' ? r.durabilityPerPt : r.durabilityPtsToKill;
     };
 
+    const getSecondary = (r: UnitRankingRow) => {
+      if (direction === 'offense') {
+        return metricScale === 'per_pt' ? r.expectedDamage : r.efficiency;
+      }
+      if (direction === 'combined') {
+        return metricScale === 'per_pt' ? r.efficiency : r.expectedPtsKilled;
+      }
+      return metricScale === 'per_pt' ? r.durabilityPtsToKill : r.durabilityPerPt;
+    };
+
+    const getTertiary = (r: UnitRankingRow) => {
+      if (direction === 'combined') {
+        return metricScale === 'per_pt' ? r.durabilityPerPt : r.durabilityPtsToKill;
+      }
+      return r.expectedModelsKilled;
+    };
+
     return [...filtered].sort((a, b) => {
-      // Push unknown loadout units to bottom in offense mode
-      if (direction === 'offense' && a.hasKnownLoadout !== b.hasKnownLoadout) {
+      // Push unknown loadout units to bottom in offense & combined mode
+      if (direction !== 'defense' && a.hasKnownLoadout !== b.hasKnownLoadout) {
         return a.hasKnownLoadout ? -1 : 1;
       }
       let va = 0;
       let vb = 0;
       if (sortCol === 'name') {
-        return sortAsc ? a.name.localeCompare(b.name) : b.name.localeCompare(a.name);
+        const cmp = sortAsc ? a.name.localeCompare(b.name) : b.name.localeCompare(a.name);
+        return cmp !== 0 ? cmp : a.variantLabel.localeCompare(b.variantLabel);
+      } else if (sortCol === 'faction') {
+        const fa = isSpaceMarines ? a.subFaction : a.factionName;
+        const fb = isSpaceMarines ? b.subFaction : b.factionName;
+        const cmp = sortAsc ? fa.localeCompare(fb) : fb.localeCompare(fa);
+        return cmp !== 0 ? cmp : a.name.localeCompare(b.name);
       } else if (sortCol === 'pts') {
         va = a.pts;
         vb = b.pts;
-      } else if (sortCol === 'damage') {
-        va = direction === 'offense' ? a.expectedDamage : a.durabilityPtsToKill;
-        vb = direction === 'offense' ? b.expectedDamage : b.durabilityPtsToKill;
+      } else if (sortCol === 'secondary') {
+        va = getSecondary(a);
+        vb = getSecondary(b);
       } else if (sortCol === 'kills') {
-        va = a.expectedModelsKilled;
-        vb = b.expectedModelsKilled;
+        va = getTertiary(a);
+        vb = getTertiary(b);
       } else if (sortCol === 'delta') {
-        va = direction === 'offense' ? a.rankDelta : a.defRankDelta;
-        vb = direction === 'offense' ? b.rankDelta : b.defRankDelta;
+        va = rankInfoById.get(a.rowId)?.rankDelta ?? 0;
+        vb = rankInfoById.get(b.rowId)?.rankDelta ?? 0;
       } else {
         va = getPrimary(a);
         vb = getPrimary(b);
       }
-      return sortAsc ? va - vb : vb - va;
+      const diff = sortAsc ? va - vb : vb - va;
+      return diff !== 0 ? diff : a.name.localeCompare(b.name) || a.unitSize - b.unitSize;
     });
-  }, [rows, searchQuery, direction, metricScale, sortCol, sortAsc]);
+  }, [
+    filteredBaseRows,
+    searchQuery,
+    direction,
+    metricScale,
+    offenseWeight,
+    sortCol,
+    sortAsc,
+    rankInfoById,
+    isSpaceMarines,
+  ]);
 
   const toggleSort = (col: string) => {
-    if (sortCol === col) setSortAsc(!sortAsc);
-    else {
-      setSortCol(col);
-      setSortAsc(col === 'name');
+    if (sortCol === col) {
+      onChangeViewState({ sortAsc: !sortAsc });
+    } else {
+      onChangeViewState({ sortCol: col, sortAsc: col === 'name' || col === 'faction' });
     }
+  };
+
+  const toggleUnitKeyword = (kw: string) => {
+    const exists = selectedUnitKeywords.includes(kw);
+    const next = exists
+      ? selectedUnitKeywords.filter((k) => k !== kw)
+      : [...selectedUnitKeywords, kw];
+    onChangeViewState({ selectedUnitKeywords: next });
+  };
+
+  const toggleSubFaction = (sf: string) => {
+    const exists = selectedSubFactions.includes(sf);
+    const next = exists
+      ? selectedSubFactions.filter((item) => item !== sf)
+      : [...selectedSubFactions, sf];
+    onChangeViewState({ selectedSubFactions: next });
   };
 
   const handleSaveWeights = async () => {
@@ -185,12 +477,12 @@ export const RankingView: React.FC<RankingViewProps> = ({
       {/* Primary Mode & Target Configuration Bar */}
       <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          {/* Direction toggle: Offense vs Defense */}
+          {/* Direction toggle: Offense vs Defense vs Combined */}
           <div className="inline-flex bg-[#0B111B] p-1 rounded-md border border-[#1F2A3C]">
             <button
               type="button"
-              onClick={() => setDirection('offense')}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+              onClick={() => onChangeViewState({ direction: 'offense' })}
+              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
                 direction === 'offense'
                   ? 'bg-amber-500 text-[#0B111B] font-semibold'
                   : 'text-[#94A3B8] hover:text-[#E6EDF5]'
@@ -200,23 +492,35 @@ export const RankingView: React.FC<RankingViewProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setDirection('defense')}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+              onClick={() => onChangeViewState({ direction: 'defense' })}
+              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
                 direction === 'defense'
                   ? 'bg-amber-500 text-[#0B111B] font-semibold'
                   : 'text-[#94A3B8] hover:text-[#E6EDF5]'
               }`}
             >
-              Haltbarkeit (Gegenrichtung)
+              Haltbarkeit
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeViewState({ direction: 'combined' })}
+              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                direction === 'combined'
+                  ? 'bg-amber-500 text-[#0B111B] font-semibold'
+                  : 'text-[#94A3B8] hover:text-[#E6EDF5]'
+              }`}
+              title="Multiplikativer Allrounder-Score aus Angriff × Haltbarkeit (belohnt Einheiten, die beides stark können)"
+            >
+              Gesamt (Kombi)
             </button>
           </div>
 
-          {/* Metric scale: Per point vs Absolute */}
+          {/* Metric scale, unit size, variants, weapon mode */}
           <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex bg-[#0B111B] p-1 rounded-md border border-[#1F2A3C]">
               <button
                 type="button"
-                onClick={() => setMetricScale('per_pt')}
+                onClick={() => onChangeViewState({ metricScale: 'per_pt' })}
                 className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
                   metricScale === 'per_pt'
                     ? 'bg-[#1F2A3C] text-[#E6EDF5]'
@@ -227,7 +531,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setMetricScale('absolute')}
+                onClick={() => onChangeViewState({ metricScale: 'absolute' })}
                 className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
                   metricScale === 'absolute'
                     ? 'bg-[#1F2A3C] text-[#E6EDF5]'
@@ -238,7 +542,65 @@ export const RankingView: React.FC<RankingViewProps> = ({
               </button>
             </div>
 
-            {direction === 'offense' ? (
+            {/* Unit size selector: min / max / all sizes */}
+            <div
+              className="inline-flex bg-[#0B111B] p-1 rounded-md border border-[#1F2A3C]"
+              title="Wähle, ob Einheiten mit mehreren Truppgrößen (z. B. 3 vs. 6 Aggressors) in kleinster, größter oder allen Größen einzeln bewertet werden"
+            >
+              {(
+                [
+                  ['min', 'Kleinste Gr.'],
+                  ['max', 'Größte Gr.'],
+                  ['all', 'Alle Größen'],
+                ] as Array<[UnitSizeMode, string]>
+              ).map(([sz, label]) => (
+                <button
+                  key={sz}
+                  type="button"
+                  onClick={() => onChangeViewState({ unitSizeMode: sz })}
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                    unitSizeMode === sz
+                      ? 'bg-[#1F2A3C] text-amber-300'
+                      : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {/* Weapon variants toggle (Frag vs Krak, Redemptor Plasma +10 Pkt, Repulsor Laser vs Plasma) */}
+            {direction !== 'defense' && (
+              <div
+                className="inline-flex bg-[#0B111B] p-1 rounded-md border border-[#1F2A3C]"
+                title="Zeigt zusätzlich automatische Waffen-Varianten (z. B. Superfrag vs. Superkrak, Redemptor Plasma +10 Pkt, Repulsor Laser vs. Plasma) gleichzeitig im Ranking"
+              >
+                <button
+                  type="button"
+                  onClick={() => onChangeViewState({ showVariants: false })}
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                    !showVariants
+                      ? 'bg-[#1F2A3C] text-[#E6EDF5]'
+                      : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
+                  }`}
+                >
+                  Standard
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeViewState({ showVariants: true })}
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                    showVariants
+                      ? 'bg-[#1F2A3C] text-amber-300'
+                      : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
+                  }`}
+                >
+                  + Varianten
+                </button>
+              </div>
+            )}
+
+            {direction !== 'defense' ? (
               <div className="inline-flex bg-[#0B111B] p-1 rounded-md border border-[#1F2A3C]">
                 {(
                   [
@@ -250,7 +612,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
                   <button
                     key={m}
                     type="button"
-                    onClick={() => setWeaponMode(m)}
+                    onClick={() => onChangeViewState({ weaponMode: m })}
                     className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
                       weaponMode === m
                         ? 'bg-[#1F2A3C] text-[#E6EDF5]'
@@ -264,7 +626,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
             ) : (
               <select
                 value={refAttackerId}
-                onChange={(e) => setRefAttackerId(e.target.value)}
+                onChange={(e) => onChangeViewState({ refAttackerId: e.target.value })}
                 className="bg-[#0B111B] border border-[#253347] rounded-md px-3 py-2 text-xs text-[#E6EDF5] focus:outline-none focus:border-amber-500"
               >
                 <option value="all">Referenz-Angreifer: Alle 4 Profile (gemischt)</option>
@@ -278,10 +640,71 @@ export const RankingView: React.FC<RankingViewProps> = ({
           </div>
         </div>
 
-        {/* Target Selection (when Offense mode) */}
-        {direction === 'offense' && (
+        {/* Combined Mode Weight Slider + Reference Attacker */}
+        {direction === 'combined' && (
+          <div className="pt-3 border-t border-[#1F2A3C] grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
+            <div className="lg:col-span-7 flex flex-wrap items-center gap-3">
+              <span className="text-xs text-[#8C9DB5] whitespace-nowrap">
+                Gewichtung:{' '}
+                <strong className="font-mono text-amber-300">
+                  {Math.round(offenseWeight * 100)} % Schaden
+                </strong>{' '}
+                /{' '}
+                <strong className="font-mono text-sky-300">
+                  {Math.round((1 - offenseWeight) * 100)} % Haltbarkeit
+                </strong>
+              </span>
+              <input
+                type="range"
+                min={10}
+                max={90}
+                step={5}
+                value={Math.round(offenseWeight * 100)}
+                onChange={(e) => onChangeViewState({ offenseWeight: Number(e.target.value) / 100 })}
+                className="w-36 accent-amber-500 h-1.5 bg-[#1F2A3C] rounded-lg cursor-pointer"
+              />
+              <div className="inline-flex gap-1">
+                {[
+                  [0.3, '30/70 Tanky'],
+                  [0.5, '50/50 Allrounder'],
+                  [0.7, '70/30 Aggro'],
+                ].map(([val, lbl]) => (
+                  <button
+                    key={String(val)}
+                    type="button"
+                    onClick={() => onChangeViewState({ offenseWeight: val as number })}
+                    className={`px-2 py-1 text-[11px] rounded border cursor-pointer ${
+                      Math.abs(offenseWeight - (val as number)) < 0.01
+                        ? 'bg-amber-500/20 border-amber-500/60 text-amber-300 font-medium'
+                        : 'bg-[#0B111B] border-[#253347] text-[#8C9DB5] hover:text-[#E6EDF5]'
+                    }`}
+                  >
+                    {lbl as string}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="lg:col-span-5">
+              <select
+                value={refAttackerId}
+                onChange={(e) => onChangeViewState({ refAttackerId: e.target.value })}
+                className="w-full bg-[#0B111B] border border-[#253347] rounded-md px-3 py-1.5 text-xs text-[#E6EDF5] focus:outline-none focus:border-amber-500"
+              >
+                <option value="all">Haltbarkeit gegen: Alle 4 Referenz-Angreifer (gemischt)</option>
+                {REFERENCE_ATTACKERS.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    Haltbarkeit gegen: {a.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        )}
+
+        {/* Target Selection (when Offense or Combined mode) */}
+        {direction !== 'defense' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 pt-3 border-t border-[#1F2A3C]">
-            <div className="lg:col-span-4 space-y-1">
+            <div className="lg:col-span-5 space-y-1">
               <span className="text-xs text-[#8C9DB5]">Ziel-Auswahl</span>
               <div className="grid grid-cols-4 gap-1 bg-[#0B111B] p-1 rounded-md border border-[#1F2A3C]">
                 {(
@@ -295,7 +718,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
                   <button
                     key={sc}
                     type="button"
-                    onClick={() => setScope(sc)}
+                    onClick={() => onChangeViewState({ scope: sc })}
                     className={`py-1.5 px-2 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
                       scope === sc
                         ? 'bg-[#1F2A3C] text-amber-300'
@@ -308,7 +731,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
               </div>
             </div>
 
-            <div className="lg:col-span-5 space-y-1">
+            <div className="lg:col-span-7 space-y-1">
               {scope === 'all' && (
                 <>
                   <span className="text-xs text-[#8C9DB5]">Gewichtung über alle Profile</span>
@@ -324,10 +747,12 @@ export const RankingView: React.FC<RankingViewProps> = ({
                         <button
                           key={wm}
                           type="button"
-                          onClick={() => {
-                            setWeighting(wm);
-                            if (wm === 'manual') setShowManualSliders(true);
-                          }}
+                          onClick={() =>
+                            onChangeViewState({
+                              weighting: wm,
+                              ...(wm === 'manual' ? { showManualSliders: true } : {}),
+                            })
+                          }
                           className={`py-1.5 px-2 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
                             weighting === wm
                               ? 'bg-[#1F2A3C] text-[#E6EDF5]'
@@ -341,7 +766,9 @@ export const RankingView: React.FC<RankingViewProps> = ({
                     {weighting === 'manual' && (
                       <button
                         type="button"
-                        onClick={() => setShowManualSliders(!showManualSliders)}
+                        onClick={() =>
+                          onChangeViewState({ showManualSliders: !showManualSliders })
+                        }
                         className="inline-flex items-center gap-1.5 px-3 py-2 text-xs bg-[#161F2E] hover:bg-[#1E2A3D] border border-[#253347] rounded-md text-[#E6EDF5] whitespace-nowrap cursor-pointer"
                       >
                         <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -354,10 +781,10 @@ export const RankingView: React.FC<RankingViewProps> = ({
 
               {scope === 'keyword' && (
                 <>
-                  <span className="text-xs text-[#8C9DB5]">Keyword-Gruppe</span>
+                  <span className="text-xs text-[#8C9DB5]">Ziel-Keyword-Gruppe</span>
                   <select
                     value={selectedKeyword}
-                    onChange={(e) => setSelectedKeyword(e.target.value)}
+                    onChange={(e) => onChangeViewState({ selectedKeyword: e.target.value })}
                     className="w-full bg-[#0B111B] border border-[#253347] rounded-md px-3 py-2 text-xs text-[#E6EDF5] focus:outline-none focus:border-amber-500"
                   >
                     {KEYWORD_GROUPS.map((kw) => (
@@ -374,7 +801,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
                   <span className="text-xs text-[#8C9DB5]">Ziel-Archetyp</span>
                   <select
                     value={selectedArchetypeId}
-                    onChange={(e) => setSelectedArchetypeId(e.target.value)}
+                    onChange={(e) => onChangeViewState({ selectedArchetypeId: e.target.value })}
                     className="w-full bg-[#0B111B] border border-[#253347] rounded-md px-3 py-2 text-xs text-[#E6EDF5] focus:outline-none focus:border-amber-500"
                   >
                     {archetypes.map((a) => (
@@ -391,7 +818,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
                   <span className="text-xs text-[#8C9DB5]">Konkretes Ziel-Datasheet</span>
                   <select
                     value={selectedTargetDsId}
-                    onChange={(e) => setSelectedTargetDsId(e.target.value)}
+                    onChange={(e) => onChangeViewState({ selectedTargetDsId: e.target.value })}
                     className="w-full bg-[#0B111B] border border-[#253347] rounded-md px-3 py-2 text-xs text-[#E6EDF5] focus:outline-none focus:border-amber-500"
                   >
                     {allDatasheets.map((d) => (
@@ -403,22 +830,164 @@ export const RankingView: React.FC<RankingViewProps> = ({
                 </>
               )}
             </div>
-
-            <div className="lg:col-span-3 space-y-1">
-              <span className="text-xs text-[#8C9DB5]">Einheiten filtern</span>
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Name oder Keyword..."
-                className="w-full bg-[#0B111B] border border-[#253347] rounded-md px-3 py-2 text-xs text-[#E6EDF5] placeholder:text-[#5B6E87] focus:outline-none focus:border-amber-500"
-              />
-            </div>
           </div>
         )}
 
+        {/* Space Marines Chapter / Sub-Faction Multi-Filter (always visible for SM) */}
+        {isSpaceMarines && availableSubFactions.length > 1 && (
+          <div className="pt-3 border-t border-[#1F2A3C] flex flex-wrap items-center gap-1.5">
+            <span className="text-xs text-[#8C9DB5] mr-1">
+              Orden / Fraktion (Mehrfachauswahl):
+            </span>
+            <button
+              type="button"
+              onClick={() => onChangeViewState({ selectedSubFactions: [] })}
+              className={`px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer ${
+                selectedSubFactions.length === 0
+                  ? 'bg-amber-500/20 border-amber-500/60 text-amber-300 font-medium'
+                  : 'bg-[#0B111B] border-[#253347] text-[#8C9DB5] hover:text-[#E6EDF5]'
+              }`}
+            >
+              Alle
+            </button>
+            {availableSubFactions.map((sf) => {
+              const active = selectedSubFactions.includes(sf);
+              return (
+                <button
+                  key={sf}
+                  type="button"
+                  onClick={() => toggleSubFaction(sf)}
+                  className={`px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-amber-500 text-[#0B111B] border-amber-400 font-semibold'
+                      : 'bg-[#0B111B] border-[#253347] text-[#CBD5E1] hover:border-[#3B4E6B] hover:text-white'
+                  }`}
+                >
+                  {sf}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* All-Factions Multi-Filter (collapsible in Alle Fraktionen mode) */}
+        {isAllFactions && availableSubFactions.length > 1 && (
+          <div className="pt-3 border-t border-[#1F2A3C] space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAllFactionsFilter((v) => !v)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded border bg-[#0B111B] border-[#253347] text-[#CBD5E1] hover:border-amber-500/60 cursor-pointer"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400" />
+                  Fraktionen filtern
+                  {selectedSubFactions.length > 0 && (
+                    <span className="text-amber-300 font-semibold">
+                      ({selectedSubFactions.length} aktiv)
+                    </span>
+                  )}
+                </button>
+                {selectedSubFactions.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onChangeViewState({ selectedSubFactions: [] })}
+                    className="text-xs text-[#8C9DB5] hover:text-amber-300 cursor-pointer"
+                  >
+                    Zurücksetzen
+                  </button>
+                )}
+              </div>
+              {selectedSubFactions.length > 0 && !showAllFactionsFilter && (
+                <span className="text-xs text-amber-300 truncate max-w-xl">
+                  {selectedSubFactions.join(', ')}
+                </span>
+              )}
+            </div>
+            {showAllFactionsFilter && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onChangeViewState({ selectedSubFactions: [] })}
+                  className={`px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer ${
+                    selectedSubFactions.length === 0
+                      ? 'bg-amber-500/20 border-amber-500/60 text-amber-300 font-medium'
+                      : 'bg-[#0B111B] border-[#253347] text-[#8C9DB5] hover:text-[#E6EDF5]'
+                  }`}
+                >
+                  Alle
+                </button>
+                {availableSubFactions.map((sf) => {
+                  const active = selectedSubFactions.includes(sf);
+                  return (
+                    <button
+                      key={sf}
+                      type="button"
+                      onClick={() => toggleSubFaction(sf)}
+                      className={`px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-amber-500 text-[#0B111B] border-amber-400 font-semibold'
+                          : 'bg-[#0B111B] border-[#253347] text-[#CBD5E1] hover:border-[#3B4E6B] hover:text-white'
+                      }`}
+                    >
+                      {sf}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Unit Keyword Multi-Filter & Search (always visible in both Offense & Defense) */}
+        <div className="pt-3 border-t border-[#1F2A3C] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs text-[#8C9DB5] mr-1">
+              Einheiten-Keywords (Mehrfachauswahl):
+            </span>
+            <button
+              type="button"
+              onClick={() => onChangeViewState({ selectedUnitKeywords: [] })}
+              className={`px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer ${
+                selectedUnitKeywords.length === 0
+                  ? 'bg-amber-500/20 border-amber-500/60 text-amber-300 font-medium'
+                  : 'bg-[#0B111B] border-[#253347] text-[#8C9DB5] hover:text-[#E6EDF5]'
+              }`}
+            >
+              Alle
+            </button>
+            {UNIT_FILTER_KEYWORDS.map((kw) => {
+              const active = selectedUnitKeywords.includes(kw);
+              return (
+                <button
+                  key={kw}
+                  type="button"
+                  onClick={() => toggleUnitKeyword(kw)}
+                  className={`px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-amber-500 text-[#0B111B] border-amber-400 font-semibold'
+                      : 'bg-[#0B111B] border-[#253347] text-[#CBD5E1] hover:border-[#3B4E6B] hover:text-white'
+                  }`}
+                >
+                  {kw}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="lg:w-64 shrink-0">
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => onChangeViewState({ searchQuery: e.target.value })}
+              placeholder={showFactionColumn ? 'Einheit, Fraktion, Waffe...' : 'Einheit, Waffe oder Keyword...'}
+              className="w-full bg-[#0B111B] border border-[#253347] rounded-md px-3 py-1.5 text-xs text-[#E6EDF5] placeholder:text-[#5B6E87] focus:outline-none focus:border-amber-500"
+            />
+          </div>
+        </div>
+
         {/* Manual archetype weighting sliders */}
-        {direction === 'offense' && scope === 'all' && weighting === 'manual' && showManualSliders && (
+        {direction !== 'defense' && scope === 'all' && weighting === 'manual' && showManualSliders && (
           <div className="pt-3 border-t border-[#1F2A3C] space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium text-[#CBD5E1]">
@@ -471,45 +1040,125 @@ export const RankingView: React.FC<RankingViewProps> = ({
 
       {/* High-Density Ranking Table */}
       <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg overflow-hidden">
-        <div className="px-4 py-3 border-b border-[#1F2A3C] flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-semibold text-[#E6EDF5]">
-              {direction === 'offense'
-                ? 'Fraktions-Ranking: Offensiv-Effizienz & Schaden'
-                : 'Fraktions-Ranking: Haltbarkeit pro Punkt (Gegenrichtung)'}
-            </h2>
-            <p className="text-xs text-[#8C9DB5] mt-0.5">
-              {sortedRows.length} Einheiten ·{' '}
-              {direction === 'offense'
-                ? `Ziel: ${
-                    scope === 'all'
-                      ? `Alle Archetypen (${weighting === 'meta' ? 'Meta-gewichtet' : weighting === 'equal' ? 'gleichgewichtet' : 'manuell'})`
-                      : scope === 'keyword'
-                      ? `Keyword ${selectedKeyword}`
-                      : weightedTargets[0]?.label ?? '—'
-                  }`
-                : 'Erwartete Punkte des Referenz-Angreifers zur Vernichtung, normiert pro Punkt der Einheit'}
-            </p>
+        <div className="px-4 py-3 border-b border-[#1F2A3C] space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-[#E6EDF5]">
+                {direction === 'offense'
+                  ? metricScale === 'per_pt'
+                    ? 'Fraktions-Ranking: Beste Punkte-Effizienz (Angriff)'
+                    : 'Fraktions-Ranking: Höchster Gesamtschaden (Absolut)'
+                  : direction === 'combined'
+                  ? metricScale === 'per_pt'
+                    ? 'Fraktions-Ranking: Gesamt-Effizienz (Schaden × Haltbarkeit pro Punkt)'
+                    : 'Fraktions-Ranking: Gesamt-Kampfwert (Schaden × Haltbarkeit absolut)'
+                  : metricScale === 'per_pt'
+                  ? 'Fraktions-Ranking: Beste Haltbarkeit pro Punkt (Gegenrichtung)'
+                  : 'Fraktions-Ranking: Höchste Gesamthaltbarkeit (Absolut)'}
+              </h2>
+              <p className="text-xs text-[#8C9DB5] mt-0.5">
+                {sortedRows.length} Einträge
+                {selectedSubFactions.length > 0 && (
+                  <>
+                    {' '}· {isSpaceMarines ? 'Orden' : 'Fraktion'}:{' '}
+                    <span className="text-amber-300">{selectedSubFactions.join(' + ')}</span>
+                  </>
+                )}
+                {selectedUnitKeywords.length > 0 && (
+                  <> · Keywords: <span className="text-amber-300">{selectedUnitKeywords.join(' + ')}</span></>
+                )}{' '}
+                ·{' '}
+                {direction === 'defense'
+                  ? 'Wie viele Punkte an Referenz-Angreifern im Schnitt nötig sind, um die Einheit komplett auszulöschen'
+                  : `Ziel: ${
+                      scope === 'all'
+                        ? `Alle 11 Archetypen (${weighting === 'meta' ? 'Meta-gewichtet' : weighting === 'equal' ? 'gleichgewichtet' : 'manuell'})`
+                        : scope === 'keyword'
+                        ? `Keyword ${selectedKeyword}`
+                        : weightedTargets[0]?.label ?? '—'
+                    }`}
+              </p>
+            </div>
+            <span className="text-xs text-[#8C9DB5]">
+              Zeile anklicken für Waffen- &amp; Detailanalyse
+            </span>
           </div>
-          <span className="text-xs text-[#8C9DB5]">
-            Zeile klicken für Detailanalyse
-          </span>
+
+          {/* Concise plain-German reading guide */}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#8C9DB5] bg-[#0B111B] border border-[#1A2434] rounded px-3 py-1.5">
+            <span className="inline-flex items-center gap-1 text-[#CBD5E1] font-medium">
+              <Info className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              Lesehilfe:
+            </span>
+            {direction === 'offense' ? (
+              <>
+                <span>
+                  <strong className="text-[#CBD5E1] font-medium">Punkte-Effizienz</strong> = wie viel % der eigenen Punkte in 1 Aktivierung am Ziel ausgeschaltet werden
+                </span>
+                <span>
+                  <strong className="text-[#CBD5E1] font-medium">Ø Schaden (Wounds)</strong> = verlorene Lebenspunkte nach Rüstung/FNP/Overkill
+                </span>
+                <span>
+                  <strong className="text-[#CBD5E1] font-medium">Ø tote Modelle</strong> = komplett ausgeschaltete Modelle (nicht Units)
+                </span>
+              </>
+            ) : direction === 'combined' ? (
+              <>
+                <span>
+                  <strong className="text-[#CBD5E1] font-medium">Kombi-Score</strong> = geometrisches Mittel aus Angriff ({Math.round(offenseWeight * 100)} %) × Haltbarkeit ({Math.round((1 - offenseWeight) * 100)} %) — belohnt Allrounder, die beides stark können
+                </span>
+                <span>
+                  <strong className="text-[#CBD5E1] font-medium">Angriff / Haltbarkeit</strong> = beide Einzelwerte direkt zum Vergleichen daneben
+                </span>
+              </>
+            ) : (
+              <>
+                <span>
+                  <strong className="text-[#CBD5E1] font-medium">Haltbarkeit / Pkt</strong> = benötigte Angreifer-Punkte geteilt durch eigene Punkte (höher = zäher)
+                </span>
+                <span>
+                  <strong className="text-[#CBD5E1] font-medium">Angreifer-Pkt bis Wipe</strong> = erwartete Punkte des Referenz-Angreifers zur Auslöschung
+                </span>
+              </>
+            )}
+            {!hasActiveMods && (
+              <span className="text-amber-300/90">
+                · Modifikator-Spalten (Δ-Rang &amp; Δ-Wert) erscheinen, sobald oben ein Modifikator aktiv ist.
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-[#1F2A3C] bg-[#0E1522] text-xs font-medium text-[#8C9DB5]">
-                <th className="py-2.5 px-3 w-12 text-right font-mono">#</th>
-                <th className="py-2.5 px-2 w-16 text-center">
+                <th
+                  className="py-2.5 px-3 w-14 text-right font-mono"
+                  title="Platzierung nach der aktuell gewählten Hauptmetrik (1 = bester Wert)"
+                >
                   <button
                     type="button"
-                    onClick={() => toggleSort('delta')}
+                    onClick={() => toggleSort('primary')}
                     className="inline-flex items-center gap-1 hover:text-[#E6EDF5] cursor-pointer"
                   >
-                    Δ-Rang <ArrowUpDown className="w-3 h-3" />
+                    Rang
                   </button>
                 </th>
+                {hasActiveMods && (
+                  <th
+                    className="py-2.5 px-2 w-20 text-center"
+                    title="Rang-Verschiebung durch die aktiven Modifikatoren im Vergleich zum Grundprofil (z. B. +3 = 3 Plätze aufgestiegen)"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('delta')}
+                      className="inline-flex items-center gap-1 hover:text-[#E6EDF5] cursor-pointer"
+                    >
+                      Δ-Rang <ArrowUpDown className="w-3 h-3" />
+                    </button>
+                  </th>
+                )}
                 <th className="py-2.5 px-3">
                   <button
                     type="button"
@@ -519,7 +1168,22 @@ export const RankingView: React.FC<RankingViewProps> = ({
                     Einheit <ArrowUpDown className="w-3 h-3" />
                   </button>
                 </th>
-                <th className="py-2.5 px-3 text-right">
+                {showFactionColumn && (
+                  <th className="py-2.5 px-3">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('faction')}
+                      className="inline-flex items-center gap-1 hover:text-[#E6EDF5] cursor-pointer"
+                    >
+                      {isSpaceMarines ? 'Fraktion / Orden' : 'Fraktion'}{' '}
+                      <ArrowUpDown className="w-3 h-3" />
+                    </button>
+                  </th>
+                )}
+                <th
+                  className="py-2.5 px-3 text-right"
+                  title="Punktekosten der Einheit in der Standard-Truppgröße"
+                >
                   <button
                     type="button"
                     onClick={() => toggleSort('pts')}
@@ -528,7 +1192,22 @@ export const RankingView: React.FC<RankingViewProps> = ({
                     Pkt <ArrowUpDown className="w-3 h-3" />
                   </button>
                 </th>
-                <th className="py-2.5 px-3 text-right">
+                <th
+                  className="py-2.5 px-3 text-right"
+                  title={
+                    direction === 'offense'
+                      ? metricScale === 'per_pt'
+                        ? 'Erwartete ausgeschaltete Ziel-Punkte geteilt durch eigene Punktekosten (100 % = holt eigene Punkte in 1 Aktivierung rein)'
+                        : 'Durchschnittlich verursachte verlorene Lebenspunkte (Wounds) beim Ziel nach Rüstungswurf, Retter, FNP und Overkill'
+                      : direction === 'combined'
+                      ? metricScale === 'per_pt'
+                        ? 'Multiplikativer Allrounder-Score: (Angriffs-Effizienz)^w × (Haltbarkeit/Pkt)^(1−w) × 100'
+                        : 'Multiplikativer Gesamtwert in Punkten: (Ø ausgeschaltete Pkt)^w × (Angreifer-Pkt bis Wipe)^(1−w)'
+                      : metricScale === 'per_pt'
+                      ? 'Wie viele Punkte an Referenz-Angreifern nötig sind, um 1 Punkt dieser Einheit auszulöschen (höher = haltbarer pro Punkt)'
+                      : 'Erwartete Punktekosten des Referenz-Angreifers, um die gesamte Einheit auszulöschen'
+                  }
+                >
                   <button
                     type="button"
                     onClick={() => toggleSort('primary')}
@@ -536,53 +1215,114 @@ export const RankingView: React.FC<RankingViewProps> = ({
                   >
                     {direction === 'offense'
                       ? metricScale === 'per_pt'
-                        ? 'Effizienz (Pkt/Pkt)'
-                        : 'Ø Schaden'
+                        ? 'Punkte-Effizienz'
+                        : 'Ø Schaden (Wounds)'
+                      : direction === 'combined'
+                      ? metricScale === 'per_pt'
+                        ? 'Kombi-Score'
+                        : 'Kombi-Wert'
                       : metricScale === 'per_pt'
                       ? 'Haltbarkeit / Pkt'
-                      : 'Pkt bis Wipe'}
+                      : 'Angreifer-Pkt bis Wipe'}
                     <ArrowUpDown className="w-3 h-3" />
                   </button>
                 </th>
-                <th className="py-2.5 px-3 text-right">Δ durch Mods</th>
-                <th className="py-2.5 px-3 text-right">
+                {hasActiveMods && (
+                  <th
+                    className="py-2.5 px-3 text-right"
+                    title="Veränderung der Hauptmetrik durch die aktuell aktivierten Modifikatoren im Vergleich zum Grundprofil"
+                  >
+                    Δ durch Mods
+                  </th>
+                )}
+                <th
+                  className="py-2.5 px-3 text-right"
+                  title={
+                    direction === 'offense'
+                      ? metricScale === 'per_pt'
+                        ? 'Durchschnittlich verursachte verlorene Lebenspunkte (Wounds) beim Ziel nach Rüstungswurf, Retter, FNP und Overkill'
+                        : 'Erwartete ausgeschaltete Ziel-Punkte geteilt durch eigene Punktekosten'
+                      : direction === 'combined'
+                      ? metricScale === 'per_pt'
+                        ? 'Angriffs-Effizienz (ausgeschaltete Ziel-Punkte pro eigenem Punkt)'
+                        : 'Erwartete ausgeschaltete Ziel-Punkte in 1 Aktivierung'
+                      : metricScale === 'per_pt'
+                      ? 'Erwartete Punktekosten des Referenz-Angreifers, um die gesamte Einheit auszulöschen'
+                      : 'Benötigte Angreifer-Punkte geteilt durch eigene Punktekosten'
+                  }
+                >
                   <button
                     type="button"
-                    onClick={() => toggleSort('damage')}
+                    onClick={() => toggleSort('secondary')}
                     className="inline-flex items-center gap-1 hover:text-[#E6EDF5] cursor-pointer"
                   >
-                    {direction === 'offense' ? 'Ø Schaden' : 'Angreifer-Pkt'}
+                    {direction === 'offense'
+                      ? metricScale === 'per_pt'
+                        ? 'Ø Schaden (Wounds)'
+                        : 'Punkte-Effizienz'
+                      : direction === 'combined'
+                      ? metricScale === 'per_pt'
+                        ? 'Angriff (Eff.)'
+                        : 'Angriff (Pkt)'
+                      : metricScale === 'per_pt'
+                      ? 'Angreifer-Pkt bis Wipe'
+                      : 'Haltbarkeit / Pkt'}
                     <ArrowUpDown className="w-3 h-3" />
                   </button>
                 </th>
                 {direction === 'offense' ? (
-                  <th className="py-2.5 px-3 text-right">
+                  <th
+                    className="py-2.5 px-3 text-right"
+                    title="Durchschnittliche Anzahl vollständig ausgeschalteter gegnerischer Modelle pro Aktivierung"
+                  >
                     <button
                       type="button"
                       onClick={() => toggleSort('kills')}
                       className="inline-flex items-center gap-1 hover:text-[#E6EDF5] cursor-pointer"
                     >
-                      Ø Kills <ArrowUpDown className="w-3 h-3" />
+                      Ø tote Modelle <ArrowUpDown className="w-3 h-3" />
+                    </button>
+                  </th>
+                ) : direction === 'combined' ? (
+                  <th
+                    className="py-2.5 px-3 text-right"
+                    title="Haltbarkeit gegen die gewählten Referenz-Angreifer"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('kills')}
+                      className="inline-flex items-center gap-1 hover:text-[#E6EDF5] cursor-pointer"
+                    >
+                      {metricScale === 'per_pt' ? 'Haltbarkeit / Pkt' : 'Haltbarkeit (Pkt)'}{' '}
+                      <ArrowUpDown className="w-3 h-3" />
                     </button>
                   </th>
                 ) : (
                   <th className="py-2.5 px-3 text-right">Defensiv-Profil</th>
                 )}
-                <th className="py-2.5 px-3">Ausrüstung</th>
+                <th
+                  className="py-2.5 px-3"
+                  title="Exakte Waffen und Anzahlen, die in dieser Zeile gewertet werden (zum Anpassen Zeile anklicken)"
+                >
+                  Gewertete Bewaffnung
+                </th>
                 <th className="py-2.5 px-2 w-8" />
               </tr>
             </thead>
             <tbody className="divide-y divide-[#1A2434] text-sm">
               {sortedRows.map((row) => {
-                const disabled = direction === 'offense' && !row.hasKnownLoadout;
-                const rank = direction === 'offense' ? row.modifiedRank : row.modifiedDefRank;
-                const rankDelta = direction === 'offense' ? row.rankDelta : row.defRankDelta;
+                const disabled = direction !== 'defense' && !row.hasKnownLoadout;
+                const rankInfo = rankInfoById.get(row.rowId);
+                const rank = rankInfo?.rank ?? null;
+                const rankDelta = rankInfo?.rankDelta ?? 0;
 
                 const primaryVal =
                   direction === 'offense'
                     ? metricScale === 'per_pt'
                       ? row.efficiency
                       : row.expectedDamage
+                    : direction === 'combined'
+                    ? computeCombinedMod(row)
                     : metricScale === 'per_pt'
                     ? row.durabilityPerPt
                     : row.durabilityPtsToKill;
@@ -592,12 +1332,23 @@ export const RankingView: React.FC<RankingViewProps> = ({
                     ? metricScale === 'per_pt'
                       ? row.efficiencyDelta
                       : row.damageDelta
-                    : row.durabilityDelta;
+                    : direction === 'combined'
+                    ? computeCombinedMod(row) - computeCombinedBase(row)
+                    : metricScale === 'per_pt'
+                    ? row.durabilityDelta
+                    : row.durabilityPtsDelta;
 
                 return (
                   <tr
-                    key={row.datasheetId}
-                    onClick={() => onSelectUnit(row.datasheetId)}
+                    key={row.rowId}
+                    onClick={() =>
+                      onSelectUnit(
+                        row.datasheetId,
+                        row.unitSize,
+                        row.variantId !== 'base' ? row.variantWeapons : undefined,
+                        row.variantLabel || undefined
+                      )
+                    }
                     className={`h-10 transition-colors cursor-pointer ${
                       disabled
                         ? 'opacity-45 bg-[#0D131F] hover:bg-[#131C2D]'
@@ -605,69 +1356,140 @@ export const RankingView: React.FC<RankingViewProps> = ({
                     }`}
                   >
                     <td className="py-2 px-3 text-right font-mono tabular-nums text-xs text-[#8C9DB5]">
-                      {rank ?? '—'}
+                      {rank !== null ? `#${rank}` : '—'}
                     </td>
 
-                    <td className="py-2 px-2 text-center font-mono tabular-nums text-xs">
-                      {rankDelta > 0 ? (
-                        <span className="inline-flex items-center gap-0.5 text-emerald-400 font-medium">
-                          <ArrowUp className="w-3 h-3" />+{rankDelta}
-                        </span>
-                      ) : rankDelta < 0 ? (
-                        <span className="inline-flex items-center gap-0.5 text-red-400 font-medium">
-                          <ArrowDown className="w-3 h-3" />
-                          {rankDelta}
-                        </span>
-                      ) : (
-                        <span className="text-[#54647B]">—</span>
-                      )}
-                    </td>
+                    {hasActiveMods && (
+                      <td className="py-2 px-2 text-center font-mono tabular-nums text-xs">
+                        {rankDelta > 0 ? (
+                          <span className="inline-flex items-center gap-0.5 text-emerald-400 font-medium">
+                            <ArrowUp className="w-3 h-3" />+{rankDelta}
+                          </span>
+                        ) : rankDelta < 0 ? (
+                          <span className="inline-flex items-center gap-0.5 text-red-400 font-medium">
+                            <ArrowDown className="w-3 h-3" />
+                            {rankDelta}
+                          </span>
+                        ) : (
+                          <span className="text-[#54647B]">0</span>
+                        )}
+                      </td>
+                    )}
 
                     <td className="py-2 px-3">
-                      <div className="flex items-baseline gap-2">
+                      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                         <span className="font-medium text-[#E6EDF5]">{row.name}</span>
+                        {row.variantLabel && (
+                          <span
+                            className={`text-[11px] px-1.5 py-0.2 rounded border ${
+                              row.isCustomVariant
+                                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                : 'bg-sky-500/10 border-sky-500/30 text-sky-300'
+                            }`}
+                          >
+                            {row.variantLabel}
+                          </span>
+                        )}
                         <span className="text-xs text-[#6E8099]">
-                          {row.unitSize} Mod · {row.role}
+                          {row.unitSize} Mod. · {row.role}
                         </span>
                       </div>
                     </td>
 
-                    <td className="py-2 px-3 text-right font-mono tabular-nums text-xs text-[#CBD5E1]">
+                    {showFactionColumn && (
+                      <td className="py-2 px-3 text-xs whitespace-nowrap">
+                        <span
+                          className={
+                            isSpaceMarines && row.subFaction !== 'Adeptus Astartes'
+                              ? 'text-amber-200/90 font-medium'
+                              : 'text-[#94A3B8]'
+                          }
+                        >
+                          {getRowFactionDisplay(row)}
+                        </span>
+                      </td>
+                    )}
+
+                    <td
+                      className="py-2 px-3 text-right font-mono tabular-nums text-xs text-[#CBD5E1] whitespace-nowrap"
+                      title={
+                        row.wargearExtraPts > 0
+                          ? `Basis ${row.pts - row.wargearExtraPts} Pkt + ${row.wargearExtraPts} Pkt Ausrüstung`
+                          : undefined
+                      }
+                    >
                       {row.pts}
+                      {row.wargearExtraPts > 0 && (
+                        <span className="text-[10px] text-amber-300/90 ml-1">
+                          +{row.wargearExtraPts}
+                        </span>
+                      )}
                     </td>
 
                     <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-[#E6EDF5]">
                       {disabled
                         ? '—'
-                        : direction === 'offense' && metricScale === 'per_pt'
-                        ? `${(primaryVal * 100).toFixed(1)} %`
-                        : primaryVal.toFixed(2)}
+                        : direction === 'offense'
+                        ? metricScale === 'per_pt'
+                          ? `${fmtDe(primaryVal * 100, 1)} %`
+                          : `${fmtDe(primaryVal, 2)} W`
+                        : direction === 'combined'
+                        ? metricScale === 'per_pt'
+                          ? `${fmtDe(primaryVal * 100, 1)}`
+                          : `${fmtDe(primaryVal, 0)} Pkt`
+                        : metricScale === 'per_pt'
+                        ? `${fmtDe(primaryVal, 2)}×`
+                        : `${fmtDe(primaryVal, 0)} Pkt`}
                     </td>
 
-                    <td className="py-2 px-3 text-right font-mono tabular-nums text-xs">
-                      {disabled || Math.abs(modDeltaVal) < 1e-4 ? (
-                        <span className="text-[#54647B]">0,00</span>
-                      ) : (
-                        <span className={modDeltaVal > 0 ? 'text-emerald-400' : 'text-red-400'}>
-                          {modDeltaVal > 0 ? '+' : ''}
-                          {direction === 'offense' && metricScale === 'per_pt'
-                            ? `${(modDeltaVal * 100).toFixed(1)} pp`
-                            : modDeltaVal.toFixed(2)}
-                        </span>
-                      )}
-                    </td>
+                    {hasActiveMods && (
+                      <td className="py-2 px-3 text-right font-mono tabular-nums text-xs">
+                        {disabled || Math.abs(modDeltaVal) < 1e-4 ? (
+                          <span className="text-[#54647B]">0,00</span>
+                        ) : (
+                          <span className={modDeltaVal > 0 ? 'text-emerald-400' : 'text-red-400'}>
+                            {modDeltaVal > 0 ? '+' : ''}
+                            {direction === 'offense'
+                              ? metricScale === 'per_pt'
+                                ? `${fmtDe(modDeltaVal * 100, 1)} pp`
+                                : `${fmtDe(modDeltaVal, 2)} W`
+                              : direction === 'combined'
+                              ? metricScale === 'per_pt'
+                                ? `${fmtDe(modDeltaVal * 100, 1)}`
+                                : `${fmtDe(modDeltaVal, 0)} Pkt`
+                              : metricScale === 'per_pt'
+                              ? `${fmtDe(modDeltaVal, 2)}×`
+                              : `${fmtDe(modDeltaVal, 0)} Pkt`}
+                          </span>
+                        )}
+                      </td>
+                    )}
 
                     <td className="py-2 px-3 text-right font-mono tabular-nums text-xs text-[#CBD5E1]">
                       {disabled
                         ? '—'
                         : direction === 'offense'
-                        ? row.expectedDamage.toFixed(2)
-                        : `${row.durabilityPtsToKill.toFixed(0)} Pkt`}
+                        ? metricScale === 'per_pt'
+                          ? `${fmtDe(row.expectedDamage, 2)} W`
+                          : `${fmtDe(row.efficiency * 100, 1)} %`
+                        : direction === 'combined'
+                        ? metricScale === 'per_pt'
+                          ? `${fmtDe(row.efficiency * 100, 1)} %`
+                          : `${fmtDe(row.expectedPtsKilled, 0)} Pkt`
+                        : metricScale === 'per_pt'
+                        ? `${fmtDe(row.durabilityPtsToKill, 0)} Pkt`
+                        : `${fmtDe(row.durabilityPerPt, 2)}×`}
                     </td>
 
                     {direction === 'offense' ? (
                       <td className="py-2 px-3 text-right font-mono tabular-nums text-xs text-[#CBD5E1]">
-                        {disabled ? '—' : row.expectedModelsKilled.toFixed(2)}
+                        {disabled ? '—' : `${fmtDe(row.expectedModelsKilled, 2)} Mod.`}
+                      </td>
+                    ) : direction === 'combined' ? (
+                      <td className="py-2 px-3 text-right font-mono tabular-nums text-xs text-sky-300/90">
+                        {metricScale === 'per_pt'
+                          ? `${fmtDe(row.durabilityPerPt, 2)}×`
+                          : `${fmtDe(row.durabilityPtsToKill, 0)} Pkt`}
                       </td>
                     ) : (
                       <td className="py-2 px-3 text-right font-mono tabular-nums text-xs text-[#94A3B8]">
@@ -677,8 +1499,50 @@ export const RankingView: React.FC<RankingViewProps> = ({
                       </td>
                     )}
 
-                    <td className="py-2 px-3 text-xs text-[#8C9DB5] whitespace-nowrap">
-                      {loadoutSourceLabel(row.loadoutSource)}
+                    <td
+                      className="py-2 px-3 text-xs max-w-[260px]"
+                      title={
+                        row.evaluatedWeapons.length > 0
+                          ? `${row.evaluatedWeapons
+                              .map((w) => `${w.count}× ${w.name}`)
+                              .join(' · ')} (Quelle: ${loadoutSourceLabel(row.loadoutSource)})`
+                          : `Quelle: ${loadoutSourceLabel(row.loadoutSource)}`
+                      }
+                    >
+                      {row.evaluatedWeapons.length > 0 ? (
+                        <div className="space-y-0.5">
+                          <div className="text-[#CBD5E1] truncate">
+                            {row.evaluatedWeapons
+                              .slice(0, 2)
+                              .map((w) => `${w.count}× ${w.name}`)
+                              .join(', ')}
+                            {row.evaluatedWeapons.length > 2 && (
+                              <span className="text-amber-300/90 ml-1">
+                                +{row.evaluatedWeapons.length - 2}
+                              </span>
+                            )}
+                          </div>
+                          <div
+                            className={`text-[10px] ${
+                              row.loadoutSource === 'manual'
+                                ? 'text-amber-300'
+                                : 'text-[#6E8099]'
+                            }`}
+                          >
+                            {loadoutSourceLabel(row.loadoutSource)}
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-[#6E8099]">
+                          {!row.hasKnownLoadout
+                            ? 'Unbekannt'
+                            : weaponMode === 'ranged'
+                            ? 'Keine Fernkampfwaffen'
+                            : weaponMode === 'melee'
+                            ? 'Keine Nahkampfwaffen'
+                            : 'Keine Waffen'}
+                        </span>
+                      )}
                     </td>
 
                     <td className="py-2 px-2 text-right text-[#54647B]">

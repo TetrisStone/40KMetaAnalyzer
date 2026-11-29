@@ -233,13 +233,26 @@ export function rebuildWahapediaFromRaw(
   };
 
   const factionsRows = readCsv('Factions.csv');
-  const dsRows = readCsv('Datasheets.csv');
+  const sourceRows = readCsv('Source.csv');
+  const dsRowsRaw = readCsv('Datasheets.csv');
   const modelRows = readCsv('Datasheets_models.csv');
   const wargearRows = readCsv('Datasheets_wargear.csv');
   const costRows = readCsv('Datasheets_models_cost.csv');
   const kwRows = readCsv('Datasheets_keywords.csv');
   const abRows = readCsv('Datasheets_abilities.csv');
   const detRows = readCsv('Detachments.csv');
+
+  // Exclude Warhammer Legends sources & virtual placeholder datasheets (Matched Play only)
+  const legendSourceIds = new Set(
+    sourceRows.filter((s) => /legends/i.test(s.name || '')).map((s) => s.id)
+  );
+  const dsRows = dsRowsRaw.filter((d) => {
+    if (!d.id || !d.name) return false;
+    if (String(d.virtual || '').toLowerCase() === 'true') return false;
+    if (d.source_id && legendSourceIds.has(d.source_id)) return false;
+    return true;
+  });
+  const allowedDsIds = new Set(dsRows.map((d) => d.id));
 
   const db = getDb();
   const issues: Array<{
@@ -262,6 +275,7 @@ export function rebuildWahapediaFromRaw(
       'weapons',
       'weapon_kw',
       'costs',
+      'wargear_costs',
       'keywords',
       'abilities',
       'detachments',
@@ -320,6 +334,7 @@ export function rebuildWahapediaFromRaw(
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     for (const r of modelRows) {
+      if (!allowedDsIds.has(r.datasheet_id)) continue;
       const mVal = parsePlusNumber(r.M) ?? 6;
       const tVal = parsePlusNumber(r.T) ?? 4;
       const svVal = parsePlusNumber(r.Sv) ?? 4;
@@ -354,7 +369,7 @@ export function rebuildWahapediaFromRaw(
     );
 
     for (const r of wargearRows) {
-      if (!r.datasheet_id || !r.name) continue;
+      if (!r.datasheet_id || !r.name || !allowedDsIds.has(r.datasheet_id)) continue;
       const rangeStr = (r.range || '').toLowerCase();
       const melee = rangeStr.includes('melee') ? 1 : 0;
       const rangeIn = melee ? 0 : parsePlusNumber(r.range) ?? 0;
@@ -434,14 +449,17 @@ export function rebuildWahapediaFromRaw(
     const insCost = db.prepare(
       `INSERT INTO costs (snapshot, datasheet_id, line, description, models, pts) VALUES (?, ?, ?, ?, ?, ?)`
     );
-    // Filter out 11th Ed section headers (empty/0 cost), wargear upgrade surcharges ("per ..."),
-    // and duplicate-unit surcharge sections (2nd+/3rd+/4th+ unit costs).
-    const baseUnitSizeByDs = new Map<string, number>();
+    const insWargearCost = db.prepare(
+      `INSERT OR REPLACE INTO wargear_costs (snapshot, datasheet_id, name, pts) VALUES (?, ?, ?, ?)`
+    );
+    // Filter out 11th Ed section headers (empty/0 cost) and duplicate-unit surcharge sections (2nd+/3rd+/4th+ unit costs),
+    // while capturing 11th Ed wargear upgrade costs ("per <WeaponName> | <pts>").
+    const unitSizesByDs = new Map<string, number[]>();
     const seenCostByDs = new Set<string>();
     const inSurchargeByDs = new Map<string, boolean>();
 
     for (const r of costRows) {
-      if (!r.datasheet_id) continue;
+      if (!r.datasheet_id || !allowedDsIds.has(r.datasheet_id)) continue;
       const desc = stripHtml(r.description || '');
       const upperDesc = desc.toUpperCase();
       const pts = parsePlusNumber(r.cost) ?? 0;
@@ -459,7 +477,13 @@ export function rebuildWahapediaFromRaw(
         continue;
       }
 
-      if (/^per\s+/i.test(desc)) continue;
+      if (/^per\s+/i.test(desc)) {
+        const wgName = desc.replace(/^per\s+/i, '').trim();
+        if (wgName && pts > 0) {
+          insWargearCost.run(safeSnap, r.datasheet_id, wgName, pts);
+        }
+        continue;
+      }
       if (inSurchargeByDs.get(r.datasheet_id)) continue;
 
       const modelsMatch = desc.match(/(\d+)\s*model/i);
@@ -468,15 +492,15 @@ export function rebuildWahapediaFromRaw(
       if (seenCostByDs.has(dedupeKey)) continue;
       seenCostByDs.add(dedupeKey);
 
-      if (!baseUnitSizeByDs.has(r.datasheet_id)) {
-        baseUnitSizeByDs.set(r.datasheet_id, models);
-      }
+      const sizes = unitSizesByDs.get(r.datasheet_id) ?? [];
+      sizes.push(models);
+      unitSizesByDs.set(r.datasheet_id, sizes);
 
       insCost.run(safeSnap, r.datasheet_id, r.line || '1', desc, models, pts);
     }
 
     // Derive structured default loadouts from Datasheets.csv -> loadout column (NO rule text stored!)
-    // Saved as source='40kdc' fallback (priority #2 after list-derived, overridden by manual if set).
+    // Generated for EVERY valid unit size (e.g. 3 Mod & 6 Mod Aggressors, 5 Mod & 10 Mod Intercessors).
     const weaponsByDs = new Map<
       string,
       Array<{ line: string; sub: string; name: string; norm: string; melee: number }>
@@ -490,7 +514,7 @@ export function rebuildWahapediaFromRaw(
         .trim();
 
     for (const r of wargearRows) {
-      if (!r.datasheet_id || !r.name) continue;
+      if (!r.datasheet_id || !r.name || !allowedDsIds.has(r.datasheet_id)) continue;
       const arr = weaponsByDs.get(r.datasheet_id) ?? [];
       const melee = (r.range || '').toLowerCase().includes('melee') ? 1 : 0;
       arr.push({
@@ -515,82 +539,98 @@ export function rebuildWahapediaFromRaw(
       const dsWeapons = weaponsByDs.get(ds.id);
       if (!dsWeapons || dsWeapons.length === 0) continue;
 
-      const unitSize = baseUnitSizeByDs.get(ds.id) ?? 1;
+      const sizes = unitSizesByDs.get(ds.id) ?? [1];
       const cleanLoadout = stripHtml(ds.loadout);
       const clauses = cleanLoadout
         .split(/\.\s+|\n+/)
         .map((c) => c.trim())
         .filter(Boolean);
 
-      const countMap = new Map<string, { line: string; sub: string; count: number }>();
+      // Count specific single-model leader clauses (e.g. "The Knight Master is equipped with:")
+      const singleModelClauseCount = clauses.filter((cl) => {
+        const ci = cl.indexOf(':');
+        if (ci < 0) return false;
+        const p = cl.slice(0, ci).toLowerCase().trim();
+        return (
+          !p.includes('every ') &&
+          !p.includes('each ') &&
+          !p.includes('this model') &&
+          !/^\d+\s+/.test(p)
+        );
+      }).length;
 
-      for (const clause of clauses) {
-        const colonIdx = clause.indexOf(':');
-        if (colonIdx < 0) continue;
-        const prefix = clause.slice(0, colonIdx).toLowerCase();
-        const itemsStr = clause.slice(colonIdx + 1).replace(/\.$/, '').trim();
-        if (!itemsStr) continue;
+      for (const unitSize of sizes) {
+        const countMap = new Map<string, { line: string; sub: string; count: number }>();
 
-        let multiplier = 1;
-        if (prefix.includes('every model')) {
-          multiplier = unitSize;
-        } else if (prefix.includes('this model')) {
-          multiplier = 1;
-        } else if (/^\d+\s+/.test(prefix)) {
-          const m = prefix.match(/^(\d+)/);
-          multiplier = m ? Number(m[1]) : 1;
-        } else if (prefix.includes('each ')) {
-          multiplier = unitSize > 1 ? Math.max(1, unitSize - 1) : 1;
-        }
+        for (const clause of clauses) {
+          const colonIdx = clause.indexOf(':');
+          if (colonIdx < 0) continue;
+          const prefix = clause.slice(0, colonIdx).toLowerCase().trim();
+          const itemsStr = clause.slice(colonIdx + 1).replace(/\.$/, '').trim();
+          if (!itemsStr) continue;
 
-        const items = itemsStr
-          .split(/[;,]/)
-          .map((x) => x.trim())
-          .filter(Boolean);
+          let multiplier = 1;
+          if (prefix.includes('every model')) {
+            multiplier = unitSize;
+          } else if (prefix.includes('this model')) {
+            multiplier = 1;
+          } else if (/^\d+\s+/.test(prefix)) {
+            const m = prefix.match(/^(\d+)/);
+            multiplier = m ? Number(m[1]) : 1;
+          } else if (prefix.includes('every ') || prefix.includes('each ')) {
+            multiplier =
+              unitSize > 1 ? Math.max(1, unitSize - Math.min(unitSize - 1, singleModelClauseCount)) : 1;
+          }
 
-        for (const item of items) {
-          const m = item.match(/^(\d+)\s+(.+)$/);
-          const perModelCount = m ? Number(m[1]) : 1;
-          const rawWepName = (m ? m[2] : item).replace(/\.$/, '').trim();
-          const targetNorm = normWep(rawWepName);
-          if (!targetNorm) continue;
+          const items = itemsStr
+            .split(/[;,]/)
+            .map((x) => x.trim())
+            .filter(Boolean);
 
-          // Match exact weapon name or base name before " - " (avoid double-counting Strike+Sweep profiles)
-          const matches = dsWeapons.filter(
-            (w) =>
-              w.norm === targetNorm ||
-              w.norm === targetNorm.replace(/s$/, '') ||
-              w.norm.startsWith(`${targetNorm} -`) ||
-              w.norm.startsWith(`${targetNorm} –`)
-          );
+          for (const item of items) {
+            const m = item.match(/^(\d+)\s+(.+)$/);
+            const perModelCount = m ? Number(m[1]) : 1;
+            const rawWepName = (m ? m[2] : item).replace(/\.$/, '').trim();
+            const targetNorm = normWep(rawWepName);
+            if (!targetNorm) continue;
 
-          if (matches.length === 0) continue;
+            // Match exact weapon name or base name before " - " (avoid double-counting Strike+Sweep profiles)
+            const matches = dsWeapons.filter(
+              (w) =>
+                w.norm === targetNorm ||
+                w.norm === targetNorm.replace(/s$/, '') ||
+                w.norm.startsWith(`${targetNorm} -`) ||
+                w.norm.startsWith(`${targetNorm} –`)
+            );
 
-          // Keep at most one profile per melee/ranged type for multi-profile weapons (prefer sub === '1')
-          const chosenByMode = new Map<number, typeof matches[number]>();
-          for (const w of matches) {
-            const existing = chosenByMode.get(w.melee);
-            if (!existing || (existing.sub !== '1' && w.sub === '1')) {
-              chosenByMode.set(w.melee, w);
+            if (matches.length === 0) continue;
+
+            // Keep at most one profile per melee/ranged type for multi-profile weapons (prefer sub === '1')
+            const chosenByMode = new Map<number, typeof matches[number]>();
+            for (const w of matches) {
+              const existing = chosenByMode.get(w.melee);
+              if (!existing || (existing.sub !== '1' && w.sub === '1')) {
+                chosenByMode.set(w.melee, w);
+              }
+            }
+
+            for (const w of chosenByMode.values()) {
+              const key = `${w.line}:${w.sub}`;
+              const cur = countMap.get(key);
+              const add = perModelCount * multiplier;
+              countMap.set(key, {
+                line: w.line,
+                sub: w.sub,
+                count: (cur?.count ?? 0) + add,
+              });
             }
           }
-
-          for (const w of chosenByMode.values()) {
-            const key = `${w.line}:${w.sub}`;
-            const cur = countMap.get(key);
-            const add = perModelCount * multiplier;
-            countMap.set(key, {
-              line: w.line,
-              sub: w.sub,
-              count: (cur?.count ?? 0) + add,
-            });
-          }
         }
-      }
 
-      for (const entry of countMap.values()) {
-        if (entry.count > 0) {
-          insLoadout.run(ds.id, unitSize, entry.line, entry.sub, entry.count);
+        for (const entry of countMap.values()) {
+          if (entry.count > 0) {
+            insLoadout.run(ds.id, unitSize, entry.line, entry.sub, entry.count);
+          }
         }
       }
     }
@@ -599,7 +639,7 @@ export function rebuildWahapediaFromRaw(
       `INSERT INTO keywords (snapshot, datasheet_id, keyword, model, is_faction_keyword) VALUES (?, ?, ?, ?, ?)`
     );
     for (const r of kwRows) {
-      if (r.datasheet_id && r.keyword) {
+      if (r.datasheet_id && r.keyword && allowedDsIds.has(r.datasheet_id)) {
         insKw.run(
           safeSnap,
           r.datasheet_id,
@@ -615,7 +655,7 @@ export function rebuildWahapediaFromRaw(
       `INSERT INTO abilities (snapshot, datasheet_id, line, model, name, type, parameter) VALUES (?, ?, ?, ?, ?, ?, ?)`
     );
     for (const r of abRows) {
-      if (r.datasheet_id && r.name) {
+      if (r.datasheet_id && r.name && allowedDsIds.has(r.datasheet_id)) {
         insAb.run(
           safeSnap,
           r.datasheet_id,
@@ -661,6 +701,7 @@ export async function fetchWahapediaLive(editionPath = 'wh40k11ed'): Promise<{
 
   const fileList = [
     'Last_update.csv',
+    'Source.csv',
     'Factions.csv',
     'Datasheets.csv',
     'Datasheets_models.csv',
@@ -695,18 +736,30 @@ export async function fetchWahapediaLive(editionPath = 'wh40k11ed'): Promise<{
 }
 
 // =============================================================================
-// 2. TABLETOP HERALD ADAPTER (Rate-Limited 2s, Strict Privacy Scrubbing)
+// 2. TABLETOP HERALD ADAPTER (Rate-Limited 2s, Strict Privacy Scrubbing,
+//    Rounds + Authenticated Army Lists with Resumable Raw Cache)
 // =============================================================================
 
 let lastHeraldRequestAt = 0;
 
-async function heraldRateLimitedFetch(endpointPath: string, token?: string): Promise<unknown> {
+async function waitForHeraldSlot(): Promise<void> {
   const now = Date.now();
   const waitMs = Math.max(0, 2000 - (now - lastHeraldRequestAt));
   if (waitMs > 0) {
     await new Promise((r) => setTimeout(r, waitMs));
   }
   lastHeraldRequestAt = Date.now();
+}
+
+function getHeraldUserAgent(): string {
+  return process.env.HERALD_USER_AGENT || '40k-Meta-Mathhammer-Analyzer/1.0 (private)';
+}
+
+async function heraldRateLimitedFetchRaw(
+  endpointPath: string,
+  token?: string
+): Promise<{ status: number; contentType: string; text: string; json: unknown | null }> {
+  await waitForHeraldSlot();
 
   const url = new URL(`https://${ALLOWED_HERALD_HOST}${endpointPath}`);
   if (url.hostname !== ALLOWED_HERALD_HOST) {
@@ -714,8 +767,8 @@ async function heraldRateLimitedFetch(endpointPath: string, token?: string): Pro
   }
 
   const headers: Record<string, string> = {
-    'User-Agent': process.env.HERALD_USER_AGENT || '40k-Meta-Mathhammer-Analyzer/1.0 (private)',
-    Accept: 'application/json',
+    'User-Agent': getHeraldUserAgent(),
+    Accept: 'application/json, text/plain;q=0.9, */*;q=0.8',
   };
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
@@ -735,13 +788,101 @@ async function heraldRateLimitedFetch(endpointPath: string, token?: string): Pro
   if (!resp.ok) {
     throw new Error(`Tabletop Herald Anfrage fehlgeschlagen (HTTP ${resp.status}).`);
   }
-  return resp.json();
+
+  const contentType = resp.headers.get('content-type') || '';
+  const text = await resp.text();
+  let json: unknown | null = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = null;
+  }
+  return { status: resp.status, contentType, text, json };
+}
+
+async function heraldRateLimitedFetch(endpointPath: string, token?: string): Promise<unknown> {
+  const res = await heraldRateLimitedFetchRaw(endpointPath, token);
+  if (res.json === null) {
+    throw new Error('Tabletop Herald Antwort war kein gültiges JSON.');
+  }
+  return res.json;
+}
+
+/**
+ * Authenticates against Tabletop Herald (/v1/auth/signin) using server-side env vars.
+ * Credentials and JWT never leave server memory and are never logged.
+ */
+async function heraldSignIn(): Promise<{ token: string; tokenField: string }> {
+  const user = (process.env.HERALD_USER || '').trim();
+  const pass = (process.env.HERALD_PASS || '').trim();
+  if (!user || !pass) {
+    throw new Error('HERALD_USER oder HERALD_PASS ist serverseitig nicht gesetzt.');
+  }
+
+  const tryPayload = async (bodyObj: Record<string, string>) => {
+    await waitForHeraldSlot();
+    const url = new URL(`https://${ALLOWED_HERALD_HOST}/v1/auth/signin`);
+    if (url.hostname !== ALLOWED_HERALD_HOST) {
+      throw new Error('Ungültiger Herald-Zielhost.');
+    }
+    const resp = await fetch(url.toString(), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'User-Agent': getHeraldUserAgent(),
+      },
+      body: JSON.stringify(bodyObj),
+      signal: AbortSignal.timeout(15000),
+    });
+
+    if (resp.status === 401 || resp.status === 403 || resp.status === 429) {
+      throw new Error(
+        `Tabletop Herald Login abgelehnt (HTTP ${resp.status}) – bitte HERALD_USER und HERALD_PASS in den Secrets prüfen (kein Retry).`
+      );
+    }
+    return resp;
+  };
+
+  // Standard Spring Boot LoginRequest: { username, password } (or email fallback only on 400 validation error)
+  let resp = await tryPayload({ username: user, password: pass });
+  if (resp.status === 400) {
+    resp = await tryPayload({ email: user, password: pass });
+  }
+  if (!resp.ok) {
+    throw new Error(`Tabletop Herald Login fehlgeschlagen (HTTP ${resp.status}).`);
+  }
+
+  const authHeader = resp.headers.get('authorization') || '';
+  const text = await resp.text();
+  let data: Record<string, unknown> = {};
+  try {
+    data = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    data = {};
+  }
+
+  for (const field of ['accessToken', 'token', 'jwt', 'idToken', 'bearerToken']) {
+    const val = data[field];
+    if (typeof val === 'string' && val.length > 10) {
+      return { token: val.replace(/^Bearer\s+/i, ''), tokenField: field };
+    }
+  }
+  if (authHeader.toLowerCase().startsWith('bearer ')) {
+    return { token: authHeader.slice(7).trim(), tokenField: 'header:Authorization' };
+  }
+
+  throw new Error(
+    `Tabletop Herald Login erfolgreich, aber kein JWT-Token in der Antwort gefunden (Felder: ${Object.keys(data).join(', ')}).`
+  );
 }
 
 function hashHeraldPlayer(userId: string): string {
   const salt = process.env.PLAYER_HASH_SALT || 'local_private_salt_40k';
   return crypto.createHash('sha256').update(`${salt}:herald:${userId}`).digest('hex').slice(0, 20);
 }
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Strips all PII / real names recursively BEFORE writing raw responses to disk.
@@ -761,10 +902,11 @@ function scrubPiiRecursive(obj: unknown): unknown {
       'playername',
       'realname',
       'clubname',
+      'externaluserid',
     ]);
     for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
       if (piiKeys.has(k.toLowerCase())) continue;
-      if (k === 'userId' && typeof v === 'string') {
+      if ((k === 'userId' || k === 'ownerId') && typeof v === 'string') {
         out.playerHash = hashHeraldPlayer(v);
         continue;
       }
@@ -775,65 +917,358 @@ function scrubPiiRecursive(obj: unknown): unknown {
   return obj;
 }
 
-export async function fetchHeraldEvent(rawEventId: string): Promise<{
+/**
+ * Scrubs raw player UUIDs inside Herald round pairings (players[], playerScores, gameResults, etc.)
+ * BEFORE writing rounds/round_<n>.json to disk.
+ */
+function scrubRoundPii(roundData: Record<string, unknown>): Record<string, unknown> {
+  const remapUserIdDict = (dict: unknown): Record<string, unknown> => {
+    if (!dict || typeof dict !== 'object' || Array.isArray(dict)) return {};
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(dict as Record<string, unknown>)) {
+      const hashedKey = UUID_REGEX.test(k) ? hashHeraldPlayer(k) : hashHeraldPlayer(k);
+      out[hashedKey] = scrubPiiRecursive(v);
+    }
+    return out;
+  };
+
+  const scrubbed = scrubPiiRecursive(roundData) as Record<string, unknown>;
+  if (Array.isArray(roundData.pairings)) {
+    scrubbed.pairings = (roundData.pairings as Array<Record<string, unknown>>).map((pairing) => {
+      const pCopy = scrubPiiRecursive(pairing) as Record<string, unknown>;
+      if (Array.isArray(pairing.players)) {
+        pCopy.players = (pairing.players as unknown[]).map((entry) => {
+          if (typeof entry === 'string') return hashHeraldPlayer(entry);
+          if (entry && typeof entry === 'object') {
+            const eObj = entry as Record<string, unknown>;
+            if (typeof eObj.userId === 'string') return hashHeraldPlayer(eObj.userId);
+            return scrubPiiRecursive(eObj);
+          }
+          return entry;
+        });
+      }
+      if (pairing.playerScores) pCopy.playerScores = remapUserIdDict(pairing.playerScores);
+      if (pairing.calculatedPlayerScores) {
+        pCopy.calculatedPlayerScores = remapUserIdDict(pairing.calculatedPlayerScores);
+      }
+      if (pairing.gameResults) pCopy.gameResults = remapUserIdDict(pairing.gameResults);
+      if (pairing.playerBonusPoints) {
+        pCopy.playerBonusPoints = remapUserIdDict(pairing.playerBonusPoints);
+      }
+      if (pairing.playerPairingTags) {
+        pCopy.playerPairingTags = remapUserIdDict(pairing.playerPairingTags);
+      }
+      if (pairing.participantPairingTags) {
+        pCopy.participantPairingTags = remapUserIdDict(pairing.participantPairingTags);
+      }
+      return pCopy;
+    });
+  }
+  return scrubbed;
+}
+
+/**
+ * Extracts raw army list text from Herald's armyList API payload (JSON or plain text).
+ */
+function extractArmyListText(rawPayload: unknown): string {
+  if (typeof rawPayload === 'string') return rawPayload.trim();
+  if (!rawPayload || typeof rawPayload !== 'object') return '';
+  const obj = rawPayload as Record<string, unknown>;
+  for (const key of ['listText', 'armyList', 'content', 'text', 'list', 'rawText', 'armyListText', 'body', 'data']) {
+    const val = obj[key];
+    if (typeof val === 'string' && val.trim().length > 0) {
+      return val.trim();
+    }
+    if (val && typeof val === 'object') {
+      const nested = extractArmyListText(val);
+      if (nested) return nested;
+    }
+  }
+  return '';
+}
+
+export interface HeraldSyncStatus {
+  running: boolean;
+  cancelRequested: boolean;
   eventId: string;
-  name: string;
+  eventName: string;
+  queueIndex: number;
+  queueTotal: number;
+  eventsCompleted: number;
+  stage: 'idle' | 'auth' | 'metadata' | 'rounds' | 'lists' | 'rebuilding' | 'done' | 'cancelled' | 'error';
+  message: string;
+  current: number;
+  total: number;
   playersImported: number;
   gamesImported: number;
-  cached: boolean;
-}> {
-  const eventId = rawEventId.replace(/[^a-zA-Z0-9_-]/g, '');
-  if (!eventId) throw new Error('Ungültige Tabletop-Herald Event-ID.');
+  listsImported: number;
+  listsDownloaded: number;
+  listsCached: number;
+  listsSkipped: number;
+  error: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
 
-  const db = getDb();
-  const existing = db
-    .prepare(`SELECT id, name, concluded, players FROM events WHERE source = 'herald' AND source_id = ?`)
-    .get(eventId) as { id: string; name: string; concluded: number; players: number } | undefined;
+export interface HeraldSearchParams {
+  startDate: string; // YYYY-MM-DD (default 2026-06-01 for 11th Edition)
+  endDate: string; // YYYY-MM-DD
+  minPlayers: number;
+  minRounds: number;
+  countryCode?: string; // '' or 'ALL' for all countries
+  onlyConcluded?: boolean;
+  excludeLeagues?: boolean;
+  excludeTeamEvents?: boolean;
+  maxPages?: number;
+}
 
-  if (existing && existing.concluded) {
-    return {
-      eventId: existing.id,
-      name: existing.name,
-      playersImported: existing.players,
-      gamesImported: 0,
-      cached: true,
-    };
+export interface HeraldTournamentSummary {
+  tournamentId: string;
+  name: string;
+  startDate: string;
+  endDate: string;
+  country: string;
+  city: string;
+  players: number;
+  rounds: number;
+  concluded: boolean;
+  gameSystemVersion: string;
+  type: string;
+  alreadyImported: boolean;
+  existingListsCount: number;
+  existingGamesCount: number;
+}
+
+const heraldSyncState: HeraldSyncStatus = {
+  running: false,
+  cancelRequested: false,
+  eventId: '',
+  eventName: '',
+  queueIndex: 0,
+  queueTotal: 0,
+  eventsCompleted: 0,
+  stage: 'idle',
+  message: '',
+  current: 0,
+  total: 0,
+  playersImported: 0,
+  gamesImported: 0,
+  listsImported: 0,
+  listsDownloaded: 0,
+  listsCached: 0,
+  listsSkipped: 0,
+  error: null,
+  startedAt: null,
+  finishedAt: null,
+};
+
+export function getHeraldSyncStatus(): HeraldSyncStatus {
+  return { ...heraldSyncState };
+}
+
+export function cancelHeraldSync(): HeraldSyncStatus {
+  if (heraldSyncState.running) {
+    heraldSyncState.cancelRequested = true;
+    heraldSyncState.message = 'Abbruch angefordert – schließe aktuellen Schritt sauber ab...';
+  }
+  return { ...heraldSyncState };
+}
+
+/**
+ * Deletes a tournament event and all its associated participants, games, lists, list_units,
+ * and (for Herald events) its raw archive folder under data/raw/herald/<sourceId>.
+ */
+export function deleteTournamentEvent(rawEventId: string): { deleted: boolean; eventId: string; rawRemoved: boolean } {
+  const cleanId = rawEventId.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!cleanId) throw new Error('Ungültige Event-ID.');
+  if (heraldSyncState.running) {
+    throw new Error('Bitte zuerst den laufenden Herald-Sync stoppen.');
   }
 
-  ensureDataDirs();
+  const db = getDb();
+  const row = db
+    .prepare(`SELECT id, source, source_id FROM events WHERE id = ? OR source_id = ? LIMIT 1`)
+    .get(cleanId, cleanId) as { id: string; source: string; source_id: string } | undefined;
 
-  // Optional JWT login if server env credentials exist
-  let token: string | undefined;
-  if (process.env.HERALD_USER && process.env.HERALD_PASS) {
-    const loginResp = await fetch(`https://${ALLOWED_HERALD_HOST}/v1/auth/signin`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'User-Agent': process.env.HERALD_USER_AGENT || '40k-Meta-Mathhammer-Analyzer/1.0 (private)',
-      },
-      body: JSON.stringify({
-        username: process.env.HERALD_USER,
-        password: process.env.HERALD_PASS,
-      }),
-      signal: AbortSignal.timeout(15000),
-    });
-    if (loginResp.ok) {
-      const data = (await loginResp.json()) as Record<string, unknown>;
-      token = String(data.accessToken || data.token || data.jwt || '');
+  const targetDbId = row?.id ?? cleanId;
+  const sourceId = row?.source_id ?? cleanId.replace(/^herald_/, '');
+
+  const tx = db.transaction(() => {
+    db.prepare(`DELETE FROM list_units WHERE list_id IN (SELECT id FROM lists WHERE event_id = ?)`).run(targetDbId);
+    db.prepare(`DELETE FROM lists WHERE event_id = ?`).run(targetDbId);
+    db.prepare(`DELETE FROM games WHERE event_id = ?`).run(targetDbId);
+    db.prepare(`DELETE FROM participants WHERE event_id = ?`).run(targetDbId);
+    db.prepare(`DELETE FROM events WHERE id = ?`).run(targetDbId);
+  });
+  tx();
+
+  let rawRemoved = false;
+  if (!row || row.source === 'herald') {
+    const safeSourceId = sourceId.replace(/[^a-zA-Z0-9_-]/g, '');
+    if (safeSourceId) {
+      const rawDir = resolveConfinedPath(RAW_HERALD_DIR, safeSourceId);
+      if (fs.existsSync(rawDir)) {
+        fs.rmSync(rawDir, { recursive: true, force: true });
+        rawRemoved = true;
+      }
     }
   }
 
-  const tournament = (await heraldRateLimitedFetch(`/v2/tournaments/${eventId}`, token)) as Record<
-    string,
-    unknown
-  >;
+  return { deleted: Boolean(row) || rawRemoved, eventId: targetDbId, rawRemoved };
+}
 
-  // Paged players (pageSize=100)
+/**
+ * Searches Tabletop Herald Warhammer 40k tournaments via /v2/search/tournamentsV2
+ * with strict 2s rate-limiting and zero PII returned.
+ */
+export async function searchHeraldTournaments(
+  params: HeraldSearchParams
+): Promise<{
+  tournaments: HeraldTournamentSummary[];
+  scannedTotal: number;
+  pagesFetched: number;
+}> {
+  if (heraldSyncState.running) {
+    throw new Error('Es läuft bereits ein Herald-Sync. Bitte warten oder zuerst stoppen.');
+  }
+
+  const startMs = Date.parse(`${params.startDate || '2026-06-01'}T00:00:00Z`);
+  const endMs = Date.parse(`${params.endDate || new Date().toISOString().slice(0, 10)}T23:59:59Z`);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) {
+    throw new Error('Ungültiger Suchzeitraum (Von-/Bis-Datum prüfen).');
+  }
+
+  const minPlayers = Math.max(2, Math.min(500, Number(params.minPlayers) || 16));
+  const minRounds = Math.max(1, Math.min(12, Number(params.minRounds) || 3));
+  const onlyConcluded = params.onlyConcluded !== false;
+  const excludeLeagues = params.excludeLeagues !== false;
+  const excludeTeamEvents = params.excludeTeamEvents !== false;
+  const maxPages = Math.max(1, Math.min(10, Number(params.maxPages) || 6));
+  const country = (params.countryCode || '').trim().toUpperCase();
+  const validCountry = /^[A-Z]{2}$/.test(country) ? country : '';
+
+  const db = getDb();
+  const existingEvents = db
+    .prepare(
+      `SELECT e.source_id,
+              (SELECT COUNT(*) FROM lists l WHERE l.event_id = e.id) AS lists_cnt,
+              (SELECT COUNT(*) FROM games g WHERE g.event_id = e.id) AS games_cnt
+       FROM events e WHERE e.source = 'herald'`
+    )
+    .all() as Array<{ source_id: string; lists_cnt: number; games_cnt: number }>;
+  const existingMap = new Map(existingEvents.map((e) => [e.source_id, e]));
+
+  const results: HeraldTournamentSummary[] = [];
+  const seenIds = new Set<string>();
+  let scannedTotal = 0;
+  let pagesFetched = 0;
+
+  for (let page = 0; page < maxPages; page++) {
+    const qs = new URLSearchParams({
+      gameSystem: 'WARHAMMER_40000',
+      startDateGte: String(startMs),
+      startDateLt: String(endMs + 1000),
+      pageSize: '50',
+      pageNumber: String(page),
+      order: 'DESCENDING',
+    });
+    if (excludeLeagues) qs.set('isLeague', 'false');
+    if (validCountry) qs.set('countryCode', validCountry);
+
+    const payload = await heraldRateLimitedFetch(`/v2/search/tournamentsV2?${qs.toString()}`);
+    pagesFetched += 1;
+    const batch = Array.isArray(payload)
+      ? (payload as Array<Record<string, unknown>>)
+      : Array.isArray((payload as Record<string, unknown>)?.content)
+      ? ((payload as Record<string, unknown>).content as Array<Record<string, unknown>>)
+      : [];
+
+    scannedTotal += batch.length;
+
+    for (const item of batch) {
+      const tid = String(item.tournamentId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+      if (!tid || seenIds.has(tid)) continue;
+      seenIds.add(tid);
+
+      const concluded = Boolean(item.hasConcluded);
+      if (onlyConcluded && !concluded) continue;
+      if (excludeLeagues && Boolean(item.isLeague)) continue;
+
+      const evType = String(item.type || 'CLASSIC');
+      const isTeam = evType.toUpperCase().includes('TEAM') || Number(item.numberOfTeams || 0) > 0;
+      if (excludeTeamEvents && isTeam) continue;
+
+      const checkedIn = Number(
+        item.numberOfCheckedInPlayers ?? item.numberOfApprovedPlayers ?? item.numberOfPlayers ?? 0
+      );
+      const rounds = Number(item.numberOfRounds ?? 0);
+      if (checkedIn < minPlayers) continue;
+      if (rounds < minRounds) continue;
+
+      const loc = (item.location as Record<string, unknown> | null) ?? {};
+      const itemCountry = String(loc.countryCode || '').toUpperCase() || '—';
+      if (validCountry && itemCountry !== validCountry) continue;
+
+      const existing = existingMap.get(tid);
+      results.push({
+        tournamentId: tid,
+        name: String(item.tournamentName || item.name || tid),
+        startDate: item.startDate ? new Date(Number(item.startDate)).toISOString().slice(0, 10) : '',
+        endDate: item.endDate ? new Date(Number(item.endDate)).toISOString().slice(0, 10) : '',
+        country: itemCountry,
+        city: String(loc.city || ''),
+        players: checkedIn,
+        rounds,
+        concluded,
+        gameSystemVersion: String(item.gameSystemVersion || ''),
+        type: evType,
+        alreadyImported: Boolean(existing),
+        existingListsCount: existing?.lists_cnt ?? 0,
+        existingGamesCount: existing?.games_cnt ?? 0,
+      });
+    }
+
+    if (batch.length < 50) break;
+  }
+
+  results.sort((a, b) => b.startDate.localeCompare(a.startDate) || b.players - a.players);
+  return { tournaments: results, scannedTotal, pagesFetched };
+}
+
+/**
+ * Safely tests Herald login using server-side secrets and optionally fetches 1 sample army list
+ * to verify credentials & schema. Never returns credentials or tokens.
+ */
+export async function testHeraldLoginAndSampleList(rawEventId = ''): Promise<{
+  ok: boolean;
+  tokenField: string;
+  sampleListFetched: boolean;
+  sampleFormat?: string;
+  sampleUnitsDetected?: number;
+  samplePayloadKeys?: string[];
+  message: string;
+}> {
+  if (heraldSyncState.running) {
+    throw new Error('Es läuft bereits ein Herald-Sync. Bitte warten oder zuerst stoppen.');
+  }
+  const eventId = rawEventId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const { token, tokenField } = await heraldSignIn();
+
+  if (!eventId) {
+    return {
+      ok: true,
+      tokenField,
+      sampleListFetched: false,
+      message: 'Herald-Login erfolgreich! Zugangsdaten sind gültig.',
+    };
+  }
+
+  // Try fetching 1 single player with an army list from the given event to verify list access
   const playersData = (await heraldRateLimitedFetch(
-    `/v2/tournaments/${eventId}/players?pageSize=100&pageNumber=0`,
+    `/v2/tournaments/${eventId}/players?pageSize=25&pageNumber=0`,
     token
   )) as Record<string, unknown>;
-  const rawPlayers = Array.isArray(playersData)
+  const plist = Array.isArray(playersData)
     ? playersData
     : Array.isArray(playersData.content)
     ? playersData.content
@@ -841,14 +1276,263 @@ export async function fetchHeraldEvent(rawEventId: string): Promise<{
     ? playersData.players
     : [];
 
+  const candidate = (plist as Array<Record<string, unknown>>).find(
+    (p) => typeof p.userId === 'string' && (p.hasSentArmyList || p.armyListId)
+  );
+  if (!candidate) {
+    return {
+      ok: true,
+      tokenField,
+      sampleListFetched: false,
+      message: 'Herald-Login erfolgreich! In diesem Event wurden noch keine eingereichten Listen gefunden.',
+    };
+  }
+
+  const roundMap = (candidate.armyListForRound as Record<string, unknown> | undefined) ?? {};
+  const roundKey = Object.keys(roundMap)[0] || '1';
+  const alRes = await heraldRateLimitedFetchRaw(
+    `/v2/tournaments/${eventId}/players/${encodeURIComponent(String(candidate.userId))}/round/${encodeURIComponent(roundKey)}/armyList`,
+    token
+  );
+
+  const rawPayload = alRes.json ?? alRes.text;
+  const listText = extractArmyListText(rawPayload);
+  const samplePayloadKeys =
+    alRes.json && typeof alRes.json === 'object' && !Array.isArray(alRes.json)
+      ? Object.keys(alRes.json as Record<string, unknown>)
+      : ['text/plain'];
+
+  let sampleFormat = 'unbekannt';
+  let sampleUnitsDetected = 0;
+  if (listText) {
+    const db = getDb();
+    const latestSnap = db
+      .prepare(`SELECT snapshot FROM snapshots_meta ORDER BY is_demo ASC, snapshot DESC LIMIT 1`)
+      .get() as { snapshot: string } | undefined;
+    if (latestSnap) {
+      const parsed = parseArmyListText(listText, latestSnap.snapshot, false);
+      sampleFormat = parsed.format;
+      sampleUnitsDetected = parsed.units.length;
+    }
+  }
+
+  return {
+    ok: true,
+    tokenField,
+    sampleListFetched: listText.length > 0,
+    sampleFormat,
+    sampleUnitsDetected,
+    samplePayloadKeys,
+    message:
+      listText.length > 0
+        ? `Herald-Login & Listen-Abruf erfolgreich! Beispiel-Liste erkannt (${sampleFormat}, ${sampleUnitsDetected} Einheiten).`
+        : 'Herald-Login erfolgreich, aber die Beispiel-Liste war leer.',
+  };
+}
+
+/**
+ * Starts a non-blocking Tabletop Herald sync job for a single event.
+ */
+export function startHeraldEventSync(
+  rawEventId: string,
+  options: { includeLists?: boolean; forceRefresh?: boolean } = {}
+): HeraldSyncStatus {
+  const eventId = rawEventId.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!eventId) throw new Error('Ungültige Tabletop-Herald Event-ID.');
+  return startHeraldBatchSync([eventId], options);
+}
+
+/**
+ * Starts a non-blocking sequential Tabletop Herald batch sync queue for 1..N events.
+ * Reuses a single JWT login, enforces >=2s spacing globally, and caches every round & list on disk.
+ */
+export function startHeraldBatchSync(
+  rawEventIds: string[],
+  options: { includeLists?: boolean; forceRefresh?: boolean } = {}
+): HeraldSyncStatus {
+  const cleanIds = Array.from(
+    new Set(rawEventIds.map((id) => String(id || '').replace(/[^a-zA-Z0-9_-]/g, '')).filter(Boolean))
+  ).slice(0, 50);
+  if (cleanIds.length === 0) throw new Error('Bitte mindestens ein Turnier zum Importieren auswählen.');
+  if (heraldSyncState.running) {
+    throw new Error(`Herald-Sync läuft bereits für Event "${heraldSyncState.eventId}".`);
+  }
+
+  const includeLists = options.includeLists !== false;
+  const forceRefresh = Boolean(options.forceRefresh);
+
+  Object.assign(heraldSyncState, {
+    running: true,
+    cancelRequested: false,
+    eventId: cleanIds[0],
+    eventName: cleanIds[0],
+    queueIndex: 1,
+    queueTotal: cleanIds.length,
+    eventsCompleted: 0,
+    stage: 'metadata',
+    message:
+      cleanIds.length > 1
+        ? `Starte Batch-Import für ${cleanIds.length} Turniere...`
+        : 'Starte Tabletop-Herald-Abruf...',
+    current: 0,
+    total: 0,
+    playersImported: 0,
+    gamesImported: 0,
+    listsImported: 0,
+    listsDownloaded: 0,
+    listsCached: 0,
+    listsSkipped: 0,
+    error: null,
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+  } satisfies HeraldSyncStatus);
+
+  void runHeraldBatchSyncJob(cleanIds, { includeLists, forceRefresh });
+  return getHeraldSyncStatus();
+}
+
+async function runHeraldBatchSyncJob(
+  eventIds: string[],
+  options: { includeLists: boolean; forceRefresh: boolean }
+): Promise<void> {
+  let token: string | undefined;
+  const hasCreds = Boolean(process.env.HERALD_USER?.trim() && process.env.HERALD_PASS?.trim());
+  let totalPlayersAll = 0;
+  let totalGamesAll = 0;
+  let totalListsAll = 0;
+  let lastEventId = eventIds[0];
+
+  try {
+    ensureDataDirs();
+
+    // Authenticate once for the entire queue when credentials exist & lists are requested
+    if (hasCreds && options.includeLists) {
+      heraldSyncState.stage = 'auth';
+      heraldSyncState.message = 'Melde serverseitig bei Tabletop Herald an...';
+      const auth = await heraldSignIn();
+      token = auth.token;
+    }
+
+    for (let qIdx = 0; qIdx < eventIds.length; qIdx++) {
+      if (heraldSyncState.cancelRequested) break;
+      const eventId = eventIds[qIdx];
+      lastEventId = eventId;
+      heraldSyncState.queueIndex = qIdx + 1;
+      heraldSyncState.eventId = eventId;
+      heraldSyncState.eventName = eventId;
+
+      const res = await syncSingleHeraldEvent(eventId, token, options);
+      totalPlayersAll += res.playersImported;
+      totalGamesAll += res.gamesImported;
+      totalListsAll += res.listsImported;
+      heraldSyncState.playersImported = totalPlayersAll;
+      heraldSyncState.gamesImported = totalGamesAll;
+      heraldSyncState.listsImported = totalListsAll;
+      if (!heraldSyncState.cancelRequested) {
+        heraldSyncState.eventsCompleted = qIdx + 1;
+      }
+    }
+
+    const wasCancelled = heraldSyncState.cancelRequested;
+    const multi = eventIds.length > 1;
+    Object.assign(heraldSyncState, {
+      running: false,
+      cancelRequested: false,
+      stage: wasCancelled ? 'cancelled' : 'done',
+      message: wasCancelled
+        ? `Abruf gestoppt – ${heraldSyncState.eventsCompleted}/${eventIds.length} Turniere abgeschlossen (${totalPlayersAll} Spieler, ${totalGamesAll} Spiele, ${totalListsAll} Listen gespeichert).`
+        : multi
+        ? `${heraldSyncState.eventsCompleted} Turniere importiert (${totalPlayersAll} Spieler, ${totalGamesAll} Spiele, ${totalListsAll} Turnierlisten).`
+        : !options.includeLists
+        ? `Event "${heraldSyncState.eventName}" importiert (${totalPlayersAll} Spieler, ${totalGamesAll} Spiele).`
+        : !hasCreds
+        ? `Event "${heraldSyncState.eventName}" importiert (${totalPlayersAll} Spieler, ${totalGamesAll} Spiele). Für Armeelisten bitte HERALD_USER & HERALD_PASS in den Secrets eintragen.`
+        : `Event "${heraldSyncState.eventName}" importiert (${totalPlayersAll} Spieler, ${totalGamesAll} Spiele, ${totalListsAll} Turnierlisten).`,
+      finishedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    try {
+      const partial = rebuildHeraldEventFromRaw(lastEventId);
+      heraldSyncState.playersImported = Math.max(heraldSyncState.playersImported, partial.playersImported);
+      heraldSyncState.gamesImported = Math.max(heraldSyncState.gamesImported, partial.gamesImported);
+      heraldSyncState.listsImported = Math.max(heraldSyncState.listsImported, partial.listsImported);
+    } catch {
+      // Ignore if core files weren't downloaded yet
+    }
+    const errMsg = err instanceof Error ? err.message : 'Herald-Abruf fehlgeschlagen.';
+    Object.assign(heraldSyncState, {
+      running: false,
+      cancelRequested: false,
+      stage: 'error',
+      error: errMsg,
+      message: errMsg,
+      finishedAt: new Date().toISOString(),
+    });
+  }
+}
+
+async function syncSingleHeraldEvent(
+  eventId: string,
+  token: string | undefined,
+  options: { includeLists: boolean; forceRefresh: boolean }
+): Promise<{ playersImported: number; gamesImported: number; listsImported: number }> {
+  const eventRawDir = resolveConfinedPath(RAW_HERALD_DIR, eventId);
+  const roundsDir = resolveConfinedPath(eventRawDir, 'rounds');
+  const listsDir = resolveConfinedPath(eventRawDir, 'lists');
+  fs.mkdirSync(roundsDir, { recursive: true });
+  fs.mkdirSync(listsDir, { recursive: true });
+
+  const qPrefix =
+    heraldSyncState.queueTotal > 1
+      ? `[Turnier ${heraldSyncState.queueIndex}/${heraldSyncState.queueTotal}] `
+      : '';
+
+  // 1. Tournament metadata, all player pages (keep raw userId ONLY in memory!), and ranking
+  heraldSyncState.stage = 'metadata';
+  heraldSyncState.current = 0;
+  heraldSyncState.total = 0;
+  heraldSyncState.message = `${qPrefix}Lade Turnier-Eckdaten, Spielerliste und Ranking...`;
+
+  const tournament = (await heraldRateLimitedFetch(`/v2/tournaments/${eventId}`, token)) as Record<
+    string,
+    unknown
+  >;
+  heraldSyncState.eventName = String(
+    tournament.tournamentName || tournament.name || `Herald Event ${eventId}`
+  );
+
+  // Paged players (pageSize=100)
+  const rawPlayersInMemory: Array<Record<string, unknown>> = [];
+  for (let page = 0; page < 20; page++) {
+    if (heraldSyncState.cancelRequested) break;
+    const playersData = (await heraldRateLimitedFetch(
+      `/v2/tournaments/${eventId}/players?pageSize=100&pageNumber=${page}`,
+      token
+    )) as Record<string, unknown>;
+    const batch = Array.isArray(playersData)
+      ? (playersData as Array<Record<string, unknown>>)
+      : Array.isArray(playersData.content)
+      ? (playersData.content as Array<Record<string, unknown>>)
+      : Array.isArray(playersData.players)
+      ? (playersData.players as Array<Record<string, unknown>>)
+      : [];
+    rawPlayersInMemory.push(...batch);
+    const totalPages = typeof playersData.totalPages === 'number' ? playersData.totalPages : null;
+    if (batch.length < 100 || (totalPages !== null && page + 1 >= totalPages)) {
+      break;
+    }
+  }
+
+  if (heraldSyncState.cancelRequested) {
+    return { playersImported: 0, gamesImported: 0, listsImported: 0 };
+  }
+
   const rankingData = (await heraldRateLimitedFetch(
     `/v2/tournaments/${eventId}/ranking`,
     token
   )) as Record<string, unknown>;
 
-  // Scrub all PII before saving raw JSON to data/raw/herald/<eventId>/
-  const eventRawDir = resolveConfinedPath(RAW_HERALD_DIR, eventId);
-  fs.mkdirSync(eventRawDir, { recursive: true });
+  // Immediately save PII-scrubbed core files
   fs.writeFileSync(
     resolveConfinedPath(eventRawDir, 'tournament.json'),
     JSON.stringify(scrubPiiRecursive(tournament), null, 2),
@@ -856,7 +1540,7 @@ export async function fetchHeraldEvent(rawEventId: string): Promise<{
   );
   fs.writeFileSync(
     resolveConfinedPath(eventRawDir, 'players.json'),
-    JSON.stringify(scrubPiiRecursive(rawPlayers), null, 2),
+    JSON.stringify(scrubPiiRecursive(rawPlayersInMemory), null, 2),
     'utf8'
   );
   fs.writeFileSync(
@@ -865,18 +1549,166 @@ export async function fetchHeraldEvent(rawEventId: string): Promise<{
     'utf8'
   );
 
-  return rebuildHeraldEventFromRaw(eventId);
+  // 2. Fetch all tournament rounds (public endpoint -> games table!)
+  const numRounds = Math.min(12, Math.max(0, Number(tournament.numberOfRounds || tournament.rounds || 0)));
+  const concluded = Boolean(tournament.hasConcluded || tournament.status === 'CONCLUDED');
+  heraldSyncState.stage = 'rounds';
+  heraldSyncState.total = numRounds;
+  heraldSyncState.current = 0;
+
+  for (let r = 1; r <= numRounds; r++) {
+    if (heraldSyncState.cancelRequested) break;
+    heraldSyncState.current = r;
+    const roundFile = resolveConfinedPath(roundsDir, `round_${r}.json`);
+    if (concluded && !options.forceRefresh && fs.existsSync(roundFile)) {
+      heraldSyncState.message = `${qPrefix}Runde ${r}/${numRounds} bereits im Cache.`;
+      continue;
+    }
+    heraldSyncState.message = `${qPrefix}Lade Runden-Paarungen: Runde ${r}/${numRounds}...`;
+    const roundRaw = (await heraldRateLimitedFetch(
+      `/v2/tournaments/${eventId}/rounds/${r}`,
+      token
+    )) as Record<string, unknown>;
+    fs.writeFileSync(roundFile, JSON.stringify(scrubRoundPii(roundRaw), null, 2), 'utf8');
+  }
+
+  // Rebuild now so participants + games are immediately available
+  rebuildHeraldEventFromRaw(eventId);
+
+  if (heraldSyncState.cancelRequested) {
+    const partial = rebuildHeraldEventFromRaw(eventId);
+    return {
+      playersImported: partial.playersImported,
+      gamesImported: partial.gamesImported,
+      listsImported: partial.listsImported,
+    };
+  }
+
+  // 3. Fetch public army lists when enabled & authenticated
+  const publicRoundMap = (tournament.isArmyListsPublicForRound as Record<string, boolean> | undefined) ?? {};
+  const anyListsPublic =
+    Boolean(tournament.isArmyListsPublic) ||
+    Object.values(publicRoundMap).some((v) => Boolean(v));
+
+  if (options.includeLists && token && anyListsPublic) {
+    const eligiblePlayers = rawPlayersInMemory.filter((p) => {
+      if (typeof p.userId !== 'string' || !p.userId) return false;
+      const roundLists = (p.armyListForRound as Record<string, unknown> | undefined) ?? {};
+      return Boolean(p.hasSentArmyList || p.armyListId || Object.keys(roundLists).length > 0);
+    });
+
+    heraldSyncState.stage = 'lists';
+    heraldSyncState.total = eligiblePlayers.length;
+    heraldSyncState.current = 0;
+
+    let fetchedSinceRebuild = 0;
+
+    for (let i = 0; i < eligiblePlayers.length; i++) {
+      if (heraldSyncState.cancelRequested) break;
+      const p = eligiblePlayers[i];
+      const rawUid = String(p.userId);
+      const pHash = hashHeraldPlayer(rawUid);
+      const listFile = resolveConfinedPath(listsDir, `${pHash}.json`);
+
+      heraldSyncState.current = i + 1;
+
+      if (!options.forceRefresh && fs.existsSync(listFile)) {
+        heraldSyncState.listsCached += 1;
+        heraldSyncState.message = `${qPrefix}Armeelisten: ${i + 1}/${eligiblePlayers.length} (${heraldSyncState.listsDownloaded} neu, ${heraldSyncState.listsCached} aus Cache)`;
+        continue;
+      }
+
+      const roundLists = (p.armyListForRound as Record<string, unknown> | undefined) ?? {};
+      const roundKey =
+        Object.keys(roundLists).find((rk) => publicRoundMap[rk] !== false) ||
+        Object.keys(roundLists)[0] ||
+        '1';
+
+      heraldSyncState.message = `${qPrefix}Lade Armeeliste ${i + 1}/${eligiblePlayers.length} (2s Pause)...`;
+      try {
+        const alRes = await heraldRateLimitedFetchRaw(
+          `/v2/tournaments/${eventId}/players/${encodeURIComponent(rawUid)}/round/${encodeURIComponent(roundKey)}/armyList`,
+          token
+        );
+
+        const scrubbedPayload =
+          alRes.json !== null ? scrubPiiRecursive(alRes.json) : alRes.text;
+        const record = {
+          playerHash: pHash,
+          round: Number(roundKey) || 1,
+          factionPath: Array.isArray(p.factionPath) ? p.factionPath : [],
+          fetchedAt: new Date().toISOString(),
+          contentType: alRes.contentType,
+          rawPayload: scrubbedPayload,
+        };
+        fs.writeFileSync(listFile, JSON.stringify(record, null, 2), 'utf8');
+        heraldSyncState.listsDownloaded += 1;
+        fetchedSinceRebuild += 1;
+
+        if (fetchedSinceRebuild >= 10) {
+          rebuildHeraldEventFromRaw(eventId);
+          fetchedSinceRebuild = 0;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        // Spec 5.2: Immediately abort entire run on 401/403/429 (no retry!)
+        if (/HTTP (401|403|429)/.test(msg)) {
+          throw err;
+        }
+        if (/HTTP 404/.test(msg)) {
+          heraldSyncState.listsSkipped += 1;
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
+
+  // 4. Final deterministic rebuild from scrubbed raw data
+  heraldSyncState.stage = 'rebuilding';
+  heraldSyncState.message = `${qPrefix}Werte Spiele und Armeelisten aus...`;
+  const finalRes = rebuildHeraldEventFromRaw(eventId);
+  return {
+    playersImported: finalRes.playersImported,
+    gamesImported: finalRes.gamesImported,
+    listsImported: finalRes.listsImported,
+  };
+}
+
+export async function fetchHeraldEvent(rawEventId: string): Promise<{
+  eventId: string;
+  name: string;
+  playersImported: number;
+  gamesImported: number;
+  listsImported: number;
+  cached: boolean;
+}> {
+  const eventId = rawEventId.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!eventId) throw new Error('Ungültige Tabletop-Herald Event-ID.');
+  await runHeraldBatchSyncJob([eventId], { includeLists: true, forceRefresh: false });
+  if (heraldSyncState.stage === 'error' && heraldSyncState.error) {
+    throw new Error(heraldSyncState.error);
+  }
+  return {
+    eventId: `herald_${eventId}`,
+    name: heraldSyncState.eventName,
+    playersImported: heraldSyncState.playersImported,
+    gamesImported: heraldSyncState.gamesImported,
+    listsImported: heraldSyncState.listsImported,
+    cached: false,
+  };
 }
 
 /**
- * Deterministically rebuilds a Tabletop Herald event from scrubbed raw JSON under data/raw/herald/<eventId>/.
- * Handles real Herald v2 schemas (tournamentName, object-keyed rankedPlayers, players.json factionPaths).
+ * Deterministically rebuilds a Tabletop Herald event from scrubbed raw JSON under
+ * data/raw/herald/<eventId>/ (tournament, players, ranking, rounds/*, lists/*).
  */
 export function rebuildHeraldEventFromRaw(rawEventId: string): {
   eventId: string;
   name: string;
   playersImported: number;
   gamesImported: number;
+  listsImported: number;
   cached: boolean;
 } {
   const eventId = rawEventId.replace(/[^a-zA-Z0-9_-]/g, '');
@@ -886,6 +1718,9 @@ export function rebuildHeraldEventFromRaw(rawEventId: string): {
   const tFile = resolveConfinedPath(eventRawDir, 'tournament.json');
   const pFile = resolveConfinedPath(eventRawDir, 'players.json');
   const rFile = resolveConfinedPath(eventRawDir, 'ranking.json');
+  const roundsDir = resolveConfinedPath(eventRawDir, 'rounds');
+  const listsDir = resolveConfinedPath(eventRawDir, 'lists');
+
   if (!fs.existsSync(tFile)) {
     throw new Error(`Keine Herald-Rohdaten für Event "${eventId}" gefunden.`);
   }
@@ -904,11 +1739,14 @@ export function rebuildHeraldEventFromRaw(rawEventId: string): {
   const latestSnap = db
     .prepare(`SELECT snapshot FROM snapshots_meta ORDER BY is_demo ASC, snapshot DESC LIMIT 1`)
     .get() as { snapshot: string } | undefined;
+  const activeSnap = latestSnap?.snapshot ?? '';
+
   const factionLookup = new Map<string, string>();
-  if (latestSnap) {
+  const detachmentLookupByFaction = new Map<string, Map<string, string>>();
+  if (activeSnap) {
     const fRows = db
       .prepare(`SELECT id, name FROM factions WHERE snapshot = ?`)
-      .all(latestSnap.snapshot) as Array<{ id: string; name: string }>;
+      .all(activeSnap) as Array<{ id: string; name: string }>;
     for (const f of fRows) {
       const slug = f.name
         .toLowerCase()
@@ -917,12 +1755,25 @@ export function rebuildHeraldEventFromRaw(rawEventId: string): {
       factionLookup.set(slug, f.id);
       factionLookup.set(f.id.toLowerCase(), f.id);
     }
+
+    const dRows = db
+      .prepare(`SELECT id, faction_id, name FROM detachments WHERE snapshot = ?`)
+      .all(activeSnap) as Array<{ id: string; faction_id: string; name: string }>;
+    for (const d of dRows) {
+      const slug = d.name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_|_$/g, '');
+      const map = detachmentLookupByFaction.get(d.faction_id) ?? new Map<string, string>();
+      map.set(slug, d.id);
+      detachmentLookupByFaction.set(d.faction_id, map);
+    }
   }
+
   const mapHeraldFaction = (rawSlug: string): string => {
     const clean = rawSlug.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
     if (!clean) return 'UNK';
     if (factionLookup.has(clean)) return factionLookup.get(clean)!;
-    // Common Herald slug aliases
     const alias: Record<string, string> = {
       space_marines: 'SM',
       adeptus_astartes: 'SM',
@@ -930,14 +1781,24 @@ export function rebuildHeraldEventFromRaw(rawEventId: string): {
       dark_angels: 'SM',
       space_wolves: 'SM',
       black_templars: 'SM',
+      deathwatch: 'SM',
+      ultramarines: 'SM',
+      imperial_fists: 'SM',
+      salamanders: 'SM',
+      raven_guard: 'SM',
+      iron_hands: 'SM',
+      white_scars: 'SM',
       tyranids: 'TYR',
       necrons: 'NEC',
       aeldari: 'AE',
       craftworlds: 'AE',
+      harlequins: 'AE',
+      ynnari: 'AE',
       drukhari: 'DRU',
       orks: 'ORK',
       tau_empire: 'TAU',
       t_au_empire: 'TAU',
+      tau: 'TAU',
       adeptus_custodes: 'AC',
       adepta_sororitas: 'AS',
       astra_militarum: 'AM',
@@ -949,13 +1810,23 @@ export function rebuildHeraldEventFromRaw(rawEventId: string): {
       thousand_sons: 'TS',
       world_eaters: 'WE',
       emperors_children: 'EC',
+      emperor_s_children: 'EC',
       grey_knights: 'GK',
       adeptus_mechanicus: 'AdM',
       genestealer_cults: 'GC',
       leagues_of_votann: 'LoV',
       imperial_agents: 'AoI',
+      agents_of_the_imperium: 'AoI',
     };
     return alias[clean] ?? clean.toUpperCase().slice(0, 4);
+  };
+
+  const mapHeraldDetachment = (factionId: string, rawSlug: string): string => {
+    const clean = rawSlug.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+    if (!clean) return '';
+    const fMap = detachmentLookupByFaction.get(factionId);
+    if (fMap?.has(clean)) return fMap.get(clean)!;
+    return rawSlug;
   };
 
   // Index players.json by playerHash
@@ -964,6 +1835,7 @@ export function rebuildHeraldEventFromRaw(rawEventId: string): {
     { factionId: string; detachmentId: string; dropped: boolean; checkedIn: boolean; hasList: boolean }
   >();
   let checkedInCount = 0;
+  let checkedInNotDroppedCount = 0;
   let checkedInWithListCount = 0;
 
   for (const p of Array.isArray(rawPlayers) ? rawPlayers : []) {
@@ -972,16 +1844,20 @@ export function rebuildHeraldEventFromRaw(rawEventId: string): {
     const fPath = Array.isArray(p.factionPath) ? (p.factionPath as string[]) : [];
     const factionSlug = fPath[1] || String(p.faction || '');
     const detSlug = fPath[2] || String(p.subFaction || '');
+    const factionId = mapHeraldFaction(factionSlug);
+    const detachmentId = mapHeraldDetachment(factionId, detSlug);
     const checkedIn = Boolean(p.hasCheckedIn);
+    const dropped = Boolean(p.hasDropped);
     const hasList = Boolean(p.hasSentArmyList || p.armyListId);
     if (checkedIn) {
       checkedInCount += 1;
+      if (!dropped) checkedInNotDroppedCount += 1;
       if (hasList) checkedInWithListCount += 1;
     }
     playerMetaByHash.set(hash, {
-      factionId: mapHeraldFaction(factionSlug),
-      detachmentId: detSlug,
-      dropped: Boolean(p.hasDropped),
+      factionId,
+      detachmentId,
+      dropped,
       checkedIn,
       hasList,
     });
@@ -1006,8 +1882,6 @@ export function rebuildHeraldEventFromRaw(rawEventId: string): {
   const country = String(
     locObj.countryCode || tournament.country || ownerObj.countryCode || 'DE'
   );
-  const listCoverage =
-    checkedInCount > 0 ? Math.round((checkedInWithListCount / checkedInCount) * 100) / 100 : 0;
 
   // Flatten rankedPlayers whether it is an Array OR Herald's Rank-Map { "1": [...], "2": [...] }
   const rankedEntries: Array<{ rank: number; rp: Record<string, unknown> }> = [];
@@ -1029,12 +1903,152 @@ export function rebuildHeraldEventFromRaw(rawEventId: string): {
     rankedEntries.sort((a, b) => a.rank - b.rank);
   }
 
+  // Read all cached rounds/*.json
+  const parsedGames: Array<{
+    round: number;
+    playerHash: string;
+    oppHash: string;
+    result: 'WIN' | 'LOSS' | 'DRAW';
+    score: number;
+    oppScore: number;
+  }> = [];
+
+  if (fs.existsSync(roundsDir)) {
+    const roundFiles = fs
+      .readdirSync(roundsDir)
+      .filter((f) => /^round_\d+\.json$/.test(f))
+      .sort((a, b) => Number(a.match(/\d+/)?.[0] ?? 0) - Number(b.match(/\d+/)?.[0] ?? 0));
+
+    for (const rf of roundFiles) {
+      const roundNum = Number(rf.match(/\d+/)?.[0] ?? 1);
+      const rJson = JSON.parse(
+        fs.readFileSync(resolveConfinedPath(roundsDir, rf), 'utf8')
+      ) as Record<string, unknown>;
+      const pairings = Array.isArray(rJson.pairings)
+        ? (rJson.pairings as Array<Record<string, unknown>>)
+        : [];
+
+      for (const pairing of pairings) {
+        if (pairing.hasConcluded === false) continue;
+        const players = Array.isArray(pairing.players) ? (pairing.players as unknown[]) : [];
+        const pHashes = players
+          .map((x) => (typeof x === 'string' ? x : String((x as Record<string, unknown>)?.playerHash || '')))
+          .filter(Boolean);
+        if (pHashes.length < 2) continue;
+
+        const [pA, pB] = pHashes;
+        const scores = (pairing.playerScores as Record<string, number> | undefined) ?? {};
+        const results = (pairing.gameResults as Record<string, string> | undefined) ?? {};
+        const scoreA = Number(scores[pA] ?? 0);
+        const scoreB = Number(scores[pB] ?? 0);
+
+        const normRes = (raw: string | undefined, mySc: number, oppSc: number): 'WIN' | 'LOSS' | 'DRAW' => {
+          const u = String(raw || '').toUpperCase();
+          if (u === 'WIN' || u === 'W') return 'WIN';
+          if (u === 'LOSS' || u === 'L') return 'LOSS';
+          if (u === 'DRAW' || u === 'D' || u === 'TIE') return 'DRAW';
+          if (mySc > oppSc) return 'WIN';
+          if (mySc < oppSc) return 'LOSS';
+          return 'DRAW';
+        };
+
+        const resA = normRes(results[pA], scoreA, scoreB);
+        const resB = normRes(results[pB], scoreB, scoreA);
+
+        parsedGames.push({ round: roundNum, playerHash: pA, oppHash: pB, result: resA, score: scoreA, oppScore: scoreB });
+        parsedGames.push({ round: roundNum, playerHash: pB, oppHash: pA, result: resB, score: scoreB, oppScore: scoreA });
+      }
+    }
+  }
+
+  // Read & parse all cached lists/*.json
+  const parsedLists: Array<{
+    listId: string;
+    playerHash: string;
+    rawText: string;
+    factionId: string;
+    detachmentId: string;
+    disposition: string;
+    totalPts: number;
+    parseStatus: 'ok' | 'partial' | 'failed';
+    units: ParsedListResult['units'];
+  }> = [];
+
+  if (fs.existsSync(listsDir) && activeSnap) {
+    const listFiles = fs.readdirSync(listsDir).filter((f) => f.endsWith('.json'));
+    for (const lf of listFiles) {
+      const rec = JSON.parse(
+        fs.readFileSync(resolveConfinedPath(listsDir, lf), 'utf8')
+      ) as Record<string, unknown>;
+      const pHash = String(rec.playerHash || lf.replace(/\.json$/, ''));
+      const rawText = extractArmyListText(rec.rawPayload ?? rec);
+      if (!rawText) continue;
+
+      const pMeta = playerMetaByHash.get(pHash);
+      const fPath = Array.isArray(rec.factionPath) ? (rec.factionPath as string[]) : [];
+      const hintFaction = pMeta?.factionId || mapHeraldFaction(fPath[1] || '');
+      const hintDetachment = pMeta?.detachmentId || mapHeraldDetachment(hintFaction, fPath[2] || '');
+
+      const parsed = parseArmyListText(rawText, activeSnap, false, evDbId, {
+        hintFactionId: hintFaction !== 'UNK' ? hintFaction : undefined,
+        hintDetachmentId: hintDetachment || undefined,
+      });
+
+      const matchedUnits = parsed.units.filter((u) => u.datasheetId !== null);
+      const status: 'ok' | 'partial' | 'failed' =
+        parsed.units.length === 0
+          ? 'failed'
+          : matchedUnits.length === parsed.units.length
+          ? 'ok'
+          : matchedUnits.length > 0
+          ? 'partial'
+          : 'failed';
+
+      const payloadObj =
+        rec.rawPayload && typeof rec.rawPayload === 'object'
+          ? (rec.rawPayload as Record<string, unknown>)
+          : {};
+      const heraldDisposition =
+        typeof payloadObj.forceDisposition === 'string' ? payloadObj.forceDisposition.trim() : '';
+
+      parsedLists.push({
+        listId: `${evDbId}_${pHash}`,
+        playerHash: pHash,
+        rawText,
+        factionId: parsed.factionId || hintFaction,
+        detachmentId: parsed.detachmentId || hintDetachment,
+        disposition: parsed.disposition || heraldDisposition,
+        totalPts: parsed.totalPts,
+        parseStatus: status,
+        units: parsed.units,
+      });
+    }
+  }
+
+  const parsedUsableListCount = parsedLists.filter(
+    (l) => l.parseStatus === 'ok' || l.parseStatus === 'partial'
+  ).length;
+  const covDenom = checkedInNotDroppedCount || checkedInCount || rankedEntries.length;
+  const listCoverage =
+    parsedLists.length > 0 && covDenom > 0
+      ? Math.min(1, Math.round((parsedUsableListCount / covDenom) * 100) / 100)
+      : checkedInCount > 0
+      ? Math.round((checkedInWithListCount / checkedInCount) * 100) / 100
+      : 0;
+
   let playersImported = 0;
+  let listsImported = 0;
+
   const tx = db.transaction(() => {
     // Remove demo tournament data automatically once real Herald data is imported
     purgeDemoTournaments(db);
 
+    // Wipe previous event-scoped rows (idempotent rebuild!)
+    db.prepare(`DELETE FROM list_units WHERE list_id IN (SELECT id FROM lists WHERE event_id = ?)`).run(evDbId);
+    db.prepare(`DELETE FROM lists WHERE event_id = ?`).run(evDbId);
+    db.prepare(`DELETE FROM games WHERE event_id = ?`).run(evDbId);
     db.prepare(`DELETE FROM participants WHERE event_id = ?`).run(evDbId);
+
     db.prepare(
       `INSERT OR REPLACE INTO events (id, source, source_id, name, country, start_date, players, rounds, concluded, list_coverage, fetched_at)
        VALUES (?, 'herald', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -1063,7 +2077,7 @@ export function rebuildHeraldEventFromRaw(rawEventId: string): {
       const pMeta = playerMetaByHash.get(pHash);
       const fPath = Array.isArray(rp.factionPath) ? (rp.factionPath as string[]) : [];
       const factionId = pMeta?.factionId || mapHeraldFaction(fPath[1] || '');
-      const detRaw = pMeta?.detachmentId || fPath[2] || '';
+      const detRaw = pMeta?.detachmentId || mapHeraldDetachment(factionId, fPath[2] || '');
       const stats = (rp.resultStats as Record<string, number> | undefined) ?? {};
       const wins = Number(stats.WIN ?? stats.wins ?? 0);
       const losses = Number(stats.LOSS ?? stats.losses ?? 0);
@@ -1084,6 +2098,59 @@ export function rebuildHeraldEventFromRaw(rawEventId: string): {
       );
       playersImported += 1;
     }
+
+    const insGame = db.prepare(
+      `INSERT INTO games (event_id, round, player_hash, opp_hash, result, score, opp_score)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const g of parsedGames) {
+      insGame.run(evDbId, g.round, g.playerHash, g.oppHash, g.result, g.score, g.oppScore);
+    }
+
+    const insList = db.prepare(
+      `INSERT OR REPLACE INTO lists (id, event_id, player_hash, raw_text, faction_id, detachment_id, disposition, total_pts, parse_status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    const insLU = db.prepare(
+      `INSERT INTO list_units (list_id, datasheet_id, models, pts, wargear, enhancement, is_warlord, match_score)
+       VALUES (?, ?, ?, ?, '{}', ?, ?, ?)`
+    );
+    const insAlias = db.prepare(
+      `INSERT OR IGNORE INTO name_aliases (source, raw_name, datasheet_id, confirmed, match_score, faction_id)
+       VALUES ('herald-list', ?, ?, 0, ?, ?)`
+    );
+
+    for (const pl of parsedLists) {
+      insList.run(
+        pl.listId,
+        evDbId,
+        pl.playerHash,
+        pl.rawText,
+        pl.factionId,
+        pl.detachmentId,
+        pl.disposition,
+        pl.totalPts,
+        pl.parseStatus
+      );
+      listsImported += 1;
+
+      for (const u of pl.units) {
+        if (u.matchStep === 'fuzzy_suggested' || u.matchStep === 'unmatched') {
+          insAlias.run(u.rawName, u.datasheetId, u.matchScore, pl.factionId);
+        }
+        if (u.datasheetId) {
+          insLU.run(
+            pl.listId,
+            u.datasheetId,
+            u.models,
+            u.pts,
+            u.enhancement || '',
+            u.isWarlord ? 1 : 0,
+            u.matchScore
+          );
+        }
+      }
+    }
   });
   tx();
 
@@ -1091,7 +2158,8 @@ export function rebuildHeraldEventFromRaw(rawEventId: string): {
     eventId: evDbId,
     name: evName,
     playersImported,
-    gamesImported: 0,
+    gamesImported: parsedGames.length,
+    listsImported,
     cached: false,
   };
 }
@@ -1142,6 +2210,7 @@ function similarityScore(a: string, b: string): number {
 export interface ParsedListResult {
   format: 'gw-app' | 'new-recruit' | 'generic';
   factionId: string;
+  detachmentId: string;
   detachmentName: string;
   disposition: ForceDisposition | '';
   totalPts: number;
@@ -1153,18 +2222,39 @@ export interface ParsedListResult {
     matchScore: number;
     pts: number;
     models: number;
+    enhancement: string;
     isWarlord: boolean;
   }>;
 }
+
+const SKIP_UNIT_HEADERS = new Set([
+  'strike force',
+  'incursion',
+  'onslaught',
+  'combat patrol',
+  'characters',
+  'character',
+  'battleline',
+  'dedicated transports',
+  'dedicated transport',
+  'other datasheets',
+  'allied units',
+  'epic hero',
+  'epic heroes',
+  'fortifications',
+  'total',
+  'army',
+]);
 
 export function parseArmyListText(
   rawText: string,
   snapshot: string,
   saveToDb = false,
-  eventId = 'manual_import'
+  eventId = 'manual_import',
+  hints?: { hintFactionId?: string; hintDetachmentId?: string }
 ): ParsedListResult {
   const db = getDb();
-  const lines = rawText.split(/\r?\n/).map((l) => l.trim());
+  const rawLines = rawText.split(/\r?\n/);
 
   // Format detection
   const format: ParsedListResult['format'] = rawText.includes('++')
@@ -1182,15 +2272,17 @@ export function parseArmyListText(
     }
   }
 
-  // Detect faction
+  // Detect faction (prefer explicit Herald hint when provided)
   const factions = db
     .prepare(`SELECT id, name FROM factions WHERE snapshot = ?`)
     .all(snapshot) as Array<{ id: string; name: string }>;
-  let factionId = factions[0]?.id ?? 'SM';
-  for (const f of factions) {
-    if (rawText.toLowerCase().includes(f.name.toLowerCase())) {
-      factionId = f.id;
-      break;
+  let factionId = hints?.hintFactionId || factions[0]?.id || 'SM';
+  if (!hints?.hintFactionId) {
+    for (const f of factions) {
+      if (rawText.toLowerCase().includes(f.name.toLowerCase())) {
+        factionId = f.id;
+        break;
+      }
     }
   }
 
@@ -1198,8 +2290,8 @@ export function parseArmyListText(
   const detachments = db
     .prepare(`SELECT id, name FROM detachments WHERE snapshot = ? AND faction_id = ?`)
     .all(snapshot, factionId) as Array<{ id: string; name: string }>;
-  let detachmentId = detachments[0]?.id ?? '';
-  let detachmentName = detachments[0]?.name ?? '';
+  let detachmentId = hints?.hintDetachmentId || '';
+  let detachmentName = '';
   for (const d of detachments) {
     if (rawText.toLowerCase().includes(d.name.toLowerCase())) {
       detachmentId = d.id;
@@ -1207,10 +2299,26 @@ export function parseArmyListText(
       break;
     }
   }
+  if (!detachmentName && detachmentId) {
+    const matchedDet = detachments.find((d) => d.id === detachmentId);
+    detachmentName = matchedDet?.name ?? detachmentId;
+  }
 
-  const factionDatasheets = db
-    .prepare(`SELECT id, name FROM datasheets WHERE snapshot = ? AND faction_id = ?`)
-    .all(snapshot, factionId) as Array<{ id: string; name: string }>;
+  const allDatasheets = db
+    .prepare(`SELECT id, name, faction_id FROM datasheets WHERE snapshot = ?`)
+    .all(snapshot) as Array<{ id: string; name: string; faction_id: string }>;
+  const factionDatasheets = allDatasheets.filter((d) => d.faction_id === factionId);
+
+  // Cost tiers per datasheet for accurate model-count inference when list omits explicit model bullets
+  const costRows = db
+    .prepare(`SELECT datasheet_id, models, pts FROM costs WHERE snapshot = ? ORDER BY models ASC`)
+    .all(snapshot) as Array<{ datasheet_id: string; models: number; pts: number }>;
+  const costsByDs = new Map<string, Array<{ models: number; pts: number }>>();
+  for (const c of costRows) {
+    const arr = costsByDs.get(c.datasheet_id) ?? [];
+    arr.push({ models: c.models, pts: c.pts });
+    costsByDs.set(c.datasheet_id, arr);
+  }
 
   const aliases = db
     .prepare(`SELECT raw_name, datasheet_id, confirmed FROM name_aliases`)
@@ -1219,31 +2327,93 @@ export function parseArmyListText(
 
   const units: ParsedListResult['units'] = [];
   let totalPts = 0;
+  let inAlliedSection = false;
+  let seenSectionHeader = false;
 
   // Match lines like "Hellblaster Squad (230 Points)" or "Exocrine (135 pts)" or "10x Genestealers [150pts]"
-  const unitLineRegex = /^(\d+x?\s+)?([A-Za-z0-9’'’\-\s]+?)\s*(?:\(|\[)(\d+)\s*(?:pts?|points?)(?:\)|\])/i;
+  const unitLineRegex =
+    /^(?:[•*\-]\s*)?(\d+x?\s+)?([A-Za-z0-9’'’‘\-–&,.\s]+?)\s*(?:\(|\[)(\d+)\s*(?:pts?|points?)(?:\)|\])/i;
 
-  for (const line of lines) {
+  for (let idx = 0; idx < rawLines.length; idx++) {
+    const rawLine = rawLines[idx];
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    // Track GW App / New Recruit section headers
+    const upperLine = line.replace(/[^A-Z\s]/g, '').trim();
     if (
-      !line ||
+      upperLine === 'CHARACTERS' ||
+      upperLine === 'BATTLELINE' ||
+      upperLine === 'DEDICATED TRANSPORTS' ||
+      upperLine === 'OTHER DATASHEETS' ||
+      upperLine === 'EPIC HEROES' ||
+      upperLine === 'FORTIFICATIONS'
+    ) {
+      seenSectionHeader = true;
+      inAlliedSection = false;
+      continue;
+    }
+    if (upperLine === 'ALLIED UNITS') {
+      seenSectionHeader = true;
+      inAlliedSection = true;
+      continue;
+    }
+
+    if (
       line.startsWith('Faction:') ||
       line.startsWith('Detachment:') ||
       line.startsWith('Force Disposition:') ||
+      line.startsWith('Exported with') ||
       line.startsWith('+') ||
-      line.startsWith('#')
+      line.startsWith('#') ||
+      line.startsWith('===') ||
+      line.startsWith('---')
     ) {
       continue;
     }
+
+    const isIndented = /^\s{2,}/.test(rawLine) || /^[◦▪▫]/.test(line);
+    const isSubBullet = /^[•◦▪▫\-*]\s/.test(line);
+
+    // Sub-lines belonging to the previous unit (Warlord, Enhancement, model bullets)
+    if (units.length > 0 && (isIndented || (format === 'gw-app' && isSubBullet))) {
+      const prev = units[units.length - 1];
+      if (/\bwarlord\b/i.test(line)) {
+        prev.isWarlord = true;
+      }
+      const enhMatch = line.match(/enhancements?\s*:\s*([^(+\[\n]+)/i);
+      if (enhMatch) {
+        prev.enhancement = enhMatch[1].trim();
+        continue;
+      }
+      // Don't parse indented wargear/enhancement bullets as new units
+      continue;
+    }
+
     const m = line.match(unitLineRegex);
     if (!m) continue;
 
     const rawName = m[2].trim();
+    const lowerRawName = rawName.toLowerCase();
     const pts = Number(m[3]);
+
+    // Skip army-header total lines (e.g. "Strike Force (2000 Points)", "My List (2000 Points)")
+    if (SKIP_UNIT_HEADERS.has(lowerRawName)) continue;
+    if (/^enhancements?:/i.test(rawName)) {
+      if (units.length > 0) {
+        units[units.length - 1].enhancement = rawName.replace(/^enhancements?:/i, '').trim();
+      }
+      continue;
+    }
+    // Skip top-of-list army title line before first section header if points >= 950
+    if (!seenSectionHeader && idx <= 4 && pts >= 950 && format === 'gw-app') {
+      continue;
+    }
+
     const modelPrefix = m[1] ? Number(m[1].replace(/\D/g, '')) : 0;
     const modelBracket = line.match(/\[(\d+)\s*Mod/i);
-    const models = modelPrefix || (modelBracket ? Number(modelBracket[1]) : 1);
+    let models = modelPrefix || (modelBracket ? Number(modelBracket[1]) : 0);
     const isWarlord = /warlord/i.test(line);
-    totalPts += pts;
 
     // 3-step matching order (Spec 5.3)
     let datasheetId: string | null = null;
@@ -1251,20 +2421,24 @@ export function parseArmyListText(
     let matchStep: ParsedListResult['units'][number]['matchStep'] = 'unmatched';
     let matchScore = 0;
 
+    const searchPool = inAlliedSection ? allDatasheets : factionDatasheets;
+
     // Step 1: exact match in name_aliases
-    const exactAlias = aliasMap.get(rawName.toLowerCase());
+    const exactAlias = aliasMap.get(lowerRawName);
     if (exactAlias && exactAlias.datasheet_id) {
-      const ds = factionDatasheets.find((d) => d.id === exactAlias.datasheet_id);
+      const ds = allDatasheets.find((d) => d.id === exactAlias.datasheet_id);
       datasheetId = exactAlias.datasheet_id;
       matchedName = ds?.name ?? exactAlias.datasheet_id;
       matchStep = 'alias';
       matchScore = 100;
     }
 
-    // Step 2: normalized name against datasheets.name of faction
+    // Step 2: normalized name against datasheets.name of faction (then allied fallback across all factions)
     if (!datasheetId) {
       const normRaw = normalizeUnitName(rawName);
-      const normHit = factionDatasheets.find((d) => normalizeUnitName(d.name) === normRaw);
+      const normHit =
+        searchPool.find((d) => normalizeUnitName(d.name) === normRaw) ??
+        allDatasheets.find((d) => normalizeUnitName(d.name) === normRaw);
       if (normHit) {
         datasheetId = normHit.id;
         matchedName = normHit.name;
@@ -1277,7 +2451,7 @@ export function parseArmyListText(
     if (!datasheetId) {
       let bestDs: { id: string; name: string } | null = null;
       let bestSc = 0;
-      for (const d of factionDatasheets) {
+      for (const d of searchPool) {
         const sc = similarityScore(rawName, d.name);
         if (sc > bestSc) {
           bestSc = sc;
@@ -1294,6 +2468,25 @@ export function parseArmyListText(
       }
     }
 
+    // Infer model count from Wahapedia cost tier closest to listed pts if not explicitly in header
+    if (models <= 0 && datasheetId) {
+      const dsCosts = costsByDs.get(datasheetId);
+      if (dsCosts && dsCosts.length > 0) {
+        let bestTier = dsCosts[0];
+        let bestDiff = Math.abs(dsCosts[0].pts - pts);
+        for (const c of dsCosts) {
+          const diff = Math.abs(c.pts - pts);
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            bestTier = c;
+          }
+        }
+        models = bestTier.models;
+      }
+    }
+    if (models <= 0) models = 1;
+
+    totalPts += pts;
     units.push({
       rawName,
       datasheetId,
@@ -1302,6 +2495,7 @@ export function parseArmyListText(
       matchScore,
       pts,
       models,
+      enhancement: '',
       isWarlord,
     });
   }
@@ -1340,7 +2534,7 @@ export function parseArmyListText(
 
       const insLU = db.prepare(
         `INSERT INTO list_units (list_id, datasheet_id, models, pts, wargear, enhancement, is_warlord, match_score)
-         VALUES (?, ?, ?, ?, '{}', '', ?, ?)`
+         VALUES (?, ?, ?, ?, '{}', ?, ?, ?)`
       );
 
       for (const u of units) {
@@ -1348,7 +2542,7 @@ export function parseArmyListText(
           insAlias.run(u.rawName, u.datasheetId, u.matchScore, factionId);
         }
         if (u.datasheetId) {
-          insLU.run(listId, u.datasheetId, u.models, u.pts, u.isWarlord ? 1 : 0, u.matchScore);
+          insLU.run(listId, u.datasheetId, u.models, u.pts, u.enhancement || '', u.isWarlord ? 1 : 0, u.matchScore);
         }
       }
     });
@@ -1358,6 +2552,7 @@ export function parseArmyListText(
   return {
     format,
     factionId,
+    detachmentId,
     detachmentName,
     disposition,
     totalPts,
