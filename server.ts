@@ -3,7 +3,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
-import { clearAllDemoData, getBootstrapPayload, getDb, RAW_HERALD_DIR } from './src/server/db';
+import { clearAllDemoData, getBootstrapPayload, getDb, RAW_HERALD_DIR, RAW_WAHA_DIR } from './src/server/db';
 import { seedIfEmpty } from './src/server/seedData';
 import {
   cancelHeraldSync,
@@ -25,7 +25,28 @@ async function startServer() {
   // Initialize SQLite DB and seed starter 11th-Ed dataset if empty
   seedIfEmpty(false);
 
-  // Self-heal: if raw Herald archives exist on disk but SQLite has 0 Herald events (e.g., after container restore), rebuild them automatically
+  // Self-heal: if raw Wahapedia CSV snapshot exists on disk but SQLite has no real snapshot yet, rebuild it
+  try {
+    const db = getDb();
+    const realSnapCount = (
+      db.prepare(`SELECT COUNT(*) AS n FROM snapshots_meta WHERE is_demo = 0`).get() as { n: number }
+    ).n;
+    if (realSnapCount === 0 && fs.existsSync(RAW_WAHA_DIR)) {
+      const snaps = fs
+        .readdirSync(RAW_WAHA_DIR)
+        .filter((d) => fs.existsSync(path.join(RAW_WAHA_DIR, d, 'Datasheets.csv')))
+        .sort();
+      const latestSnap = snaps[snaps.length - 1];
+      if (latestSnap) {
+        rebuildWahapediaFromRaw(latestSnap, 'wahapedia-rebuild');
+        console.log(`[startup] Restored Wahapedia snapshot "${latestSnap}" from disk.`);
+      }
+    }
+  } catch (err) {
+    console.warn('[startup] Wahapedia raw restore check failed:', err);
+  }
+
+  // Self-heal: if raw Herald archives exist on disk but SQLite has 0 Herald events, rebuild them automatically
   try {
     const db = getDb();
     const heraldCount = (

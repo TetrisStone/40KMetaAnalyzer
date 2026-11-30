@@ -260,4 +260,28 @@ npm run lint
 
 # Produktions-Build erstellen
 npm run build
+
+# Statischen Daten-Snapshot für Android-PWA / GitHub Pages exportieren
+npm run export:static
+
+# Kompletter GitHub-Pages-PWA-Build (exportiert Daten + baut dist/)
+npm run build:pages
 ```
+
+---
+
+## Nutzung auf Android (Offline-PWA & GitHub Pages)
+
+Die App ist als **Progressive Web App (PWA)** eingerichtet und kann direkt ohne `localhost` und auch **komplett offline am Spieltisch** auf dem Android-Smartphone genutzt werden.
+
+1. **Daten am PC pflegen**: Wahapedia-Snapshots und Tabletop-Herald-Turniere wie gewohnt unter `npm run dev` aktualisieren.
+2. **Snapshot exportieren & pushen**:
+   ```bash
+   npm run export:static
+   git add public/static-bootstrap.json
+   git commit -m "Daten-Snapshot aktualisiert"
+   git push
+   ```
+   Der enthaltene GitHub-Actions-Workflow (`.github/workflows/deploy-pages.yml`) baut die App automatisch und veröffentlicht sie auf **GitHub Pages** (einmalig im Repository unter *Settings → Pages → Source: GitHub Actions* aktivieren).
+3. **Auf Android installieren**: Die GitHub-Pages-URL in Chrome öffnen und oben rechts (oder im Menü) auf **App installieren** tippen. Danach startet die App wie eine native App im Vollbildmodus vom Startbildschirm – alle Datasheets, Meta-Daten, Mathhammer-Berechnungen, eigene Varianten und Zielgewichte funktionieren dauerhaft lokal auf dem Handy.
+

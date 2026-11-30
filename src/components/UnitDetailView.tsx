@@ -48,6 +48,7 @@ import {
 } from '../analytics/mathhammer';
 import { DatasheetAbility, DatasheetFull, TargetArchetype, UnitVariant } from '../types/domain';
 import { ModifierPanel } from './ModifierPanel';
+import { deleteLocalVariant, saveLocalVariant } from '../lib/offlineStore';
 
 interface UnitDetailViewProps {
   datasheet: DatasheetFull;
@@ -66,6 +67,7 @@ interface UnitDetailViewProps {
   onSelectUnit: (datasheetId: string, unitSize?: number) => void;
   onBackToRanking: () => void;
   onRefresh: () => Promise<void> | void;
+  isStaticMode?: boolean;
 }
 
 export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
@@ -85,6 +87,7 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
   onSelectUnit,
   onBackToRanking,
   onRefresh,
+  isStaticMode = false,
 }) => {
   const [weaponMode, setWeaponMode] = useState<WeaponModeFilter>('both');
   const [targetType, setTargetType] = useState<'archetype' | 'datasheet'>('archetype');
@@ -545,10 +548,14 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
   };
 
   const handleSaveLoadoutForRanking = async () => {
+    if (isStaticMode) {
+      setShowVariantForm(true);
+      return;
+    }
     setSavingLoadout(true);
     try {
       const entries = buildMergedEntriesForSave();
-      await fetch('/api/overrides/loadout', {
+      const resp = await fetch('/api/overrides/loadout', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -557,7 +564,11 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
           entries,
         }),
       });
-      await onRefresh();
+      if (resp.ok) {
+        await onRefresh();
+      }
+    } catch {
+      // Offline: ignore server override failure
     } finally {
       setSavingLoadout(false);
     }
@@ -570,24 +581,47 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
     try {
       const entries = buildMergedEntriesForSave();
       const parsedPts = variantPtsInput.trim() ? Number(variantPtsInput.trim()) : null;
-      await fetch('/api/variants', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const ptsOverride =
+        parsedPts !== null &&
+        Number.isFinite(parsedPts) &&
+        parsedPts > 0 &&
+        parsedPts !== combinedTotalPts
+          ? Math.round(parsedPts)
+          : null;
+
+      let savedOnServer = false;
+      if (!isStaticMode) {
+        try {
+          const resp = await fetch('/api/variants', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              datasheet_id: datasheet.id,
+              unit_size: resolvedLoadout.unitSize,
+              label,
+              leader_id: selectedLeaderId,
+              pts_override: ptsOverride,
+              entries,
+            }),
+          });
+          savedOnServer = resp.ok;
+        } catch {
+          savedOnServer = false;
+        }
+      }
+
+      if (!savedOnServer) {
+        saveLocalVariant({
+          id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
           datasheet_id: datasheet.id,
           unit_size: resolvedLoadout.unitSize,
           label,
           leader_id: selectedLeaderId,
-          pts_override:
-            parsedPts !== null &&
-            Number.isFinite(parsedPts) &&
-            parsedPts > 0 &&
-            parsedPts !== combinedTotalPts
-              ? Math.round(parsedPts)
-              : null,
+          pts_override: ptsOverride,
           entries,
-        }),
-      });
+        });
+      }
+
       setShowVariantForm(false);
       setVariantNameInput('');
       setVariantPtsInput('');
@@ -601,7 +635,14 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
   const handleDeleteVariant = async (variantId: string) => {
     setSavingLoadout(true);
     try {
-      await fetch(`/api/variants/${encodeURIComponent(variantId)}`, { method: 'DELETE' });
+      deleteLocalVariant(variantId);
+      if (!isStaticMode && !variantId.startsWith('local-')) {
+        try {
+          await fetch(`/api/variants/${encodeURIComponent(variantId)}`, { method: 'DELETE' });
+        } catch {
+          // Offline
+        }
+      }
       await onRefresh();
     } finally {
       setSavingLoadout(false);
@@ -622,6 +663,7 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
   };
 
   const handleResetManualLoadout = async () => {
+    if (isStaticMode) return;
     setSavingLoadout(true);
     try {
       await fetch(
@@ -629,6 +671,8 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
         { method: 'DELETE' }
       );
       await onRefresh();
+    } catch {
+      // Offline
     } finally {
       setSavingLoadout(false);
     }

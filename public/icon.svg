@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="96" fill="#0B111B"/>
+  <rect x="20" y="20" width="472" height="472" rx="80" stroke="#1F2A3C" stroke-width="8"/>
+  <!-- Tactical outer reticle ring -->
+  <circle cx="256" cy="256" r="154" stroke="#F59E0B" stroke-width="18"/>
+  <circle cx="256" cy="256" r="118" stroke="#334155" stroke-width="6" stroke-dasharray="14 10"/>
+  <!-- Cardinal reticle ticks -->
+  <line x1="256" y1="68" x2="256" y2="122" stroke="#F59E0B" stroke-width="18" stroke-linecap="round"/>
+  <line x1="256" y1="390" x2="256" y2="444" stroke="#F59E0B" stroke-width="18" stroke-linecap="round"/>
+  <line x1="68" y1="256" x2="122" y2="256" stroke="#F59E0B" stroke-width="18" stroke-linecap="round"/>
+  <line x1="390" y1="256" x2="444" y2="256" stroke="#F59E0B" stroke-width="18" stroke-linecap="round"/>
+  <!-- Rising Mathhammer analytics bars inside reticle -->
+  <rect x="178" y="274" width="36" height="62" rx="6" fill="#38BDF8"/>
+  <rect x="238" y="222" width="36" height="114" rx="6" fill="#F59E0B"/>
+  <rect x="298" y="176" width="36" height="160" rx="6" fill="#10B981"/>
+  <!-- Baseline -->
+  <line x1="164" y1="344" x2="348" y2="344" stroke="#E6EDF5" stroke-width="10" stroke-linecap="round"/>
+</svg>

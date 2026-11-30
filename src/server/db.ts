@@ -39,16 +39,53 @@ export function ensureDataDirs(): void {
   fs.mkdirSync(RAW_HERALD_DIR, { recursive: true });
 }
 
-export function getDb(): Database.Database {
-  if (dbInstance) return dbInstance;
-  ensureDataDirs();
+function removeStaleWalSidecars(): void {
+  for (const suffix of ['-wal', '-shm']) {
+    const sidecar = `${DB_PATH}${suffix}`;
+    try {
+      if (fs.existsSync(sidecar)) fs.unlinkSync(sidecar);
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+}
+
+function openAndValidateDb(): Database.Database {
   const db = new Database(DB_PATH);
   db.pragma('journal_mode = DELETE');
   db.pragma('synchronous = NORMAL');
   db.pragma('foreign_keys = OFF');
+  const check = db.pragma('quick_check', { simple: true });
+  if (check !== 'ok') {
+    db.close();
+    throw new Error(`SQLite integrity check failed: ${String(check)}`);
+  }
   initSchema(db);
-  dbInstance = db;
   return db;
+}
+
+export function getDb(): Database.Database {
+  if (dbInstance) return dbInstance;
+  ensureDataDirs();
+
+  // Since we strictly use DELETE journal mode, any leftover -wal/-shm sidecar restored
+  // by container hibernation/sync is stale and would corrupt the DB if replayed.
+  removeStaleWalSidecars();
+
+  try {
+    dbInstance = openAndValidateDb();
+    return dbInstance;
+  } catch (err) {
+    console.warn('[db] Detected corrupted SQLite database, rebuilding cleanly from raw archives:', err);
+    removeStaleWalSidecars();
+    try {
+      if (fs.existsSync(DB_PATH)) fs.unlinkSync(DB_PATH);
+    } catch {
+      // Ignore unlink errors
+    }
+    dbInstance = openAndValidateDb();
+    return dbInstance;
+  }
 }
 
 function initSchema(db: Database.Database): void {

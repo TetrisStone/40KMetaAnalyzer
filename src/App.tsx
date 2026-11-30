@@ -22,6 +22,9 @@ import { MetaView } from './components/MetaView';
 import { MispricingView } from './components/MispricingView';
 import { DataCareView } from './components/DataCareView';
 import { SourcesView } from './components/SourcesView';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { applyLocalOverrides, saveLocalManualWeights } from './lib/offlineStore';
 
 type NavTab = 'ranking' | 'unit' | 'meta' | 'mispricing' | 'datacare' | 'sources';
 
@@ -38,6 +41,7 @@ export default function App() {
   const [data, setData] = useState<BootstrapPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [isStaticMode, setIsStaticMode] = useState(false);
 
   const [activeTab, setActiveTab] = useState<NavTab>('ranking');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -69,11 +73,34 @@ export default function App() {
     setLoading(true);
     setError(null);
     try {
-      const qs = snap ? `?snapshot=${encodeURIComponent(snap)}` : '';
-      const resp = await fetch(`/api/bootstrap${qs}`);
-      const payload = await resp.json();
-      if (!resp.ok) throw new Error(payload.error || 'Daten konnten nicht geladen werden.');
-      setData(payload as BootstrapPayload);
+      let rawPayload: BootstrapPayload | null = null;
+      let staticFallback = false;
+
+      try {
+        const qs = snap ? `?snapshot=${encodeURIComponent(snap)}` : '';
+        const resp = await fetch(`/api/bootstrap${qs}`);
+        const contentType = resp.headers.get('content-type') || '';
+        if (resp.ok && contentType.includes('application/json')) {
+          rawPayload = (await resp.json()) as BootstrapPayload;
+        }
+      } catch {
+        // Live Express server not reachable -> fall back to bundled static snapshot
+      }
+
+      if (!rawPayload) {
+        const baseUrl = import.meta.env.BASE_URL || '/';
+        const staticUrl = `${baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`}static-bootstrap.json`;
+        const staticResp = await fetch(staticUrl);
+        if (!staticResp.ok) {
+          throw new Error('Lokale Daten konnten nicht geladen werden.');
+        }
+        rawPayload = (await staticResp.json()) as BootstrapPayload;
+        staticFallback = true;
+      }
+
+      const payload = applyLocalOverrides(rawPayload);
+      setIsStaticMode(staticFallback);
+      setData(payload);
       setSelectedSnapshot(payload.activeSnapshot);
 
       // Ensure activeFactionId exists in loaded snapshot
@@ -133,12 +160,23 @@ export default function App() {
   };
 
   const handleSaveManualWeights = async (weights: Record<string, number>) => {
-    await fetch('/api/archetypes/weights', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ weights }),
-    });
-    await loadBootstrap(selectedSnapshot);
+    if (!isStaticMode) {
+      try {
+        const resp = await fetch('/api/archetypes/weights', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ weights }),
+        });
+        if (resp.ok) {
+          await loadBootstrap(selectedSnapshot);
+          return;
+        }
+      } catch {
+        // Offline -> fall back to browser localStorage
+      }
+    }
+    saveLocalManualWeights(weights);
+    setData((prev) => (prev ? applyLocalOverrides(prev) : prev));
   };
 
   const activeNavMeta = NAV_ITEMS.find((n) => n.id === activeTab)!;
@@ -193,9 +231,12 @@ export default function App() {
           })}
         </nav>
 
-        <div className="p-4 border-t border-[#1F2A3C] space-y-1 text-[11px] text-[#6E8099]">
-          <div>powered by Wahapedia</div>
-          <div>Turnierdaten: Tabletop Herald</div>
+        <div className="p-4 border-t border-[#1F2A3C] space-y-2 text-[11px] text-[#6E8099]">
+          <PWAInstallButton />
+          <div className="space-y-1">
+            <div>powered by Wahapedia</div>
+            <div>Turnierdaten: Tabletop Herald</div>
+          </div>
         </div>
       </aside>
 
@@ -241,6 +282,9 @@ export default function App() {
                 );
               })}
             </nav>
+            <div className="p-3 border-t border-[#1F2A3C]">
+              <PWAInstallButton />
+            </div>
           </div>
         </div>
       )}
@@ -272,7 +316,10 @@ export default function App() {
           </div>
 
           {data && (
-            <div className="flex items-center gap-2.5 shrink-0">
+            <div className="flex items-center gap-2 shrink-0">
+              <div className="hidden sm:block">
+                <PWAInstallButton compact />
+              </div>
               <select
                 aria-label="Fraktion auswählen"
                 value={activeFactionId}
@@ -380,6 +427,7 @@ export default function App() {
                   }}
                   onBackToRanking={() => setActiveTab('ranking')}
                   onRefresh={() => loadBootstrap(selectedSnapshot)}
+                  isStaticMode={isStaticMode}
                 />
               )}
 
@@ -427,6 +475,7 @@ export default function App() {
                   rules={rules}
                   onChangeRules={setRules}
                   onRefresh={() => loadBootstrap()}
+                  isStaticMode={isStaticMode}
                 />
               )}
 
@@ -435,6 +484,7 @@ export default function App() {
           ) : null}
         </main>
       </div>
+      <OfflineIndicator />
     </div>
   );
 }

@@ -39,6 +39,7 @@ interface DataCareViewProps {
   rules: RulesConfig;
   onChangeRules: (r: RulesConfig) => void;
   onRefresh: () => Promise<void>;
+  isStaticMode?: boolean;
 }
 
 const SAMPLE_LIST_TEXT = `Faction: Space Marines
@@ -65,6 +66,7 @@ export const DataCareView: React.FC<DataCareViewProps> = ({
   rules,
   onChangeRules,
   onRefresh,
+  isStaticMode = false,
 }) => {
   const [tab, setTab] = useState<'sync' | 'parser' | 'aliases' | 'overrides' | 'rules'>('sync');
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -545,6 +547,21 @@ export const DataCareView: React.FC<DataCareViewProps> = ({
 
   return (
     <div className="space-y-5">
+      {isStaticMode && (
+        <div className="bg-amber-500/10 border border-amber-500/35 rounded-lg p-3.5 text-xs text-amber-200 space-y-1">
+          <div className="font-semibold text-amber-100">
+            Statischer Offline-Modus (PWA) aktiv
+          </div>
+          <p className="text-[#CBD5E1] leading-relaxed">
+            Alle Berechnungen (Fraktions-Ranking, Einheit im Detail, Abilities, Leader, Meta-Analyse,
+            Mispricing) laufen vollständig lokal und offline auf diesem Gerät. Eigene Varianten und
+            manuelle Zielgewichte werden direkt im Browser gespeichert. Neue Wahapedia- oder
+            Tabletop-Herald-Daten werden am PC aktualisiert (<code>npm run dev</code> →{' '}
+            <code>npm run export:static</code> → GitHub Push).
+          </p>
+        </div>
+      )}
+
       {/* Sub-navigation */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1 bg-[#111827] p-1 rounded-lg border border-[#1F2A3C]">
