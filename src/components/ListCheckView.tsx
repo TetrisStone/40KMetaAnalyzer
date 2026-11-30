@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
+  ChevronDown,
   Copy,
   Download,
   Minus,
   Plus,
   Search,
+  SlidersHorizontal,
   Trash2,
   UserPlus,
 } from 'lucide-react';
@@ -43,6 +45,7 @@ import {
   evaluateArmyList,
   ListCheckPhaseMode,
 } from '../analytics/listCheck';
+import { CollapsibleSection } from './CollapsibleSection';
 
 interface ListCheckViewProps {
   activeFactionId: string;
@@ -110,6 +113,8 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
   const [ptsLimit, setPtsLimit] = useState<number>(2000);
   const [abilityMode, setAbilityMode] = useState<AbilityMode>('passive');
   const [phaseMode, setPhaseMode] = useState<ListCheckPhaseMode>('both');
+  const [showOptionsBar, setShowOptionsBar] = useState(false);
+  const [mobileView, setMobileView] = useState<'builder' | 'analysis'>('builder');
   const [search, setSearch] = useState<string>('');
   const [detailTab, setDetailTab] = useState<'archetypes' | 'defense' | 'units'>('archetypes');
   const [selectedChapter, setSelectedChapter] = useState<string>(() => {
@@ -347,176 +352,255 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
     [evaluation.archetypeOutputs]
   );
 
+  const coveredPillarsCount = evaluation.pillars.filter((p) => p.status === 'covered').length;
+  const pctUsed = ptsLimit > 0 ? Math.min(100, (evaluation.totalPts / ptsLimit) * 100) : 0;
+
   return (
-    <div className="space-y-5">
-      {/* Top Action & Control Bar */}
-      <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
-          {/* Points limit selector */}
-          <div className="flex items-center gap-1 bg-[#0B111B] border border-[#1F2A3C] rounded-md p-0.5">
-            {[1000, 2000, 3000].map((lim) => (
-              <button
-                key={lim}
-                type="button"
-                onClick={() => setPtsLimit(lim)}
-                className={`px-2.5 py-1 text-xs font-mono tabular-nums rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  ptsLimit === lim
-                    ? 'bg-amber-500 text-[#0B111B] font-semibold'
-                    : 'text-[#94A3B8] hover:text-[#E6EDF5]'
-                }`}
-              >
-                {lim} Pkt
-              </button>
-            ))}
-          </div>
-
-          {/* Phase mode selector for Kill-Package */}
-          <div className="flex items-center gap-1 bg-[#0B111B] border border-[#1F2A3C] rounded-md p-0.5">
-            {(
-              [
-                ['both', 'FK + NK'],
-                ['ranged', 'Nur Fernkampf'],
-                ['melee', 'Nur Nahkampf'],
-              ] as const
-            ).map(([mode, label]) => (
-              <button
-                key={mode}
-                type="button"
-                onClick={() => setPhaseMode(mode)}
-                className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  phaseMode === mode
-                    ? 'bg-[#1E293B] text-sky-300 border border-sky-500/40'
-                    : 'text-[#94A3B8] hover:text-[#E6EDF5]'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          {/* Abilities mode selector */}
-          <div className="flex items-center gap-1 bg-[#0B111B] border border-[#1F2A3C] rounded-md p-0.5">
-            {(
-              [
-                ['off', 'Abilities: Aus'],
-                ['passive', 'Immer aktiv'],
-                ['all', 'Alle (+ bedingt)'],
-              ] as const
-            ).map(([mode, label]) => (
-              <button
-                key={mode}
-                type="button"
-                onClick={() => setAbilityMode(mode)}
-                className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  abilityMode === mode
-                    ? 'bg-[#1E293B] text-amber-300 border border-amber-500/40'
-                    : 'text-[#94A3B8] hover:text-[#E6EDF5]'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          {/* Space Marines Chapter Filter */}
-          {activeFactionId === 'SM' && smChapters.length > 0 && (
-            <select
-              value={selectedChapter}
-              onChange={(e) => setSelectedChapter(e.target.value)}
-              aria-label="Space Marines Orden filtern"
-              className="bg-[#0B111B] border border-[#253347] rounded-md px-2.5 py-1.5 text-xs text-[#E6EDF5] focus:outline-none focus:border-amber-500"
-            >
-              <option value="ALL">Alle SM-Orden</option>
-              <option value="Adeptus Astartes">Nur Adeptus Astartes (Codex)</option>
-              {smChapters.map((ch) => (
-                <option key={ch} value={ch}>
-                  {ch} + Adeptus Astartes
-                </option>
+    <div className="space-y-4">
+      {/* Streamlined Top Action & Control Bar */}
+      <div className="bg-[#101826] border border-[#1E2B3E] rounded-xl px-4 py-3 space-y-3 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Points limit selector */}
+            <div className="flex items-center gap-1 bg-[#0A0F1A] border border-[#1E2B3E] rounded-lg p-0.5">
+              {[1000, 2000, 3000].map((lim) => (
+                <button
+                  key={lim}
+                  type="button"
+                  onClick={() => setPtsLimit(lim)}
+                  className={`px-2.5 py-1 text-xs font-mono tabular-nums rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    ptsLimit === lim
+                      ? 'bg-amber-500 text-[#0A0F1A] font-semibold'
+                      : 'text-[#94A3B8] hover:text-[#E6EDF5]'
+                  }`}
+                >
+                  {lim} Pkt
+                </button>
               ))}
-            </select>
-          )}
+            </div>
+
+            {/* Collapsible Phase / Abilities / Chapter options toggle */}
+            <button
+              type="button"
+              onClick={() => setShowOptionsBar((v) => !v)}
+              aria-expanded={showOptionsBar}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                showOptionsBar
+                  ? 'bg-[#1B273A] border-amber-500/60 text-amber-200'
+                  : 'bg-[#0A0F1A] border-[#253347] text-[#CBD5E1] hover:border-[#3B4E6B]'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400" />
+              <span>Optionen</span>
+              <span className="hidden sm:inline text-[11px] font-mono text-[#8C9DB5]">
+                · {phaseMode === 'both' ? 'FK+NK' : phaseMode === 'ranged' ? 'FK' : 'NK'} ·{' '}
+                {abilityMode === 'off' ? 'Ab: Aus' : abilityMode === 'passive' ? 'Ab: Aktiv' : 'Ab: Alle'}
+              </span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-[#8C9DB5] transition-transform ${
+                  showOptionsBar ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {templates.length > 0 && (
+              <div className="flex items-center gap-1.5">
+                <Download className="w-3.5 h-3.5 text-[#8C9DB5] shrink-0" />
+                <select
+                  value=""
+                  onChange={(e) => {
+                    if (e.target.value) handleLoadTemplate(e.target.value);
+                  }}
+                  aria-label="Turnier-Vorlage laden"
+                  className="bg-[#0A0F1A] border border-[#253347] rounded-lg px-2.5 py-1.5 text-xs text-[#E6EDF5] max-w-[220px] sm:max-w-[260px] focus:outline-none focus:border-amber-500"
+                >
+                  <option value="">Turnier-Vorlage ({templates.length})…</option>
+                  {templates.map((t) => (
+                    <option key={t.listId} value={t.listId}>
+                      {t.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={handleCopyListSummary}
+              disabled={entries.length === 0}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#253347] bg-[#0A0F1A] text-[#E6EDF5] hover:border-amber-500/60 disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              {copiedList ? (
+                <Check className="w-3.5 h-3.5 text-emerald-400" />
+              ) : (
+                <Copy className="w-3.5 h-3.5 text-amber-400" />
+              )}
+              <span>{copiedList ? 'Kopiert' : 'Liste kopieren'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setEntries([])}
+              disabled={entries.length === 0}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-[#253347] bg-[#0A0F1A] text-[#94A3B8] hover:text-red-400 hover:border-red-500/40 disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Leeren</span>
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {templates.length > 0 && (
-            <div className="flex items-center gap-1.5">
-              <Download className="w-3.5 h-3.5 text-[#8C9DB5] shrink-0" />
+        {showOptionsBar && (
+          <div className="pt-2.5 border-t border-[#1E2B3E] flex flex-wrap items-center gap-2.5">
+            {/* Phase mode selector for Kill-Package */}
+            <div className="flex items-center gap-1 bg-[#0A0F1A] border border-[#1E2B3E] rounded-lg p-0.5">
+              {(
+                [
+                  ['both', 'FK + NK'],
+                  ['ranged', 'Nur Fernkampf'],
+                  ['melee', 'Nur Nahkampf'],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setPhaseMode(mode)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    phaseMode === mode
+                      ? 'bg-[#1E293B] text-sky-300 border border-sky-500/40'
+                      : 'text-[#94A3B8] hover:text-[#E6EDF5]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {/* Abilities mode selector */}
+            <div className="flex items-center gap-1 bg-[#0A0F1A] border border-[#1E2B3E] rounded-lg p-0.5">
+              {(
+                [
+                  ['off', 'Abilities: Aus'],
+                  ['passive', 'Immer aktiv'],
+                  ['all', 'Alle (+ bedingt)'],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setAbilityMode(mode)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    abilityMode === mode
+                      ? 'bg-[#1E293B] text-amber-300 border border-amber-500/40'
+                      : 'text-[#94A3B8] hover:text-[#E6EDF5]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {/* Space Marines Chapter Filter */}
+            {activeFactionId === 'SM' && smChapters.length > 0 && (
               <select
-                value=""
-                onChange={(e) => {
-                  if (e.target.value) handleLoadTemplate(e.target.value);
-                }}
-                aria-label="Turnier-Vorlage laden"
-                className="bg-[#0B111B] border border-[#253347] rounded-md px-2.5 py-1.5 text-xs text-[#E6EDF5] max-w-[260px] focus:outline-none focus:border-amber-500"
+                value={selectedChapter}
+                onChange={(e) => setSelectedChapter(e.target.value)}
+                aria-label="Space Marines Orden filtern"
+                className="bg-[#0A0F1A] border border-[#253347] rounded-lg px-2.5 py-1.5 text-xs text-[#E6EDF5] focus:outline-none focus:border-amber-500"
               >
-                <option value="">Turnier-Vorlage laden ({templates.length})…</option>
-                {templates.map((t) => (
-                  <option key={t.listId} value={t.listId}>
-                    {t.label}
+                <option value="ALL">Alle SM-Orden</option>
+                <option value="Adeptus Astartes">Nur Adeptus Astartes (Codex)</option>
+                {smChapters.map((ch) => (
+                  <option key={ch} value={ch}>
+                    {ch} + Adeptus Astartes
                   </option>
                 ))}
               </select>
-            </div>
-          )}
-
-          <button
-            type="button"
-            onClick={handleCopyListSummary}
-            disabled={entries.length === 0}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[#253347] bg-[#0B111B] text-[#E6EDF5] hover:border-amber-500/60 disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            {copiedList ? (
-              <Check className="w-3.5 h-3.5 text-emerald-400" />
-            ) : (
-              <Copy className="w-3.5 h-3.5 text-amber-400" />
             )}
-            <span>{copiedList ? 'Kopiert' : 'Liste kopieren'}</span>
-          </button>
+          </div>
+        )}
+      </div>
 
-          <button
-            type="button"
-            onClick={() => setEntries([])}
-            disabled={entries.length === 0}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-[#253347] bg-[#0B111B] text-[#94A3B8] hover:text-red-400 hover:border-red-500/40 disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span>Leeren</span>
-          </button>
-        </div>
+      {/* Mobile View Switcher (Builder vs. Evaluation) */}
+      <div className="xl:hidden grid grid-cols-2 gap-1 bg-[#101826] border border-[#1E2B3E] rounded-xl p-1">
+        <button
+          type="button"
+          onClick={() => setMobileView('builder')}
+          className={`py-2 px-3 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+            mobileView === 'builder'
+              ? 'bg-amber-500 text-[#0A0F1A]'
+              : 'text-[#94A3B8] hover:text-[#E6EDF5]'
+          }`}
+        >
+          Armeeliste ({evaluation.totalPts} / {ptsLimit} Pkt)
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileView('analysis')}
+          className={`py-2 px-3 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+            mobileView === 'analysis'
+              ? 'bg-amber-500 text-[#0A0F1A]'
+              : 'text-[#94A3B8] hover:text-[#E6EDF5]'
+          }`}
+        >
+          Auswertung ({coveredPillarsCount}/5 Säulen)
+        </button>
       </div>
 
       {/* Main 2-Column Workspace */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
         {/* LEFT COLUMN (5 cols): Roster Builder & Unit Catalog */}
-        <div className="xl:col-span-5 space-y-4">
-          <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg overflow-hidden">
-            <div className="px-4 py-3 border-b border-[#1F2A3C] flex items-center justify-between gap-3">
-              <div>
-                <h2 className="text-sm font-semibold text-[#E6EDF5]">
-                  Armeeliste ({factionName})
-                </h2>
-                <div className="text-xs text-[#8C9DB5] font-mono tabular-nums mt-0.5">
-                  {evaluation.activations} Einheiten · {evaluation.totalModels} Modelle ·{' '}
-                  {evaluation.totalWounds} W · {evaluation.totalOC} OC
+        <div
+          className={`${
+            mobileView === 'builder' ? 'block' : 'hidden xl:block'
+          } xl:col-span-5 space-y-4`}
+        >
+          <div className="bg-[#101826] border border-[#1E2B3E] rounded-xl overflow-hidden shadow-sm">
+            <div className="px-4 py-3 border-b border-[#1E2B3E] space-y-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-semibold text-[#E6EDF5]">
+                    Armeeliste ({factionName})
+                  </h2>
+                  <div className="text-xs text-[#8C9DB5] font-mono tabular-nums mt-0.5">
+                    {evaluation.activations} Einheiten · {evaluation.totalModels} Modelle ·{' '}
+                    {evaluation.totalWounds} W · {evaluation.totalOC} OC
+                  </div>
+                </div>
+                <div className="text-right font-mono tabular-nums">
+                  <div
+                    className={`text-base font-bold ${
+                      evaluation.overLimitPts > 0
+                        ? 'text-red-400'
+                        : evaluation.totalPts >= ptsLimit - 35 && evaluation.totalPts > 0
+                        ? 'text-emerald-400'
+                        : 'text-amber-300'
+                    }`}
+                  >
+                    {evaluation.totalPts} / {ptsLimit} Pkt
+                  </div>
+                  <div className="text-[11px] text-[#8C9DB5]">
+                    {evaluation.overLimitPts > 0
+                      ? `Über Limit (+${evaluation.overLimitPts} Pkt)`
+                      : `${ptsLimit - evaluation.totalPts} Pkt frei`}
+                  </div>
                 </div>
               </div>
-              <div className="text-right font-mono tabular-nums">
+
+              {/* Points Progress Bar */}
+              <div className="h-1.5 w-full rounded-full bg-[#0A0F1A] border border-[#1A2434] overflow-hidden">
                 <div
-                  className={`text-base font-bold ${
+                  className={`h-full transition-all duration-200 ${
                     evaluation.overLimitPts > 0
-                      ? 'text-red-400'
+                      ? 'bg-red-500'
                       : evaluation.totalPts >= ptsLimit - 35 && evaluation.totalPts > 0
-                      ? 'text-emerald-400'
-                      : 'text-amber-300'
+                      ? 'bg-emerald-400'
+                      : 'bg-amber-400'
                   }`}
-                >
-                  {evaluation.totalPts} / {ptsLimit} Pkt
-                </div>
-                <div className="text-[11px] text-[#8C9DB5]">
-                  {evaluation.overLimitPts > 0
-                    ? `Über Limit (+${evaluation.overLimitPts} Pkt)`
-                    : `${ptsLimit - evaluation.totalPts} Pkt frei`}
-                </div>
+                  style={{ width: `${pctUsed}%` }}
+                />
               </div>
             </div>
 
@@ -696,14 +780,14 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
           </div>
 
           {/* Searchable Faction Unit Catalog */}
-          <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg overflow-hidden">
-            <div className="px-4 py-3 border-b border-[#1F2A3C] space-y-2">
-              <div className="flex items-center justify-between">
-                <h3 className="text-xs font-semibold text-[#E6EDF5]">Einheit hinzufügen</h3>
-                <span className="text-[11px] font-mono tabular-nums text-[#6E8099]">
-                  {catalogDatasheets.length} verfügbar
-                </span>
-              </div>
+          <CollapsibleSection
+            title="Einheit hinzufügen"
+            badge={`${catalogDatasheets.length} verfügbar`}
+            badgeTone="neutral"
+            defaultOpen={true}
+            noPadding
+          >
+            <div className="px-4 py-2.5 border-b border-[#1E2B3E]">
               <div className="relative">
                 <Search className="w-3.5 h-3.5 text-[#6E8099] absolute left-2.5 top-1/2 -translate-y-1/2" />
                 <input
@@ -711,7 +795,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Einheit oder Keyword suchen (z. B. Deathwing, Melta, Vehicle)…"
-                  className="w-full bg-[#0B111B] border border-[#253347] rounded-md pl-8 pr-3 py-1.5 text-xs text-[#E6EDF5] placeholder-[#54647B] focus:outline-none focus:border-amber-500"
+                  className="w-full bg-[#0A0F1A] border border-[#253347] rounded-lg pl-8 pr-3 py-1.5 text-xs text-[#E6EDF5] placeholder-[#54647B] focus:outline-none focus:border-amber-500"
                 />
               </div>
             </div>
@@ -738,7 +822,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                     <button
                       type="button"
                       onClick={() => handleAddUnit(ds)}
-                      className="flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded bg-[#0B111B] border border-[#253347] text-amber-300 hover:bg-amber-500 hover:text-[#0B111B] hover:border-amber-500 transition-colors cursor-pointer shrink-0"
+                      className="flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md bg-[#0A0F1A] border border-[#253347] text-amber-300 hover:bg-amber-500 hover:text-[#0A0F1A] hover:border-amber-500 transition-colors cursor-pointer shrink-0"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       <span>Hinzu</span>
@@ -747,14 +831,18 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                 );
               })}
             </div>
-          </div>
+          </CollapsibleSection>
         </div>
 
         {/* RIGHT COLUMN (7 cols): Live Meta & Kill-Package Evaluation */}
-        <div className="xl:col-span-7 space-y-5">
+        <div
+          className={`${
+            mobileView === 'analysis' ? 'block' : 'hidden xl:block'
+          } xl:col-span-7 space-y-4`}
+        >
           {/* KPI Strip */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg px-4 py-3">
+            <div className="bg-[#101826] border border-[#1E2B3E] rounded-xl px-4 py-3">
               <div className="text-[11px] text-[#8C9DB5]">Meta-Output / Runde</div>
               <div className="text-lg font-bold font-mono tabular-nums text-amber-300 mt-0.5">
                 {Math.round(evaluation.metaTotalPtsPerTurn)} Pkt
@@ -765,7 +853,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
               </div>
             </div>
 
-            <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg px-4 py-3">
+            <div className="bg-[#101826] border border-[#1E2B3E] rounded-xl px-4 py-3">
               <div className="text-[11px] text-[#8C9DB5]">Haltbarkeit (Meta-EHP)</div>
               <div className="text-lg font-bold font-mono tabular-nums text-[#E6EDF5] mt-0.5">
                 {evaluation.avgDurabilityPerPt.toFixed(2)}×
@@ -775,7 +863,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
               </div>
             </div>
 
-            <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg px-4 py-3">
+            <div className="bg-[#101826] border border-[#1E2B3E] rounded-xl px-4 py-3">
               <div className="text-[11px] text-[#8C9DB5]">Board-Kontrolle</div>
               <div className="text-lg font-bold font-mono tabular-nums text-[#E6EDF5] mt-0.5">
                 {evaluation.totalOC} OC
@@ -785,7 +873,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
               </div>
             </div>
 
-            <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg px-4 py-3">
+            <div className="bg-[#101826] border border-[#1E2B3E] rounded-xl px-4 py-3">
               <div className="text-[11px] text-[#8C9DB5]">Mobilität &amp; Masse</div>
               <div className="text-lg font-bold font-mono tabular-nums text-[#E6EDF5] mt-0.5">
                 Ø {evaluation.avgMoveIn.toFixed(1)}"
@@ -797,20 +885,14 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
           </div>
 
           {/* 5-Pillar Competitive Checklist (grounded in real 1-turn Kill-Packages) */}
-          <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg overflow-hidden">
-            <div className="px-4 py-3 border-b border-[#1F2A3C] flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-semibold text-[#E6EDF5]">
-                  5-Säulen-Check (Optimaler 1-Runden-Kill-Einsatz)
-                </h3>
-                <p className="text-[11px] text-[#8C9DB5] mt-0.5">
-                  Bewertet, wie viele Punkte deiner Liste du mindestens committen musst, um 1 gegnerische Ziel-Einheit in 1 Runde sauber rauszunehmen.
-                </p>
-              </div>
-              <span className="text-xs font-mono tabular-nums text-[#8C9DB5]">
-                {evaluation.pillars.filter((p) => p.status === 'covered').length} / 5 abgedeckt
-              </span>
-            </div>
+          <CollapsibleSection
+            title="5-Säulen-Check (Optimaler 1-Runden-Kill-Einsatz)"
+            subtitle="Minimal nötige Punkte deiner Liste, um 1 gegnerische Ziel-Einheit in 1 Runde sauber rauszunehmen"
+            badge={`${coveredPillarsCount} / 5 abgedeckt`}
+            badgeTone={coveredPillarsCount >= 4 ? 'emerald' : coveredPillarsCount >= 2 ? 'amber' : 'neutral'}
+            defaultOpen={true}
+            noPadding
+          >
             <div className="divide-y divide-[#1A2434]">
               {evaluation.pillars.map((p) => (
                 <div
@@ -843,34 +925,30 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                 </div>
               ))}
             </div>
-          </div>
+          </CollapsibleSection>
 
           {/* Primary Chart: Required Trade Ratio for 1 Clean Kill across all 12 Archetypes */}
-          <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg p-4 space-y-3">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-semibold text-[#E6EDF5]">
-                  Benötigter Einsatz für 1 Ziel-Kill (Trade-Faktor: Deine Punkte ÷ Ziel-Punkte)
-                </h3>
-                <p className="text-xs text-[#8C9DB5] mt-0.5">
-                  Kürzere Balken sind besser: ≤ 1,65× = Stark (sauberer Trade) · ≤ 2,40× = Solide · &gt; 2,40× oder nicht killbar = Zu teuer / Lücke.
-                </p>
-              </div>
-              <div className="flex items-center gap-3 text-[11px] text-[#8C9DB5]">
+          <CollapsibleSection
+            title="Benötigter Einsatz für 1 Ziel-Kill (Trade-Faktor)"
+            subtitle="Kürzere Balken sind besser: ≤ 1,65× = Stark · ≤ 2,40× = Solide · > 2,40× = Zu teuer / Lücke"
+            defaultOpen={true}
+            headerActions={
+              <div className="hidden sm:flex items-center gap-3 text-[11px] text-[#8C9DB5]">
                 <span className="inline-flex items-center gap-1.5">
                   <span className="w-2.5 h-2.5 rounded-sm bg-emerald-400" />
-                  Stark (≤1,65×)
+                  Stark
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <span className="w-2.5 h-2.5 rounded-sm bg-amber-400" />
-                  Solide (≤2,4×)
+                  Solide
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <span className="w-2.5 h-2.5 rounded-sm bg-red-400" />
-                  Teuer / Lücke
+                  Lücke
                 </span>
               </div>
-            </div>
+            }
+          >
 
             {entries.length > 0 ? (
               <div className="h-[340px]">
@@ -983,7 +1061,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                 Füge links Einheiten hinzu oder lade eine Turnier-Vorlage, um den optimalen Kill-Einsatz zu berechnen.
               </div>
             )}
-          </div>
+          </CollapsibleSection>
 
           {/* Detail Sub-Tabs */}
           <div className="space-y-3">

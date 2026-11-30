@@ -1,14 +1,16 @@
 import {
   CombatContext,
   crunch,
+  crunchBatches,
   CrunchResult,
   DEFAULT_CTX,
   EMPTY_MODS,
   Modifiers,
   TargetProfile,
+  WeaponEvalBatch,
   WeaponProfile,
 } from '../engine/crunch';
-import { constDist, parseDiceExpr, shiftDist } from '../engine/dice';
+import { constDist, distStats, parseDiceExpr, shiftDist } from '../engine/dice';
 import { DEFAULT_11TH_RULES, RulesConfig } from '../engine/rules';
 import {
   AbilityEffect,
@@ -66,6 +68,7 @@ export interface UnitRankingRow {
   leaderId: string | null;
   leaderName: string | null;
   leaderPts: number;
+  leaderOc: number;
   availableLeaderIds: string[];
   activeAbilityBadges: string[];
   name: string;
@@ -371,8 +374,12 @@ export function resolveUnitLoadout(
     if (!w) continue;
 
     let count = entry.count;
-    if (scaleFromSize && scaleFromSize > 0 && entry.count >= scaleFromSize) {
-      count = Math.max(1, Math.round((entry.count * unitSize) / scaleFromSize));
+    if (scaleFromSize && scaleFromSize > 0) {
+      if (entry.count >= scaleFromSize) {
+        count = Math.max(1, Math.round((entry.count * unitSize) / scaleFromSize));
+      } else if (scaleFromSize >= 3 && entry.count === scaleFromSize - 1) {
+        count = Math.max(1, unitSize - 1);
+      }
     }
 
     const prof = datasheetWeaponToProfile(w, count);
@@ -809,16 +816,17 @@ function applyEffectsToWeaponBatch(
 
   const nextWeapons = weapons.map((w) => {
     let kws = w.kws;
-    if (addTwinLinked && !kws.some((k) => k.kw === 'twin-linked')) {
+    const hasKwCi = (name: string) => kws.some((k) => k.kw.toLowerCase() === name);
+    if (addTwinLinked && !hasKwCi('twin-linked')) {
       kws = [...kws, { kw: 'twin-linked' }];
     }
-    if (addIgnoresCover && !kws.some((k) => k.kw === 'ignores cover')) {
+    if (addIgnoresCover && !hasKwCi('ignores cover')) {
       kws = [...kws, { kw: 'ignores cover' }];
     }
-    if (addLance && !kws.some((k) => k.kw === 'lance')) {
+    if (addLance && !hasKwCi('lance')) {
       kws = [...kws, { kw: 'lance' }];
     }
-    const isExtraAttacksWeapon = kws.some((k) => k.kw === 'extra attacks');
+    const isExtraAttacksWeapon = hasKwCi('extra attacks');
     return {
       ...w,
       attacks: extraA > 0 && !isExtraAttacksWeapon ? shiftDist(w.attacks, extraA) : w.attacks,
@@ -830,19 +838,8 @@ function applyEffectsToWeaponBatch(
   return { weapons: nextWeapons, mods: nextMods };
 }
 
-/**
- * Evaluates a weapon set against a target with structured offensive AbilityEffects cleanly applied per phase.
- */
-export function crunchWithAbilityEffects(
-  weapons: WeaponProfile[],
-  target: TargetProfile,
-  mods: Modifiers,
-  ctx: CombatContext,
-  rules: RulesConfig,
-  effects: AbilityEffect[],
-  preserveOrder = false
-): CrunchResult {
-  const offensiveEffects = effects.filter(
+function hasAnyOffensiveEffect(effects: AbilityEffect[]): AbilityEffect[] {
+  return effects.filter(
     (e) =>
       e.hitMod ||
       e.woundMod ||
@@ -860,47 +857,94 @@ export function crunchWithAbilityEffects(
       e.ignoresCover ||
       e.addLance
   );
+}
 
+export function buildAbilityBatches(
+  weapons: WeaponProfile[],
+  target: TargetProfile,
+  mods: Modifiers,
+  ctx: CombatContext,
+  effects: AbilityEffect[],
+  preserveOrder = false
+): WeaponEvalBatch[] {
+  const activeWeps = weapons.filter((w) => w.count > 0);
+  if (activeWeps.length === 0) return [];
+
+  const offensiveEffects = hasAnyOffensiveEffect(effects);
   if (offensiveEffects.length === 0) {
-    return crunch(weapons, target, mods, ctx, rules, preserveOrder);
+    return [{ weapons: activeWeps, mods, ctx }];
   }
 
   const hasPhaseSpecific = offensiveEffects.some((e) => e.phase !== 'all');
   if (!hasPhaseSpecific) {
-    const batch = applyEffectsToWeaponBatch(weapons, target, mods, offensiveEffects);
-    return crunch(batch.weapons, target, batch.mods, ctx, rules, preserveOrder);
+    const batch = applyEffectsToWeaponBatch(activeWeps, target, mods, offensiveEffects);
+    return [{ weapons: batch.weapons, mods: batch.mods, ctx }];
   }
 
-  const rangedWeps = weapons.filter((w) => !w.melee && w.count > 0);
-  const meleeWeps = weapons.filter((w) => w.melee && w.count > 0);
-
-  if (rangedWeps.length === 0) {
-    const mEffs = offensiveEffects.filter((e) => e.phase === 'all' || e.phase === 'melee');
-    const batch = applyEffectsToWeaponBatch(meleeWeps, target, mods, mEffs);
-    return crunch(batch.weapons, target, batch.mods, ctx, rules, preserveOrder);
+  if (preserveOrder) {
+    // Keep 1-to-1 breakdown index alignment with activeWeps when preserveOrder is true
+    return activeWeps.map((w) => {
+      const phase = w.melee ? 'melee' : 'ranged';
+      const wEffs = offensiveEffects.filter((e) => e.phase === 'all' || e.phase === phase);
+      const batch = applyEffectsToWeaponBatch([w], target, mods, wEffs);
+      return { weapons: batch.weapons, mods: batch.mods, ctx };
+    });
   }
-  if (meleeWeps.length === 0) {
+
+  const rangedWeps = activeWeps.filter((w) => !w.melee);
+  const meleeWeps = activeWeps.filter((w) => w.melee);
+  const batches: WeaponEvalBatch[] = [];
+
+  if (rangedWeps.length > 0) {
     const rEffs = offensiveEffects.filter((e) => e.phase === 'all' || e.phase === 'ranged');
-    const batch = applyEffectsToWeaponBatch(rangedWeps, target, mods, rEffs);
-    return crunch(batch.weapons, target, batch.mods, ctx, rules, preserveOrder);
+    const rBatch = applyEffectsToWeaponBatch(rangedWeps, target, mods, rEffs);
+    batches.push({ weapons: rBatch.weapons, mods: rBatch.mods, ctx });
   }
+  if (meleeWeps.length > 0) {
+    const mEffs = offensiveEffects.filter((e) => e.phase === 'all' || e.phase === 'melee');
+    const mBatch = applyEffectsToWeaponBatch(meleeWeps, target, mods, mEffs);
+    batches.push({ weapons: mBatch.weapons, mods: mBatch.mods, ctx });
+  }
+  return batches;
+}
 
-  // Both ranged and melee present with phase-specific abilities -> evaluate both batches & combine
-  const rBatch = applyEffectsToWeaponBatch(
-    rangedWeps,
-    target,
-    mods,
-    offensiveEffects.filter((e) => e.phase === 'all' || e.phase === 'ranged')
-  );
-  const mBatch = applyEffectsToWeaponBatch(
-    meleeWeps,
-    target,
-    mods,
-    offensiveEffects.filter((e) => e.phase === 'all' || e.phase === 'melee')
-  );
-  const resR = crunch(rBatch.weapons, target, rBatch.mods, ctx, rules, preserveOrder);
-  const resM = crunch(mBatch.weapons, target, mBatch.mods, ctx, rules, preserveOrder);
-  return combineCrunchResults(resR, resM, target);
+/**
+ * Evaluates a weapon set against a target with structured offensive AbilityEffects cleanly applied per phase,
+ * preserving exact Markov wound-state carryover across ranged and melee phases.
+ */
+export function crunchWithAbilityEffects(
+  weapons: WeaponProfile[],
+  target: TargetProfile,
+  mods: Modifiers,
+  ctx: CombatContext,
+  rules: RulesConfig,
+  effects: AbilityEffect[],
+  preserveOrder = false
+): CrunchResult {
+  const batches = buildAbilityBatches(weapons, target, mods, ctx, effects, preserveOrder);
+  return crunchBatches(batches, target, rules, preserveOrder);
+}
+
+/**
+ * Evaluates an attached unit (Bodyguard + Leader) sequentially against a single target Markov state
+ * so partial wounds carry over cleanly between Bodyguard and Leader weapons.
+ */
+export function crunchAttachedWithAbilityEffects(
+  bgWeapons: WeaponProfile[],
+  bgEffects: AbilityEffect[],
+  leaderWeapons: WeaponProfile[],
+  leaderEffects: AbilityEffect[],
+  target: TargetProfile,
+  mods: Modifiers,
+  ctx: CombatContext,
+  rules: RulesConfig,
+  preserveOrder = false
+): CrunchResult {
+  const batches = [
+    ...buildAbilityBatches(bgWeapons, target, mods, ctx, bgEffects, preserveOrder),
+    ...buildAbilityBatches(leaderWeapons, target, mods, ctx, leaderEffects, preserveOrder),
+  ];
+  return crunchBatches(batches, target, rules, preserveOrder);
 }
 
 export function combineCrunchResults(a: CrunchResult, b: CrunchResult, target: TargetProfile): CrunchResult {
@@ -1186,7 +1230,7 @@ export function computeUnitDurability(
       : REFERENCE_ATTACKERS;
   const totalWeight = attackers.reduce((s, a) => s + a.weight, 0) || 1;
 
-  let weightedPtsToKill = 0;
+  let weightedLethalityPerPt = 0;
   for (const attacker of attackers) {
     const isMeleeAtk = Boolean(attacker.weapons[0]?.melee);
     const atkS = attacker.weapons[0]?.s ?? 4;
@@ -1228,8 +1272,16 @@ export function computeUnitDurability(
       }
     }
 
+    // Non-saturating probe pool: enough models so a 100-pt reference salvo never caps out on cheap units
+    const maxPossibleAttacks = attacker.weapons.reduce(
+      (s, w) => s + distStats(w.attacks).max * w.count,
+      0
+    );
+    const probeModels = Math.max(baseTarget.models, maxPossibleAttacks + 1);
+
     const target: TargetProfile = {
       ...baseTarget,
+      models: probeModels,
       inv: bestInv,
       fnp: bestFnp,
       damage_reduction: Math.max(baseTarget.damage_reduction ?? 0, extraDr),
@@ -1256,22 +1308,20 @@ export function computeUnitDurability(
     const effectiveCtx: CombatContext = hasStealth ? { ...ctx, target_stealth: true } : ctx;
 
     const res = crunch(attacker.weapons, target, effectiveMods, effectiveCtx, rules);
-    const totalUnitWounds = target.models * target.w;
-    const fracDestroyed =
-      target.models === 1
-        ? res.expectedDamage / Math.max(1, totalUnitWounds)
-        : Math.max(
-            res.expectedModelsKilled / target.models,
-            (res.expectedDamage / Math.max(1, totalUnitWounds)) * 0.85
-          );
-    const ptsNeeded =
-      fracDestroyed > 1e-4 ? attacker.pts / fracDestroyed : attacker.pts * 50;
-    weightedPtsToKill += (attacker.weight / totalWeight) * Math.min(ptsNeeded, unitPts * 25);
+    const totalUnitWounds = Math.max(1, baseTarget.models * baseTarget.w);
+    const fracDestroyed = res.expectedDamage / totalUnitWounds;
+    weightedLethalityPerPt +=
+      (attacker.weight / totalWeight) * (fracDestroyed / Math.max(1, attacker.pts));
   }
 
+  const ptsToKill =
+    weightedLethalityPerPt > 1e-6
+      ? Math.min(1 / weightedLethalityPerPt, unitPts * 25)
+      : unitPts * 25;
+
   return {
-    ptsToKill: weightedPtsToKill,
-    durabilityPerPt: weightedPtsToKill / unitPts,
+    ptsToKill,
+    durabilityPerPt: ptsToKill / unitPts,
   };
 }
 
@@ -1471,31 +1521,32 @@ export function computeFactionRankings(
 
           if (hasKnownLoadout && weightedTargets.length > 0) {
             for (const wt of weightedTargets) {
-              const resBgMod =
-                loadout.weapons.length > 0
-                  ? crunchWithAbilityEffects(loadout.weapons, wt.target, mods, ctx, rules, bgCombinedEffects)
-                  : null;
-              const resLMod =
-                lData.loadout.weapons.length > 0
-                  ? crunchWithAbilityEffects(lData.loadout.weapons, wt.target, mods, ctx, rules, lCombinedEffects)
-                  : null;
-              const resBgBase =
-                loadout.weapons.length > 0
-                  ? crunchWithAbilityEffects(loadout.weapons, wt.target, EMPTY_MODS, DEFAULT_CTX, rules, bgCombinedEffects)
-                  : null;
-              const resLBase =
-                lData.loadout.weapons.length > 0
-                  ? crunchWithAbilityEffects(lData.loadout.weapons, wt.target, EMPTY_MODS, DEFAULT_CTX, rules, lCombinedEffects)
-                  : null;
-
               const combMod =
-                resBgMod && resLMod
-                  ? combineCrunchResults(resBgMod, resLMod, wt.target)
-                  : resBgMod ?? resLMod;
+                loadout.weapons.length > 0 || lData.loadout.weapons.length > 0
+                  ? crunchAttachedWithAbilityEffects(
+                      loadout.weapons,
+                      bgCombinedEffects,
+                      lData.loadout.weapons,
+                      lCombinedEffects,
+                      wt.target,
+                      mods,
+                      ctx,
+                      rules
+                    )
+                  : null;
               const combBase =
-                resBgBase && resLBase
-                  ? combineCrunchResults(resBgBase, resLBase, wt.target)
-                  : resBgBase ?? resLBase;
+                loadout.weapons.length > 0 || lData.loadout.weapons.length > 0
+                  ? crunchAttachedWithAbilityEffects(
+                      loadout.weapons,
+                      bgCombinedEffects,
+                      lData.loadout.weapons,
+                      lCombinedEffects,
+                      wt.target,
+                      EMPTY_MODS,
+                      DEFAULT_CTX,
+                      rules
+                    )
+                  : null;
 
               modDamage += wt.weight * (combMod?.expectedDamage ?? 0);
               modKills += wt.weight * (combMod?.expectedModelsKilled ?? 0);
@@ -1548,6 +1599,7 @@ export function computeFactionRankings(
             leaderId: savedLeader.id,
             leaderName: savedLeader.name,
             leaderPts: lData.loadout.pts,
+            leaderOc: savedLeader.models[0]?.oc ?? 1,
             availableLeaderIds,
             activeAbilityBadges: badges,
             name: ds.name,
@@ -1656,6 +1708,7 @@ export function computeFactionRankings(
           leaderId: null,
           leaderName: null,
           leaderPts: 0,
+          leaderOc: 0,
           availableLeaderIds,
           activeAbilityBadges: badges,
           name: ds.name,
@@ -1747,63 +1800,71 @@ export function computeFactionRankings(
 
               for (let wtIdx = 0; wtIdx < weightedTargets.length; wtIdx++) {
                 const wt = weightedTargets[wtIdx];
-                const resBgMod: CrunchResult | null =
-                  loadout.weapons.length > 0
-                    ? leaderHasUnitOffBuff
-                      ? crunchWithAbilityEffects(
-                          loadout.weapons,
-                          wt.target,
-                          mods,
-                          ctx,
-                          rules,
-                          bgCombinedEffects
-                        )
-                      : soloModResults[wtIdx] ?? null
-                    : null;
-                const resBgBase: CrunchResult | null =
-                  loadout.weapons.length > 0
-                    ? leaderHasUnitOffBuff
-                      ? crunchWithAbilityEffects(
-                          loadout.weapons,
-                          wt.target,
-                          EMPTY_MODS,
-                          DEFAULT_CTX,
-                          rules,
-                          bgCombinedEffects
-                        )
-                      : soloBaseResults[wtIdx] ?? null
-                    : null;
-                const resLMod: CrunchResult | null =
-                  lData.loadout.weapons.length > 0
-                    ? crunchWithAbilityEffects(
-                        lData.loadout.weapons,
-                        wt.target,
-                        mods,
-                        ctx,
-                        rules,
-                        lCombinedEffects
-                      )
-                    : null;
-                const resLBase: CrunchResult | null =
-                  lData.loadout.weapons.length > 0
-                    ? crunchWithAbilityEffects(
-                        lData.loadout.weapons,
-                        wt.target,
-                        EMPTY_MODS,
-                        DEFAULT_CTX,
-                        rules,
-                        lCombinedEffects
-                      )
-                    : null;
+                let combMod: CrunchResult | null = null;
+                let combBase: CrunchResult | null = null;
 
-                const combMod =
-                  resBgMod && resLMod
-                    ? combineCrunchResults(resBgMod, resLMod, wt.target)
-                    : resBgMod ?? resLMod;
-                const combBase =
-                  resBgBase && resLBase
-                    ? combineCrunchResults(resBgBase, resLBase, wt.target)
-                    : resBgBase ?? resLBase;
+                if (leaderHasUnitOffBuff) {
+                  if (loadout.weapons.length > 0 || lData.loadout.weapons.length > 0) {
+                    combMod = crunchAttachedWithAbilityEffects(
+                      loadout.weapons,
+                      bgCombinedEffects,
+                      lData.loadout.weapons,
+                      lCombinedEffects,
+                      wt.target,
+                      mods,
+                      ctx,
+                      rules
+                    );
+                    combBase = crunchAttachedWithAbilityEffects(
+                      loadout.weapons,
+                      bgCombinedEffects,
+                      lData.loadout.weapons,
+                      lCombinedEffects,
+                      wt.target,
+                      EMPTY_MODS,
+                      DEFAULT_CTX,
+                      rules
+                    );
+                  }
+                } else {
+                  const soloM = soloModResults[wtIdx] ?? null;
+                  const soloB = soloBaseResults[wtIdx] ?? null;
+                  if (lData.loadout.weapons.length > 0) {
+                    const lBatchesMod = buildAbilityBatches(
+                      lData.loadout.weapons,
+                      wt.target,
+                      mods,
+                      ctx,
+                      lCombinedEffects,
+                      false
+                    );
+                    const lBatchesBase = buildAbilityBatches(
+                      lData.loadout.weapons,
+                      wt.target,
+                      EMPTY_MODS,
+                      DEFAULT_CTX,
+                      lCombinedEffects,
+                      false
+                    );
+                    combMod = crunchBatches(
+                      lBatchesMod,
+                      wt.target,
+                      rules,
+                      false,
+                      soloM?.finalState
+                    );
+                    combBase = crunchBatches(
+                      lBatchesBase,
+                      wt.target,
+                      rules,
+                      false,
+                      soloB?.finalState
+                    );
+                  } else {
+                    combMod = soloM;
+                    combBase = soloB;
+                  }
+                }
 
                 lModDamage += wt.weight * (combMod?.expectedDamage ?? 0);
                 lModKills += wt.weight * (combMod?.expectedModelsKilled ?? 0);
@@ -1879,6 +1940,7 @@ export function computeFactionRankings(
               leaderId: leader.id,
               leaderName: leader.name,
               leaderPts: lData.loadout.pts,
+              leaderOc: leader.models[0]?.oc ?? 1,
               availableLeaderIds,
               activeAbilityBadges: comboBadges,
               name: ds.name,
@@ -2025,28 +2087,28 @@ export function evaluateUnitAcrossArchetypes(
       keywords: arch.keywords,
       pts_per_model: arch.pts_per_model,
     };
-    const resBg = crunchWithAbilityEffects(
-      weapons,
-      target,
-      mods,
-      ctx,
-      rules,
-      bgAllEffects,
-      preserveOrder
-    );
-    let finalRes = resBg;
-    if (attachedLeader && attachedLeader.weapons.length > 0) {
-      const resLeader = crunchWithAbilityEffects(
-        attachedLeader.weapons,
-        target,
-        mods,
-        ctx,
-        rules,
-        leaderAllEffects,
-        preserveOrder
-      );
-      finalRes = combineCrunchResults(resBg, resLeader, target);
-    }
+    const finalRes =
+      attachedLeader && attachedLeader.weapons.length > 0
+        ? crunchAttachedWithAbilityEffects(
+            weapons,
+            bgAllEffects,
+            attachedLeader.weapons,
+            leaderAllEffects,
+            target,
+            mods,
+            ctx,
+            rules,
+            preserveOrder
+          )
+        : crunchWithAbilityEffects(
+            weapons,
+            target,
+            mods,
+            ctx,
+            rules,
+            bgAllEffects,
+            preserveOrder
+          );
     return {
       archetype: arch,
       result: finalRes,

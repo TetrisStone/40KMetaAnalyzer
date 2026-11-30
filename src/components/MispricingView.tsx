@@ -10,10 +10,12 @@ import {
   YAxis,
   ZAxis,
 } from 'recharts';
+import { SlidersHorizontal } from 'lucide-react';
 import { WeaponProfile } from '../engine/crunch';
 import { RulesConfig } from '../engine/rules';
 import { computeMispricingAnalysis, MispricingPoint } from '../analytics/meta';
 import { AbilityMode, getDatasheetSubFaction } from '../analytics/mathhammer';
+import { CollapsibleSection } from './CollapsibleSection';
 import {
   ArmyList,
   DatasheetFull,
@@ -537,324 +539,336 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
   };
 
   return (
-    <div className="space-y-5">
-      {/* Controls & Regression Summary */}
-      <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg p-4 space-y-3.5">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <h2 className="text-sm font-semibold text-[#E6EDF5]">
-              Mispricing: Rechnerisches Profil (inkl. Abilities &amp; Leader) vs. Turnier-Realität
-            </h2>
-            <p className="text-xs text-[#8C9DB5] mt-0.5">
-              Regression{' '}
-              <span className="font-mono text-[#CBD5E1]">
-                usage ~ effizienz + haltbarkeit + oc/100 + move
-              </span>{' '}
-              · R² ={' '}
-              <span className="font-mono text-amber-300">{analysis.rSquared.toFixed(3)}</span> ·{' '}
-              {analysis.soloCount} Solo
-              {analysis.comboCount > 0 && (
-                <>
-                  {' '}
-                  + <span className="text-amber-300 font-medium">{analysis.comboCount} Leader-Kombis</span>
-                </>
-              )}{' '}
-              · Ø {isPureOffenseX ? 'Effizienz' : 'Profil-Score'}{' '}
-              <span className="font-mono text-[#CBD5E1]">
-                {avgX.toFixed(1)}
-                {isPureOffenseX ? ' %' : ''}
-              </span>
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Y-Axis Toggle */}
-            <div className="inline-flex bg-[#0B111B] p-1 rounded-md border border-[#1F2A3C]">
-              <button
-                type="button"
-                onClick={() => setYMetric('usage')}
-                className={`px-2.5 py-1.5 text-xs font-medium rounded cursor-pointer ${
-                  yMetric === 'usage' ? 'bg-amber-500 text-[#0B111B] font-semibold' : 'text-[#94A3B8]'
-                }`}
-              >
-                Y: Usage (%)
-              </button>
-              <button
-                type="button"
-                onClick={() => setYMetric('winDelta')}
-                className={`px-2.5 py-1.5 text-xs font-medium rounded cursor-pointer ${
-                  yMetric === 'winDelta'
-                    ? 'bg-amber-500 text-[#0B111B] font-semibold'
-                    : 'text-[#94A3B8]'
-                }`}
-              >
-                Y: Win-Delta (pp)
-              </button>
-            </div>
-
-            {/* Scope Toggle */}
-            <div className="inline-flex bg-[#0B111B] p-1 rounded-md border border-[#1F2A3C]">
-              <button
-                type="button"
-                onClick={() => {
-                  setScopeAllFactions(true);
-                  setSelectedGroups([]);
-                }}
-                className={`px-2.5 py-1.5 text-xs font-medium rounded cursor-pointer ${
-                  scopeAllFactions ? 'bg-[#1F2A3C] text-[#E6EDF5]' : 'text-[#8C9DB5]'
-                }`}
-              >
-                Alle Fraktionen
-              </button>
-              <button
-                type="button"
-                disabled={activeFactionId === 'ALL'}
-                onClick={() => {
-                  setScopeAllFactions(false);
-                  setSelectedGroups([]);
-                }}
-                className={`px-2.5 py-1.5 text-xs font-medium rounded cursor-pointer disabled:opacity-40 ${
-                  !scopeAllFactions ? 'bg-[#1F2A3C] text-[#E6EDF5]' : 'text-[#8C9DB5]'
-                }`}
-              >
-                Nur aktive Fraktion
-              </button>
-            </div>
-          </div>
+    <div className="space-y-4">
+      {/* Compact Header Bar (Primary Y-Axis & Scope Controls) */}
+      <div className="bg-[#101826] border border-[#1E2B3E] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+        <div>
+          <h2 className="text-sm font-semibold text-[#E6EDF5]">
+            Mispricing: Rechnerisches Profil vs. Turnier-Realität
+          </h2>
+          <p className="text-xs text-[#8C9DB5] mt-0.5">
+            R² ={' '}
+            <span className="font-mono text-amber-300">{analysis.rSquared.toFixed(3)}</span> ·{' '}
+            {analysis.soloCount} Solo
+            {analysis.comboCount > 0 && (
+              <>
+                {' '}
+                + <span className="text-amber-300 font-medium">{analysis.comboCount} Leader-Kombis</span>
+              </>
+            )}{' '}
+            · Ø {isPureOffenseX ? 'Effizienz' : 'Profil-Score'}{' '}
+            <span className="font-mono text-[#CBD5E1]">
+              {avgX.toFixed(1)}
+              {isPureOffenseX ? ' %' : ''}
+            </span>
+          </p>
         </div>
 
-        {/* Abilities & Attached Leader Combos Row */}
-        <div className="pt-3 border-t border-[#1F2A3C] flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3">
-            {/* Abilities Mode */}
-            <div
-              className="flex items-center gap-2"
-              title="Datasheet- & Leader-Abilities (offensiv & defensiv): Immer aktiv = dauerhaft gültige Fähigkeiten, Alle (+ bedingt) = zusätzlich situative & 1×/Spiel-Fähigkeiten (ohne Below-Half-Strength-Buffs)"
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Y-Axis Toggle */}
+          <div className="inline-flex bg-[#0A0F1A] p-1 rounded-lg border border-[#1E2B3E]">
+            <button
+              type="button"
+              onClick={() => setYMetric('usage')}
+              className={`px-2.5 py-1 text-xs font-medium rounded-md cursor-pointer ${
+                yMetric === 'usage' ? 'bg-amber-500 text-[#0A0F1A] font-semibold' : 'text-[#94A3B8]'
+              }`}
             >
-              <span className="text-[11px] text-[#8C9DB5] font-medium">Abilities:</span>
-              <div className="inline-flex bg-[#0B111B] p-0.5 rounded-md border border-[#1F2A3C]">
-                {(
-                  [
-                    { id: 'off', label: 'Aus' },
-                    { id: 'passive', label: 'Immer aktiv' },
-                    { id: 'all', label: 'Alle (+ bedingt)' },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setAbilityMode(opt.id)}
-                    className={`px-2.5 py-1 text-xs font-medium rounded cursor-pointer ${
-                      abilityMode === opt.id
-                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                        : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+              Y: Usage (%)
+            </button>
+            <button
+              type="button"
+              onClick={() => setYMetric('winDelta')}
+              className={`px-2.5 py-1 text-xs font-medium rounded-md cursor-pointer ${
+                yMetric === 'winDelta'
+                  ? 'bg-amber-500 text-[#0A0F1A] font-semibold'
+                  : 'text-[#94A3B8]'
+              }`}
+            >
+              Y: Win-Delta (pp)
+            </button>
+          </div>
+
+          {/* Scope Toggle */}
+          <div className="inline-flex bg-[#0A0F1A] p-1 rounded-lg border border-[#1E2B3E]">
+            <button
+              type="button"
+              onClick={() => {
+                setScopeAllFactions(true);
+                setSelectedGroups([]);
+              }}
+              className={`px-2.5 py-1 text-xs font-medium rounded-md cursor-pointer ${
+                scopeAllFactions ? 'bg-[#1E2B3E] text-[#E6EDF5]' : 'text-[#8C9DB5]'
+              }`}
+            >
+              Alle Fraktionen
+            </button>
+            <button
+              type="button"
+              disabled={activeFactionId === 'ALL'}
+              onClick={() => {
+                setScopeAllFactions(false);
+                setSelectedGroups([]);
+              }}
+              className={`px-2.5 py-1 text-xs font-medium rounded-md cursor-pointer disabled:opacity-40 ${
+                !scopeAllFactions ? 'bg-[#1E2B3E] text-[#E6EDF5]' : 'text-[#8C9DB5]'
+              }`}
+            >
+              Nur aktive Fraktion
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Collapsible Profile Weighting, Abilities & Group Filter */}
+      <CollapsibleSection
+        title="Profil-Gewichtung & Filter"
+        icon={<SlidersHorizontal className="w-4 h-4 text-amber-400" />}
+        badge={selectedGroups.length > 0 ? `${selectedGroups.length} Gruppen` : null}
+        badgeTone="amber"
+        defaultOpen={false}
+        summary={
+          <span className="text-[11px] text-[#8C9DB5] font-mono truncate">
+            Abilities: {abilityMode === 'off' ? 'Aus' : abilityMode === 'passive' ? 'Immer aktiv' : 'Alle'} ·{' '}
+            {comboMode === 'both' ? 'Solo + Kombis' : comboMode === 'solo' ? 'Nur Solo' : 'Nur Kombis'} ·{' '}
+            X: {Math.round(weightNorm.off * 100)}/{Math.round(weightNorm.def * 100)}/{Math.round(weightNorm.move * 100)}/{Math.round(weightNorm.oc * 100)}
+          </span>
+        }
+      >
+        <div className="space-y-3.5">
+          {/* Abilities & Attached Leader Combos Row */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              {/* Abilities Mode */}
+              <div
+                className="flex items-center gap-2"
+                title="Datasheet- & Leader-Abilities (offensiv & defensiv): Immer aktiv = dauerhaft gültige Fähigkeiten, Alle (+ bedingt) = zusätzlich situative & 1×/Spiel-Fähigkeiten"
+              >
+                <span className="text-[11px] text-[#8C9DB5] font-medium">Abilities:</span>
+                <div className="inline-flex bg-[#0A0F1A] p-0.5 rounded-lg border border-[#1E2B3E]">
+                  {(
+                    [
+                      { id: 'off', label: 'Aus' },
+                      { id: 'passive', label: 'Immer aktiv' },
+                      { id: 'all', label: 'Alle (+ bedingt)' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setAbilityMode(opt.id)}
+                      className={`px-2.5 py-1 text-xs font-medium rounded-md cursor-pointer ${
+                        abilityMode === opt.id
+                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                          : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Attached Leader Combos Mode */}
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-[#8C9DB5] font-medium">Einheiten:</span>
+                <div className="inline-flex bg-[#0A0F1A] p-0.5 rounded-lg border border-[#1E2B3E]">
+                  {(
+                    [
+                      { id: 'both', label: 'Solo + Echte Leader-Kombis' },
+                      { id: 'solo', label: 'Nur Solo' },
+                      { id: 'combos', label: 'Nur Leader-Kombis' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setComboMode(opt.id)}
+                      className={`px-2.5 py-1 text-xs font-medium rounded-md cursor-pointer ${
+                        comboMode === opt.id
+                          ? 'bg-amber-500/20 text-amber-200 border border-amber-500/40'
+                          : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
-            {/* Attached Leader Combos Mode */}
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] text-[#8C9DB5] font-medium">Einheiten:</span>
-              <div className="inline-flex bg-[#0B111B] p-0.5 rounded-md border border-[#1F2A3C]">
-                {(
-                  [
-                    { id: 'both', label: 'Solo + Echte Leader-Kombis' },
-                    { id: 'solo', label: 'Nur Solo' },
-                    { id: 'combos', label: 'Nur Leader-Kombis' },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setComboMode(opt.id)}
-                    className={`px-2.5 py-1 text-xs font-medium rounded cursor-pointer ${
-                      comboMode === opt.id
-                        ? 'bg-amber-500/20 text-amber-200 border border-amber-500/40'
-                        : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+            {comboMode !== 'solo' && (
+              <div className="flex items-center gap-1.5 text-[11px] text-[#8C9DB5]">
+                <MarkerGlyph
+                  visual={{ fill: '#3B82F6', stroke: '#93C5FD', shape: 'circle' }}
+                  size={13}
+                  isCombo
+                />
+                <span>Goldener Ring = echte Turnier-Kombi (Bodyguard + Leader aus Listen)</span>
               </div>
+            )}
+          </div>
+
+          {/* 4-Factor X-Axis Kombi Sliders */}
+          <div className="pt-3 border-t border-[#1E2B3E] space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-[#8C9DB5] font-medium mr-1">
+                  X-Achse Gewichtung:
+                </span>
+                {X_PRESETS.map((p) => {
+                  const isActive =
+                    Math.abs(weightNorm.off - p.off) < 0.02 &&
+                    Math.abs(weightNorm.def - p.def) < 0.02 &&
+                    Math.abs(weightNorm.move - p.move) < 0.02 &&
+                    Math.abs(weightNorm.oc - p.oc) < 0.02;
+                  return (
+                    <button
+                      key={p.label}
+                      type="button"
+                      onClick={() => {
+                        setOffenseWeight(p.off);
+                        setDefenseWeight(p.def);
+                        setMoveWeight(p.move);
+                        setOcWeight(p.oc);
+                      }}
+                      className={`px-2 py-0.5 text-[11px] rounded border transition-colors cursor-pointer ${
+                        isActive
+                          ? 'bg-amber-500/20 border-amber-500/60 text-amber-200 font-medium'
+                          : 'bg-[#0A0F1A] border-[#1E2B3E] text-[#94A3B8] hover:text-[#E6EDF5]'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <span className="text-[11px] text-[#6E8099]">
+                Regression: <span className="font-mono">usage ~ eff + haltb + oc/100 + m</span>
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-[#0A0F1A]/70 border border-[#1A2434] rounded-lg px-3 py-2.5">
+              <label className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-amber-300 font-medium">Schaden</span>
+                  <span className="font-mono text-[#E6EDF5] tabular-nums">
+                    {Math.round(weightNorm.off * 100)} %
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={Math.round(offenseWeight * 100)}
+                  onChange={(e) => setOffenseWeight(Number(e.target.value) / 100)}
+                  className="w-full accent-amber-500 cursor-pointer h-1.5"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-sky-300 font-medium">Haltbarkeit</span>
+                  <span className="font-mono text-[#E6EDF5] tabular-nums">
+                    {Math.round(weightNorm.def * 100)} %
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={Math.round(defenseWeight * 100)}
+                  onChange={(e) => setDefenseWeight(Number(e.target.value) / 100)}
+                  className="w-full accent-sky-400 cursor-pointer h-1.5"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-emerald-300 font-medium">Bewegung (M)</span>
+                  <span className="font-mono text-[#E6EDF5] tabular-nums">
+                    {Math.round(weightNorm.move * 100)} %
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={Math.round(moveWeight * 100)}
+                  onChange={(e) => setMoveWeight(Number(e.target.value) / 100)}
+                  className="w-full accent-emerald-400 cursor-pointer h-1.5"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-violet-300 font-medium">OC / 100 Pkt</span>
+                  <span className="font-mono text-[#E6EDF5] tabular-nums">
+                    {Math.round(weightNorm.oc * 100)} %
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={Math.round(ocWeight * 100)}
+                  onChange={(e) => setOcWeight(Number(e.target.value) / 100)}
+                  className="w-full accent-violet-400 cursor-pointer h-1.5"
+                />
+              </label>
             </div>
           </div>
 
-          {comboMode !== 'solo' && (
-            <div className="flex items-center gap-1.5 text-[11px] text-[#8C9DB5]">
-              <MarkerGlyph
-                visual={{ fill: '#3B82F6', stroke: '#93C5FD', shape: 'circle' }}
-                size={13}
-                isCombo
-              />
-              <span>Goldener Ring = echte Turnier-Kombi (Bodyguard + Leader aus Listen)</span>
-            </div>
-          )}
-        </div>
-
-        {/* 4-Factor X-Axis Kombi Sliders (same weights as RankingView) */}
-        <div className="pt-3 border-t border-[#1F2A3C] space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] text-[#8C9DB5] font-medium mr-1">
-                X-Achse Gewichtung:
+          {/* Multi-Select Chapter / Faction Filter & Color Legend */}
+          {availableGroups.length > 1 && (
+            <div className="pt-3 border-t border-[#1E2B3E] flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] text-[#8C9DB5] mr-1">
+                {isSpaceMarinesChapterView
+                  ? 'Orden filtern (Mehrfachauswahl):'
+                  : 'Fraktionen filtern:'}
               </span>
-              {X_PRESETS.map((p) => {
-                const isActive =
-                  Math.abs(weightNorm.off - p.off) < 0.02 &&
-                  Math.abs(weightNorm.def - p.def) < 0.02 &&
-                  Math.abs(weightNorm.move - p.move) < 0.02 &&
-                  Math.abs(weightNorm.oc - p.oc) < 0.02;
+              <button
+                type="button"
+                onClick={() => setSelectedGroups([])}
+                className={`px-2.5 py-1 text-xs rounded-md border transition-colors cursor-pointer ${
+                  selectedGroups.length === 0
+                    ? 'bg-amber-500/20 border-amber-500/60 text-amber-200 font-medium'
+                    : 'bg-[#0A0F1A] border-[#1E2B3E] text-[#94A3B8] hover:text-[#E6EDF5]'
+                }`}
+              >
+                {isSpaceMarinesChapterView ? 'Alle Orden' : 'Alle'}
+              </button>
+              {availableGroups.map((g) => {
+                const active = selectedGroups.includes(g.key);
+                const dimmed = selectedGroups.length > 0 && !active;
                 return (
                   <button
-                    key={p.label}
+                    key={g.key}
                     type="button"
-                    onClick={() => {
-                      setOffenseWeight(p.off);
-                      setDefenseWeight(p.def);
-                      setMoveWeight(p.move);
-                      setOcWeight(p.oc);
-                    }}
-                    className={`px-2 py-0.5 text-[11px] rounded border transition-colors cursor-pointer ${
-                      isActive
-                        ? 'bg-amber-500/20 border-amber-500/60 text-amber-200 font-medium'
-                        : 'bg-[#0B111B] border-[#1F2A3C] text-[#94A3B8] hover:text-[#E6EDF5]'
+                    onClick={() => toggleGroup(g.key)}
+                    title={g.visual.labelHint ? `${g.label} (${g.visual.labelHint})` : g.label}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-md border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#182334] border-amber-400/70 text-[#E6EDF5] font-medium'
+                        : dimmed
+                        ? 'bg-[#0A0F1A] border-[#1E2B3E] text-[#64748B] opacity-60 hover:opacity-100'
+                        : 'bg-[#0A0F1A] border-[#1E2B3E] text-[#CBD5E1] hover:border-[#334663]'
                     }`}
                   >
-                    {p.label}
+                    <MarkerGlyph visual={g.visual} size={11} />
+                    <span>{g.label}</span>
+                    <span className="font-mono text-[10px] text-[#6E8099]">{g.count}</span>
                   </button>
                 );
               })}
             </div>
-            <span className="text-[11px] text-[#6E8099]">
-              Steuert die X-Achse · Regression (Erwartet/Residuum) nutzt immer objektiv alle 4 Werte
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-[#0B111B]/70 border border-[#1A2434] rounded-md px-3 py-2.5">
-            <label className="space-y-1">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-amber-300 font-medium">Schaden</span>
-                <span className="font-mono text-[#E6EDF5] tabular-nums">
-                  {Math.round(weightNorm.off * 100)} %
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                step={5}
-                value={Math.round(offenseWeight * 100)}
-                onChange={(e) => setOffenseWeight(Number(e.target.value) / 100)}
-                className="w-full accent-amber-500 cursor-pointer h-1.5"
-              />
-            </label>
-
-            <label className="space-y-1">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-sky-300 font-medium">Haltbarkeit</span>
-                <span className="font-mono text-[#E6EDF5] tabular-nums">
-                  {Math.round(weightNorm.def * 100)} %
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                step={5}
-                value={Math.round(defenseWeight * 100)}
-                onChange={(e) => setDefenseWeight(Number(e.target.value) / 100)}
-                className="w-full accent-sky-400 cursor-pointer h-1.5"
-              />
-            </label>
-
-            <label className="space-y-1">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-emerald-300 font-medium">Bewegung (M)</span>
-                <span className="font-mono text-[#E6EDF5] tabular-nums">
-                  {Math.round(weightNorm.move * 100)} %
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                step={5}
-                value={Math.round(moveWeight * 100)}
-                onChange={(e) => setMoveWeight(Number(e.target.value) / 100)}
-                className="w-full accent-emerald-400 cursor-pointer h-1.5"
-              />
-            </label>
-
-            <label className="space-y-1">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-violet-300 font-medium">OC / 100 Pkt</span>
-                <span className="font-mono text-[#E6EDF5] tabular-nums">
-                  {Math.round(weightNorm.oc * 100)} %
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                step={5}
-                value={Math.round(ocWeight * 100)}
-                onChange={(e) => setOcWeight(Number(e.target.value) / 100)}
-                className="w-full accent-violet-400 cursor-pointer h-1.5"
-              />
-            </label>
-          </div>
+          )}
         </div>
-
-        {/* Multi-Select Chapter / Faction Filter & Color Legend */}
-        {availableGroups.length > 1 && (
-          <div className="pt-3 border-t border-[#1F2A3C] flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] text-[#8C9DB5] mr-1">
-              {isSpaceMarinesChapterView
-                ? 'Orden filtern (Mehrfachauswahl):'
-                : 'Fraktionen filtern:'}
-            </span>
-            <button
-              type="button"
-              onClick={() => setSelectedGroups([])}
-              className={`px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer ${
-                selectedGroups.length === 0
-                  ? 'bg-amber-500/20 border-amber-500/60 text-amber-200 font-medium'
-                  : 'bg-[#0B111B] border-[#1F2A3C] text-[#94A3B8] hover:text-[#E6EDF5]'
-              }`}
-            >
-              {isSpaceMarinesChapterView ? 'Alle Orden' : 'Alle'}
-            </button>
-            {availableGroups.map((g) => {
-              const active = selectedGroups.includes(g.key);
-              const dimmed = selectedGroups.length > 0 && !active;
-              return (
-                <button
-                  key={g.key}
-                  type="button"
-                  onClick={() => toggleGroup(g.key)}
-                  title={g.visual.labelHint ? `${g.label} (${g.visual.labelHint})` : g.label}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[#182334] border-amber-400/70 text-[#E6EDF5] font-medium'
-                      : dimmed
-                      ? 'bg-[#0B111B] border-[#1F2A3C] text-[#64748B] opacity-60 hover:opacity-100'
-                      : 'bg-[#0B111B] border-[#1F2A3C] text-[#CBD5E1] hover:border-[#334663]'
-                  }`}
-                >
-                  <MarkerGlyph visual={g.visual} size={11} />
-                  <span>{g.label}</span>
-                  <span className="font-mono text-[10px] text-[#6E8099]">{g.count}</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
+      </CollapsibleSection>
 
       {/* Scatter Chart */}
       <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg p-4">

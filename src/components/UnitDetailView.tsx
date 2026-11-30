@@ -32,10 +32,10 @@ import {
 import { RulesConfig } from '../engine/rules';
 import {
   AbilityMode,
-  combineCrunchResults,
   computeAttachedUnitDurability,
   computeUnitDurability,
   computeWargearExtraPts,
+  crunchAttachedWithAbilityEffects,
   crunchWithAbilityEffects,
   datasheetToTarget,
   datasheetWeaponToProfile,
@@ -49,6 +49,7 @@ import {
 } from '../analytics/mathhammer';
 import { DatasheetAbility, DatasheetFull, TargetArchetype, UnitVariant } from '../types/domain';
 import { ModifierPanel } from './ModifierPanel';
+import { CollapsibleSection } from './CollapsibleSection';
 import { deleteLocalVariant, saveLocalVariant } from '../lib/offlineStore';
 
 interface UnitDetailViewProps {
@@ -350,7 +351,20 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
   const detailResult = useMemo(() => {
     const leaderUnitEffects = activeLeaderEffects.filter((e) => e.scope === 'unit');
     const bgUnitEffects = activeUnitEffects.filter((e) => e.scope === 'unit');
-    const resBg = crunchWithAbilityEffects(
+    if (attachedLeaderDs && leaderResolvedLoadout && leaderResolvedLoadout.weapons.length > 0) {
+      return crunchAttachedWithAbilityEffects(
+        activeWeapons,
+        [...activeUnitEffects, ...leaderUnitEffects],
+        leaderResolvedLoadout.weapons,
+        [...activeLeaderEffects, ...bgUnitEffects],
+        activeTarget,
+        mods,
+        ctx,
+        rules,
+        true
+      );
+    }
+    return crunchWithAbilityEffects(
       activeWeapons,
       activeTarget,
       mods,
@@ -359,19 +373,6 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
       [...activeUnitEffects, ...leaderUnitEffects],
       true
     );
-    if (attachedLeaderDs && leaderResolvedLoadout && leaderResolvedLoadout.weapons.length > 0) {
-      const resLeader = crunchWithAbilityEffects(
-        leaderResolvedLoadout.weapons,
-        activeTarget,
-        mods,
-        ctx,
-        rules,
-        [...activeLeaderEffects, ...bgUnitEffects],
-        true
-      );
-      return combineCrunchResults(resBg, resLeader, activeTarget);
-    }
-    return resBg;
   }, [
     activeWeapons,
     activeTarget,
@@ -863,10 +864,23 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
 
       {/* Leader Attachment & Toggleable Abilities Panel */}
       {(legalLeaders.length > 0 || unitCombatAbilities.length > 0 || unitUtilityAbilities.length > 0) && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          {/* Attached Leader Card */}
-          {legalLeaders.length > 0 && (
-            <div className="lg:col-span-5 bg-[#111827] border border-[#1F2A3C] rounded-lg p-4 space-y-3">
+        <CollapsibleSection
+          title="Leader & Fähigkeiten"
+          icon={<Users className="w-4 h-4 text-violet-400" />}
+          badge={
+            attachedLeaderDs
+              ? `+ ${attachedLeaderDs.name}`
+              : unitCombatAbilities.length > 0
+              ? `${activeUnitEffects.length} / ${unitCombatAbilities.length} aktiv`
+              : null
+          }
+          badgeTone={attachedLeaderDs ? 'violet' : 'amber'}
+          defaultOpen={true}
+        >
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            {/* Attached Leader Card */}
+            {legalLeaders.length > 0 && (
+              <div className="lg:col-span-5 bg-[#0A0F1A] border border-[#1E2B3E] rounded-lg p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold text-[#E6EDF5] inline-flex items-center gap-1.5">
                   <Users className="w-4 h-4 text-violet-400" />
@@ -972,7 +986,7 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
           <div
             className={`${
               legalLeaders.length > 0 ? 'lg:col-span-7' : 'lg:col-span-12'
-            } bg-[#111827] border border-[#1F2A3C] rounded-lg p-4 space-y-3`}
+            } bg-[#0A0F1A] border border-[#1E2B3E] rounded-lg p-4 space-y-3`}
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-[#E6EDF5] inline-flex items-center gap-1.5">
@@ -1089,13 +1103,25 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
               </div>
             )}
           </div>
-        </div>
+          </div>
+        </CollapsibleSection>
       )}
 
       {/* Target & Weapon Order Controls */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Left: Target selection & Weapon Sequence */}
-        <div className="lg:col-span-5 bg-[#111827] border border-[#1F2A3C] rounded-lg p-4 space-y-4">
+      <CollapsibleSection
+        title="Waffen-Loadout, Ziel & Kill-Verteilung"
+        badge={`${activeWeapons.length} / ${orderedWeapons.length} Waffen aktiv`}
+        badgeTone="sky"
+        defaultOpen={true}
+        summary={
+          <span className="font-mono text-[11px] text-[#8C9DB5]">
+            Ø {detailResult.expectedDamage.toFixed(2)} Dmg · {detailResult.expectedModelsKilled.toFixed(2)} Kills · Wipe {(detailResult.wipeProbability * 100).toFixed(1)} %
+          </span>
+        }
+      >
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          {/* Left: Target selection & Weapon Sequence */}
+          <div className="lg:col-span-5 bg-[#0A0F1A] border border-[#1E2B3E] rounded-lg p-4 space-y-4">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-[#E6EDF5]">Ziel &amp; Waffen-Reihenfolge</h3>
             <div className="inline-flex bg-[#0B111B] p-0.5 rounded border border-[#1F2A3C]">
@@ -1499,6 +1525,7 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
           </div>
         </div>
       </div>
+      </CollapsibleSection>
 
       {/* Modifier Panel */}
       <ModifierPanel
@@ -1507,15 +1534,15 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
         rules={rules}
         onChangeMods={onChangeMods}
         onChangeCtx={onChangeCtx}
+        defaultOpen={false}
       />
 
       {/* Comparison across ALL Archetypes */}
-      <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg overflow-hidden">
-        <div className="px-4 py-3 border-b border-[#1F2A3C]">
-          <h3 className="text-sm font-semibold text-[#E6EDF5]">
-            Vergleich gegen alle 11 Ziel-Archetypen
-          </h3>
-        </div>
+      <CollapsibleSection
+        title={`Vergleich gegen alle ${archetypes.length} Ziel-Archetypen`}
+        defaultOpen={true}
+        noPadding
+      >
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
@@ -1565,7 +1592,7 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
             </tbody>
           </table>
         </div>
-      </div>
+      </CollapsibleSection>
     </div>
   );
 };

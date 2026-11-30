@@ -10,9 +10,15 @@
 @layer base {
   html {
     font-family: var(--font-sans);
-    background-color: #0B111B;
+    background-color: #0A0F1A;
     color: #E6EDF5;
     color-scheme: dark;
+  }
+
+  body {
+    background-color: #0A0F1A;
+    background-image: radial-gradient(ellipse 80% 45% at 50% -10%, rgba(245, 158, 11, 0.045), transparent 70%);
+    background-repeat: no-repeat;
   }
 
   h1, h2, h3, h4 {
@@ -23,6 +29,23 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+
+  button:focus-visible,
+  select:focus-visible,
+  input:focus-visible {
+    outline: 2px solid rgba(245, 158, 11, 0.55);
+    outline-offset: 1px;
+  }
+}
+
+.pro-card {
+  background-color: #101826;
+  border: 1px solid #1E2B3E;
+  border-radius: 0.75rem;
+}
+
+.pb-safe {
+  padding-bottom: max(0.35rem, env(safe-area-inset-bottom));
 }
 
 /* Custom subtle scrollbars for dense analytical tables */
@@ -32,7 +55,7 @@
 }
 
 ::-webkit-scrollbar-track {
-  background: #0B111B;
+  background: #0A0F1A;
 }
 
 ::-webkit-scrollbar-thumb {

@@ -3,6 +3,7 @@ import {
   computeSaveProbability,
   computeWoundProbs,
   crunch,
+  crunchBatches,
   DEFAULT_CTX,
   EMPTY_MODS,
   TargetProfile,
@@ -10,6 +11,9 @@ import {
 } from './crunch';
 import { constDist, parseDiceExpr } from './dice';
 import { DEFAULT_11TH_RULES, RulesConfig } from './rules';
+import { computeUnitDurability, crunchWithAbilityEffects } from '../analytics/mathhammer';
+import { evaluateArmyList } from '../analytics/listCheck';
+import { DatasheetFull, TargetArchetype } from '../types/domain';
 
 export interface EngineTestCaseResult {
   id: string;
@@ -369,6 +373,318 @@ export function runMandatoryEngineTests(
       expected: 'Ø Schaden pro DW = 1,333 (D3−1, min 1)',
       actual: `Ø Schaden pro DW = ${expectedMeanPerDev.toFixed(3)}`,
       passed: approx(expectedMeanPerDev, 4 / 3, 1e-6),
+    });
+  }
+
+  // T15: Dice keyword arguments (Rapid Fire D6+3 & Melta D3 after halve-damage)
+  {
+    const rfWeapon: WeaponProfile = {
+      name: 'Battle Cannon',
+      melee: false,
+      range_in: 72,
+      attacks: constDist(3),
+      skill: 3,
+      s: 10,
+      ap: 1,
+      damage: constDist(3),
+      kws: [{ kw: 'rapid fire', arg: 'D6+3', num: null }],
+      count: 1,
+    };
+    const rRf = crunch(
+      [rfWeapon],
+      baseTargetMEQ,
+      EMPTY_MODS,
+      { ...DEFAULT_CTX, half_range: true },
+      rules
+    );
+    const meltaWeapon: WeaponProfile = {
+      name: 'Melta D3',
+      melee: false,
+      range_in: 12,
+      attacks: constDist(1),
+      skill: null,
+      s: 20,
+      ap: 6,
+      damage: constDist(3),
+      kws: [{ kw: 'Torrent' }, { kw: 'melta', arg: 'D3', num: null }],
+      count: 1,
+    };
+    const rMelta = crunch(
+      [meltaWeapon],
+      { t: 4, sv: 7, inv: null, w: 12, models: 1, keywords: ['Monster'], halve_damage: true },
+      EMPTY_MODS,
+      { ...DEFAULT_CTX, half_range: true },
+      rules
+    );
+    const meanDmgPerUnsaved = rMelta.expectedDamage / rMelta.expectedUnsaved;
+    const pass = approx(rRf.expectedAttacks, 9.5, 1e-6) && approx(meanDmgPerUnsaved, 4.0, 1e-6);
+    results.push({
+      id: 'T15',
+      name: 'Würfel-Keywords: Rapid Fire D6+3 & Melta D3 (nach ½ Schaden)',
+      expected: 'RF Ø Attacken = 9,500 · Melta Ø Dmg/Unsaved = 4,000',
+      actual: `RF Ø Attacken = ${rRf.expectedAttacks.toFixed(3)} · Melta Ø Dmg = ${meanDmgPerUnsaved.toFixed(3)}`,
+      passed: pass,
+    });
+  }
+
+  // T16: crunchBatches Markov carryover across batches (partial wounds + multi-batch tank wipe)
+  {
+    const ping: WeaponProfile = {
+      name: 'Ping',
+      melee: false,
+      range_in: 24,
+      attacks: constDist(1),
+      skill: null,
+      s: 20,
+      ap: 6,
+      damage: constDist(1),
+      kws: [{ kw: 'Torrent' }],
+      count: 1,
+    };
+    const targetW2: TargetProfile = {
+      t: 3,
+      sv: 7,
+      inv: null,
+      w: 2,
+      models: 1,
+      keywords: ['Infantry'],
+    };
+    const rW2 = crunchBatches([{ weapons: [ping] }, { weapons: [ping] }], targetW2, rules);
+
+    const chip10: WeaponProfile = { ...ping, attacks: constDist(10) };
+    const tankW12: TargetProfile = {
+      t: 3,
+      sv: 7,
+      inv: null,
+      w: 12,
+      models: 1,
+      keywords: ['Vehicle'],
+    };
+    const rTank = crunchBatches([{ weapons: [chip10] }, { weapons: [chip10] }], tankW12, rules);
+    const pass = approx(rW2.wipeProbability, 25 / 36, 1e-6) && rTank.wipeProbability > 0.99;
+    results.push({
+      id: 'T16',
+      name: 'crunchBatches: Markov-Rest-LP-Übertrag über Batches',
+      expected: 'W2 Wipe = 0,694 (25/36) · W12-Tank (2×10×D1) Wipe > 0,990',
+      actual: `W2 Wipe = ${rW2.wipeProbability.toFixed(3)} · W12 Wipe = ${rTank.wipeProbability.toFixed(3)}`,
+      passed: pass,
+    });
+  }
+
+  // T17: Case-insensitive Extra Attacks protection in crunchWithAbilityEffects
+  {
+    const extraWep: WeaponProfile = {
+      name: 'Tail',
+      melee: true,
+      range_in: 0,
+      attacks: constDist(2),
+      skill: 3,
+      s: 5,
+      ap: 1,
+      damage: constDist(1),
+      kws: [{ kw: 'EXTRA ATTACKS' }],
+      count: 1,
+    };
+    const mainWep: WeaponProfile = {
+      name: 'Claws',
+      melee: true,
+      range_in: 0,
+      attacks: constDist(4),
+      skill: 3,
+      s: 5,
+      ap: 1,
+      damage: constDist(1),
+      kws: [],
+      count: 1,
+    };
+    const r = crunchWithAbilityEffects(
+      [mainWep, extraWep],
+      baseTargetMEQ,
+      EMPTY_MODS,
+      DEFAULT_CTX,
+      rules,
+      [{ timing: 'always', scope: 'model', phase: 'melee', extraAttacks: 2, summary: '+2 A' }],
+      true
+    );
+    const pass = approx(r.weaponBreakdowns[0]?.expectedAttacks ?? 0, 6, 1e-6) &&
+      approx(r.weaponBreakdowns[1]?.expectedAttacks ?? 0, 2, 1e-6);
+    results.push({
+      id: 'T17',
+      name: 'Extra Attacks Case-Insensitivität (+2 A blockiert)',
+      expected: 'Hauptwaffe 6,000 A · EXTRA ATTACKS 2,000 A',
+      actual: `Hauptwaffe ${(r.weaponBreakdowns[0]?.expectedAttacks ?? 0).toFixed(3)} · Extra ${(r.weaponBreakdowns[1]?.expectedAttacks ?? 0).toFixed(3)}`,
+      passed: pass,
+    });
+  }
+
+  // T18: Non-saturating Harmonic Mean durability (no 100-pt floor & heavy tank > chaff)
+  {
+    const makeDs = (
+      id: string,
+      name: string,
+      t: number,
+      sv: number,
+      w: number,
+      models: number,
+      pts: number,
+      kws: string[]
+    ): DatasheetFull => ({
+      snapshot: 'test',
+      id,
+      name,
+      faction_id: 'TEST',
+      faction_name: 'Test',
+      role: 'Infantry',
+      virtual: '',
+      link: '',
+      models: [{ snapshot: 'test', datasheet_id: id, line: '1', model: name, m: 6, t, sv, inv: null, inv_conditional: false, w, ld: 7, oc: 1, base_size: '32mm' }],
+      weapons: [],
+      costs: [{ snapshot: 'test', datasheet_id: id, line: '1', description: `${models} models`, models, pts }],
+      wargearCosts: [],
+      keywords: kws,
+      factionKeywords: ['TEST'],
+      abilities: [],
+      leaderIds: [],
+      ledDatasheetIds: [],
+      loadouts: [],
+      variants: [],
+      defenseOverride: null,
+      inferredFnp: null,
+      inferredDr: 0,
+    });
+
+    const fragile10 = makeDs('fragile10', 'Fragile 10pt', 3, 6, 1, 1, 10, ['Infantry']);
+    const chaff45 = makeDs('chaff45', 'Chaff 10x', 2, 6, 1, 10, 45, ['Infantry']);
+    const landRaider = makeDs('lr220', 'Tank T12 2+', 12, 2, 16, 1, 220, ['Vehicle']);
+
+    const dFragile = computeUnitDurability(fragile10, EMPTY_MODS, DEFAULT_CTX, rules, 'all', 1);
+    const dChaff = computeUnitDurability(chaff45, EMPTY_MODS, DEFAULT_CTX, rules, 'all', 10);
+    const dTank = computeUnitDurability(landRaider, EMPTY_MODS, DEFAULT_CTX, rules, 'all', 1);
+
+    const pass = dFragile.ptsToKill < 50 && dTank.durabilityPerPt > dChaff.durabilityPerPt;
+    results.push({
+      id: 'T18',
+      name: 'Haltbarkeit: Kein 100-Pkt-Floor & T12-Panzer > Chaff',
+      expected: '10-Pkt-Modell < 50 Pkt · Tank/Pkt > Chaff/Pkt',
+      actual: `10-Pkt=${dFragile.ptsToKill.toFixed(1)} Pkt · Tank=${dTank.durabilityPerPt.toFixed(2)}× vs Chaff=${dChaff.durabilityPerPt.toFixed(2)}×`,
+      passed: pass,
+    });
+  }
+
+  // T19: evaluateArmyList phaseMode='both' caps single-squad kills cleanly (no ranged+melee double counting)
+  {
+    const hybridDs: DatasheetFull = {
+      snapshot: 'test',
+      id: 'hybrid_1',
+      name: 'Hybrid Squad',
+      faction_id: 'TEST',
+      faction_name: 'Test',
+      role: 'Infantry',
+      virtual: '',
+      link: '',
+      models: [{ snapshot: 'test', datasheet_id: 'hybrid_1', line: '1', model: 'Hybrid', m: 6, t: 5, sv: 3, inv: null, inv_conditional: false, w: 2, ld: 6, oc: 2, base_size: '32mm' }],
+      weapons: [
+        {
+          snapshot: 'test',
+          datasheet_id: 'hybrid_1',
+          line: '1',
+          line_in_wargear: '1',
+          name: 'Heavy Rifle',
+          melee: false,
+          range_in: 24,
+          bs_ws: 2,
+          s: 12,
+          ap: 4,
+          a_mean: 4,
+          a_min: 4,
+          a_max: 4,
+          a_dist: constDist(4),
+          a_raw: '4',
+          d_mean: 4,
+          d_min: 4,
+          d_max: 4,
+          d_dist: constDist(4),
+          d_raw: '4',
+          keywords: [{ kw: 'Torrent' }],
+        },
+        {
+          snapshot: 'test',
+          datasheet_id: 'hybrid_1',
+          line: '2',
+          line_in_wargear: '1',
+          name: 'Power Fist',
+          melee: true,
+          range_in: 0,
+          bs_ws: 2,
+          s: 12,
+          ap: 4,
+          a_mean: 4,
+          a_min: 4,
+          a_max: 4,
+          a_dist: constDist(4),
+          a_raw: '4',
+          d_mean: 4,
+          d_min: 4,
+          d_max: 4,
+          d_dist: constDist(4),
+          d_raw: '4',
+          keywords: [],
+        },
+      ],
+      costs: [{ snapshot: 'test', datasheet_id: 'hybrid_1', line: '1', description: '5 models', models: 5, pts: 150 }],
+      wargearCosts: [],
+      keywords: ['Infantry'],
+      factionKeywords: ['TEST'],
+      abilities: [],
+      leaderIds: [],
+      ledDatasheetIds: [],
+      loadouts: [
+        { datasheet_id: 'hybrid_1', unit_size: 5, weapon_line: '1', weapon_line_in_wargear: '1', count: 5, source: 'manual' },
+        { datasheet_id: 'hybrid_1', unit_size: 5, weapon_line: '2', weapon_line_in_wargear: '1', count: 5, source: 'manual' },
+      ],
+      variants: [],
+      defenseOverride: null,
+      inferredFnp: null,
+      inferredDr: 0,
+    };
+
+    const testArch: TargetArchetype = {
+      id: 'teq_t5',
+      label: 'T6 / W3 / 2+ 4++ Elite Terminator (5 Modelle)',
+      t: 6,
+      sv: 2,
+      inv: 4,
+      w: 3,
+      fnp: null,
+      damage_reduction: 0,
+      models: 5,
+      keywords: ['Infantry'],
+      pts_per_model: 36,
+      weight_manual: 1,
+    };
+
+    const evalRes = evaluateArmyList(
+      [{ uid: 'u1', datasheetId: 'hybrid_1', unitSize: 5, quantity: 1 }],
+      [hybridDs],
+      [testArch],
+      [],
+      'off',
+      EMPTY_MODS,
+      DEFAULT_CTX,
+      rules,
+      2000,
+      'both'
+    );
+    const row = evalRes.archetypeOutputs[0];
+    const pass =
+      row.expectedModelsKilled <= testArch.models + 1e-6 &&
+      row.totalPtsKilled <= row.targetTotalPts + 1e-6;
+    results.push({
+      id: 'T19',
+      name: 'Listen-Check Beides-Modus: kein Über-Kill (> 100 % Ziel)',
+      expected: `Max ${testArch.models} Mod. & ${row.targetTotalPts} Pkt`,
+      actual: `${row.expectedModelsKilled.toFixed(3)} Mod. · ${row.totalPtsKilled.toFixed(1)} Pkt`,
+      passed: pass,
     });
   }
 

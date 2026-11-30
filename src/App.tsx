@@ -9,7 +9,9 @@ import {
   Crosshair,
   Database,
   Menu,
+  MoreHorizontal,
   Scale,
+  SlidersHorizontal,
   X,
 } from 'lucide-react';
 import { CombatContext, DEFAULT_CTX, EMPTY_MODS, Modifiers, WeaponProfile } from './engine/crunch';
@@ -28,19 +30,33 @@ import { DataCareView } from './components/DataCareView';
 import { SourcesView } from './components/SourcesView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { getActiveModifierChips } from './components/ModifierPanel';
 import { applyLocalOverrides, saveLocalManualWeights } from './lib/offlineStore';
 import { buildFactionMarkdownReport } from './lib/geminiExport';
 
 type NavTab = 'ranking' | 'unit' | 'meta' | 'mispricing' | 'listcheck' | 'datacare' | 'sources';
 
-const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-  { id: 'ranking', label: 'Fraktions-Ranking', icon: BarChart3 },
-  { id: 'unit', label: 'Einheit im Detail', icon: Crosshair },
-  { id: 'meta', label: 'Meta-Analyse', icon: Activity },
-  { id: 'mispricing', label: 'Mispricing', icon: Scale },
-  { id: 'listcheck', label: 'Listen-Check', icon: ClipboardCheck },
-  { id: 'datacare', label: 'Datenpflege & Import', icon: Database },
-  { id: 'sources', label: 'Datenquellen', icon: BookOpen },
+interface NavItem {
+  id: NavTab;
+  label: string;
+  shortLabel: string;
+  group: 'analyze' | 'system';
+  icon: React.ComponentType<{ className?: string }>;
+}
+
+const NAV_ITEMS: NavItem[] = [
+  { id: 'ranking', label: 'Fraktions-Ranking', shortLabel: 'Ranking', group: 'analyze', icon: BarChart3 },
+  { id: 'listcheck', label: 'Listen-Check', shortLabel: 'Liste', group: 'analyze', icon: ClipboardCheck },
+  { id: 'unit', label: 'Einheit im Detail', shortLabel: 'Detail', group: 'analyze', icon: Crosshair },
+  { id: 'meta', label: 'Meta-Analyse', shortLabel: 'Meta', group: 'analyze', icon: Activity },
+  { id: 'mispricing', label: 'Mispricing', shortLabel: 'Mispricing', group: 'analyze', icon: Scale },
+  { id: 'datacare', label: 'Datenpflege & Import', shortLabel: 'Daten', group: 'system', icon: Database },
+  { id: 'sources', label: 'Datenquellen', shortLabel: 'Quellen', group: 'system', icon: BookOpen },
+];
+
+const NAV_GROUPS: Array<{ key: 'analyze' | 'system'; title: string }> = [
+  { key: 'analyze', title: 'Analyse & Listenbau' },
+  { key: 'system', title: 'Daten & System' },
 ];
 
 export default function App() {
@@ -215,11 +231,62 @@ export default function App() {
     (data?.nameAliases.filter((a) => !a.confirmed).length ?? 0) +
     (data?.parseIssues.length ?? 0);
 
+  const activeModifierChips = useMemo(() => getActiveModifierChips(mods, ctx), [mods, ctx]);
+
+  const renderNavGroups = (onAfterSelect?: () => void) => (
+    <div className="space-y-4">
+      {NAV_GROUPS.map((grp) => (
+        <div key={grp.key}>
+          <div className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#5B6E87]">
+            {grp.title}
+          </div>
+          <div className="space-y-0.5">
+            {NAV_ITEMS.filter((it) => it.group === grp.key).map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveTab(item.id);
+                    onAfterSelect?.();
+                  }}
+                  className={`relative w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#162235] text-amber-300'
+                      : 'text-[#94A3B8] hover:text-[#E6EDF5] hover:bg-[#131C2B]'
+                  }`}
+                >
+                  {active && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r bg-amber-400"
+                    />
+                  )}
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {item.id === 'datacare' && openAttentionCount > 0 && (
+                    <span className="font-mono text-xs text-amber-400 tabular-nums shrink-0">
+                      {openAttentionCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+
   return (
-    <div className="min-h-screen bg-[#0B111B] text-[#E6EDF5] flex">
+    <div className="min-h-screen bg-[#0A0F1A] text-[#E6EDF5] flex">
       {/* Desktop Fixed Sidebar (256px) */}
-      <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 bg-[#0E1522] border-r border-[#1F2A3C] sticky top-0 h-screen">
-        <div className="px-5 py-4 border-b border-[#1F2A3C]">
+      <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 bg-[#0D1422] border-r border-[#1E2B3E] sticky top-0 h-screen">
+        <div className="px-5 py-4 border-b border-[#1E2B3E]">
           <div className="font-display font-bold text-base tracking-tight text-[#E6EDF5] whitespace-nowrap">
             40k Meta-Analyzer
           </div>
@@ -228,36 +295,11 @@ export default function App() {
           </div>
         </div>
 
-        <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-md text-sm font-medium transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-[#182334] text-amber-300'
-                    : 'text-[#94A3B8] hover:text-[#E6EDF5] hover:bg-[#131C2B]'
-                }`}
-              >
-                <span className="flex items-center gap-2.5 min-w-0">
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{item.label}</span>
-                </span>
-                {item.id === 'datacare' && openAttentionCount > 0 && (
-                  <span className="font-mono text-xs text-amber-400 tabular-nums shrink-0">
-                    {openAttentionCount}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+        <nav className="flex-1 p-3 overflow-y-auto">
+          {renderNavGroups()}
         </nav>
 
-        <div className="p-4 border-t border-[#1F2A3C] space-y-2 text-[11px] text-[#6E8099]">
+        <div className="p-4 border-t border-[#1E2B3E] space-y-2 text-[11px] text-[#6E8099]">
           <PWAInstallButton />
           <div className="space-y-1">
             <div>powered by Wahapedia</div>
@@ -270,11 +312,11 @@ export default function App() {
       {mobileNavOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div
-            className="fixed inset-0 bg-black/60"
+            className="fixed inset-0 bg-black/65 backdrop-blur-xs"
             onClick={() => setMobileNavOpen(false)}
           />
-          <div className="relative w-64 max-w-[80vw] bg-[#0E1522] border-r border-[#1F2A3C] h-full flex flex-col">
-            <div className="px-4 py-3.5 border-b border-[#1F2A3C] flex items-center justify-between">
+          <div className="relative w-72 max-w-[85vw] bg-[#0D1422] border-r border-[#1E2B3E] h-full flex flex-col">
+            <div className="px-4 py-3.5 border-b border-[#1E2B3E] flex items-center justify-between">
               <span className="font-display font-bold text-sm text-[#E6EDF5]">
                 40k Meta-Analyzer
               </span>
@@ -282,33 +324,15 @@ export default function App() {
                 type="button"
                 onClick={() => setMobileNavOpen(false)}
                 className="p-1 text-[#94A3B8] hover:text-[#E6EDF5]"
+                aria-label="Menü schließen"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <nav className="flex-1 p-3 space-y-1">
-              {NAV_ITEMS.map((item) => {
-                const Icon = item.icon;
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setActiveTab(item.id);
-                      setMobileNavOpen(false);
-                    }}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-md text-sm font-medium ${
-                      active ? 'bg-[#182334] text-amber-300' : 'text-[#94A3B8]'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4" />
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
+            <nav className="flex-1 p-3 overflow-y-auto">
+              {renderNavGroups(() => setMobileNavOpen(false))}
             </nav>
-            <div className="p-3 border-t border-[#1F2A3C] space-y-2">
+            <div className="p-3 border-t border-[#1E2B3E] space-y-2">
               {data && (
                 <button
                   type="button"
@@ -316,7 +340,7 @@ export default function App() {
                     handleCopyGeminiReport();
                     setMobileNavOpen(false);
                   }}
-                  className="w-full flex items-center justify-center gap-1.5 rounded-md bg-[#111827] border border-[#253347] px-3 py-2 text-xs font-medium text-[#CBD5E1] hover:text-amber-200 hover:border-amber-500/50 transition-colors cursor-pointer"
+                  className="w-full flex items-center justify-center gap-1.5 rounded-lg bg-[#111827] border border-[#253347] px-3 py-2 text-xs font-medium text-[#CBD5E1] hover:text-amber-200 hover:border-amber-500/50 transition-colors cursor-pointer"
                 >
                   {copiedReport ? (
                     <Check className="w-3.5 h-3.5 text-emerald-400" />
@@ -334,9 +358,9 @@ export default function App() {
 
       {/* Main Workspace */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Bar Contract: Breadcrumb on left, global Faction & Snapshot controls on right */}
-        <header className="sticky top-0 z-30 h-14 px-4 lg:px-6 bg-[#0B111B]/95 backdrop-blur border-b border-[#1F2A3C] flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
+        {/* Top Bar Contract: Breadcrumb + global active modifiers on left, Faction & Snapshot controls on right */}
+        <header className="sticky top-0 z-30 h-14 px-4 lg:px-6 bg-[#0A0F1A]/95 backdrop-blur border-b border-[#1E2B3E] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
@@ -356,6 +380,29 @@ export default function App() {
                 {activeFactionName}
               </span>
             </div>
+
+            {activeModifierChips.length > 0 && (
+              <div
+                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/35 text-[11px] font-medium text-amber-200 shrink-0"
+                title={`Aktive Modifikatoren: ${activeModifierChips.join(', ')}`}
+              >
+                <SlidersHorizontal className="w-3 h-3 text-amber-400" />
+                <span className="font-mono tabular-nums">
+                  {activeModifierChips.length} Buff{activeModifierChips.length > 1 ? 's' : ''} aktiv
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMods({ ...EMPTY_MODS });
+                    setCtx({ ...DEFAULT_CTX });
+                  }}
+                  title="Alle Modifikatoren & Kontext zurücksetzen"
+                  className="ml-0.5 text-amber-300/80 hover:text-white cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
           </div>
 
           {data && (
@@ -364,7 +411,7 @@ export default function App() {
                 type="button"
                 onClick={handleCopyGeminiReport}
                 title="Ranking, Meta & Mispricing der aktiven Fraktion als Markdown für Gemini kopieren"
-                className="hidden md:inline-flex items-center gap-1.5 bg-[#111827] border border-[#253347] hover:border-amber-500/60 hover:text-amber-200 rounded-md px-2.5 py-1.5 text-xs font-medium text-[#CBD5E1] transition-colors cursor-pointer whitespace-nowrap"
+                className="hidden md:inline-flex items-center gap-1.5 bg-[#101826] border border-[#253347] hover:border-amber-500/60 hover:text-amber-200 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[#CBD5E1] transition-colors cursor-pointer whitespace-nowrap"
               >
                 {copiedReport ? (
                   <Check className="w-3.5 h-3.5 text-emerald-400" />
@@ -391,7 +438,7 @@ export default function App() {
                   );
                   if (firstUnit) setSelectedUnitId(firstUnit.id);
                 }}
-                className="bg-[#111827] border border-[#253347] rounded-md px-3 py-1.5 text-xs font-medium text-[#E6EDF5] focus:outline-none focus:border-amber-500 cursor-pointer"
+                className="bg-[#101826] border border-[#253347] rounded-lg px-2.5 sm:px-3 py-1.5 text-xs font-medium text-[#E6EDF5] focus:outline-none focus:border-amber-500 cursor-pointer max-w-[160px] sm:max-w-none"
               >
                 {data.factions.map((f) => (
                   <option key={f.id} value={f.id}>
@@ -408,7 +455,7 @@ export default function App() {
                   setSelectedSnapshot(e.target.value);
                   loadBootstrap(e.target.value);
                 }}
-                className="hidden sm:block bg-[#111827] border border-[#253347] rounded-md px-2.5 py-1.5 text-xs font-mono text-[#CBD5E1] focus:outline-none focus:border-amber-500 cursor-pointer"
+                className="hidden sm:block bg-[#101826] border border-[#253347] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[#CBD5E1] focus:outline-none focus:border-amber-500 cursor-pointer"
               >
                 {data.snapshots.map((s) => (
                   <option key={s.snapshot} value={s.snapshot}>
@@ -421,7 +468,7 @@ export default function App() {
         </header>
 
         {/* Main Content Viewport */}
-        <main className="flex-1 p-4 lg:p-6 max-w-[1480px] w-full mx-auto">
+        <main className="flex-1 p-3 sm:p-4 lg:p-6 pb-20 lg:pb-6 max-w-[1480px] w-full mx-auto">
           {loading && !data ? (
             <div className="space-y-4">
               <div className="h-24 bg-[#111827] border border-[#1F2A3C] rounded-lg animate-pulse" />
@@ -567,6 +614,46 @@ export default function App() {
           ) : null}
         </main>
       </div>
+
+      {/* Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="Schnellnavigation"
+        className="fixed bottom-0 inset-x-0 z-40 lg:hidden bg-[#0D1422]/95 backdrop-blur-md border-t border-[#1E2B3E] pb-safe"
+      >
+        <div className="grid grid-cols-5 h-14">
+          {(['ranking', 'listcheck', 'unit', 'meta'] as NavTab[]).map((id) => {
+            const item = NAV_ITEMS.find((n) => n.id === id)!;
+            const Icon = item.icon;
+            const active = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setActiveTab(id)}
+                className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
+                  active ? 'text-amber-300' : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                <span className="truncate max-w-full px-1">{item.shortLabel}</span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen(true)}
+            className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
+              ['mispricing', 'datacare', 'sources'].includes(activeTab)
+                ? 'text-amber-300'
+                : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
+            }`}
+          >
+            <MoreHorizontal className="w-4 h-4" />
+            <span>Mehr</span>
+          </button>
+        </div>
+      </nav>
+
       <OfflineIndicator />
     </div>
   );

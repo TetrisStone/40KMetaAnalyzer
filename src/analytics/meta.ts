@@ -435,9 +435,16 @@ export function computeMetaAnalytics(
 
   const unitAggs = new Map<string, UnitAgg>();
   const dispListCounts = new Map<string, number>();
+  const dispListCountsByFaction = new Map<string, Map<string, number>>();
   for (const l of scopedLists) {
     if (l.disposition) {
       dispListCounts.set(l.disposition, (dispListCounts.get(l.disposition) ?? 0) + 1);
+      let facDispMap = dispListCountsByFaction.get(l.faction_id);
+      if (!facDispMap) {
+        facDispMap = new Map();
+        dispListCountsByFaction.set(l.faction_id, facDispMap);
+      }
+      facDispMap.set(l.disposition, (facDispMap.get(l.disposition) ?? 0) + 1);
     }
   }
 
@@ -522,7 +529,10 @@ export function computeMetaAnalytics(
     let topDispLists = 0;
 
     for (const [disp, st] of Object.entries(agg.byDisp)) {
-      const denom = dispListCounts.get(disp) ?? totalFactionLists;
+      const denom =
+        dispListCountsByFaction.get(ds.faction_id)?.get(disp) ??
+        dispListCounts.get(disp) ??
+        totalFactionLists;
       const dispShrunk = (st.wins + k * p0) / (st.games + k);
       dispositionBreakdown[disp] = {
         lists: st.lists,
@@ -939,13 +949,13 @@ function classifyWeaponOffensiveProfile(w: WeaponProfile): OffensiveProfileId {
   const s = w.s;
   const ap = w.ap;
   const hasAntiVeh = w.kws.some(
-    (k) => k.kw === 'anti' && /vehicle|monster/i.test(k.arg ?? '')
+    (k) => k.kw.toLowerCase() === 'anti' && /vehicle|monster/i.test(k.arg ?? '')
   );
   const hasAntiInf = w.kws.some(
-    (k) => k.kw === 'anti' && /infantry/i.test(k.arg ?? '')
+    (k) => k.kw.toLowerCase() === 'anti' && /infantry/i.test(k.arg ?? '')
   );
-  const hasDev = w.kws.some((k) => k.kw === 'devastating wounds');
-  const meltaNum = w.kws.find((k) => k.kw === 'melta')?.num ?? 0;
+  const hasDev = w.kws.some((k) => k.kw.toLowerCase() === 'devastating wounds');
+  const meltaNum = w.kws.find((k) => k.kw.toLowerCase() === 'melta')?.num ?? 0;
   const effD = dMean + meltaNum * 0.5;
   const isVariableHighD = /d6/i.test(w.damage_raw ?? '') || effD >= 3.8;
 
@@ -1238,8 +1248,29 @@ export function computeMispricingAnalysis(
   const abilityMode: AbilityMode = options?.abilityMode ?? 'passive';
   const comboMode: 'both' | 'solo' | 'combos' = options?.comboMode ?? 'both';
 
-  // Compute meta-weighted offensive efficiency & durability across all datasheets
-  const metaWeights = computeMetaArchetypeWeights(archetypes, datasheets, listUnits);
+  // Compute meta-weighted offensive efficiency & durability across datasheets using event-filtered listUnits
+  const validMetaEventIds = new Set(
+    events
+      .filter((ev) => {
+        if (filter.startDate && ev.start_date < filter.startDate) return false;
+        if (filter.endDate && ev.start_date > filter.endDate) return false;
+        if (ev.players < filter.minPlayers) return false;
+        if (ev.rounds < filter.minRounds) return false;
+        if (ev.list_coverage < filter.minListCoverage) return false;
+        if (filter.country && filter.country !== 'ALL' && ev.country !== filter.country) return false;
+        return true;
+      })
+      .map((e) => e.id)
+  );
+  const validMetaListIds = new Set(
+    lists.filter((l) => validMetaEventIds.has(l.event_id)).map((l) => l.id)
+  );
+  const filteredListUnitsForWeights = listUnits.filter((lu) => validMetaListIds.has(lu.list_id));
+  const metaWeights = computeMetaArchetypeWeights(
+    archetypes,
+    datasheets,
+    filteredListUnitsForWeights.length > 0 ? filteredListUnitsForWeights : listUnits
+  );
   const weightedTargets = buildWeightedTargets(
     { scope: 'all', weighting: 'meta' },
     archetypes,
@@ -1541,7 +1572,8 @@ export function computeMispricingAnalysis(
             ? ldSub
             : r.subFaction;
 
-        const totalOc = r.oc * r.unitSize + 1;
+        const leaderOc = ldDs?.models[0]?.oc ?? 1;
+        const totalOc = r.oc * r.unitSize + leaderOc;
         const ocPer100Pts = (totalOc / Math.max(1, r.pts)) * 100;
 
         rawPoints.push({

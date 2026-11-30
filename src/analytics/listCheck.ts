@@ -224,8 +224,10 @@ interface SquadEvalSample {
   pts: number;
   rangedDmg: number;
   meleeDmg: number;
+  combinedDmg: number;
   rangedModels: number;
   meleeModels: number;
+  combinedModels: number;
   rangedPtsKilled: number;
   meleePtsKilled: number;
 }
@@ -262,13 +264,13 @@ function computeOptimalKillPackage(
           ? s.rangedDmg
           : phaseMode === 'melee'
           ? s.meleeDmg
-          : s.rangedDmg + s.meleeDmg;
+          : s.combinedDmg;
       const models =
         phaseMode === 'ranged'
           ? s.rangedModels
           : phaseMode === 'melee'
           ? s.meleeModels
-          : s.rangedModels + s.meleeModels;
+          : s.combinedModels;
       const progress = isSingleModel ? dmg : models;
       return {
         ...s,
@@ -375,11 +377,11 @@ export function evaluateArmyList(
   const archSquadSamples = new Map<string, SquadEvalSample[]>();
   const archAccum = new Map<
     string,
-    { rangedPts: number; meleePts: number; modelsKilled: number }
+    { rangedPts: number; meleePts: number; combinedPts: number; modelsKilled: number }
   >();
   for (const a of archetypes) {
     archSquadSamples.set(a.id, []);
-    archAccum.set(a.id, { rangedPts: 0, meleePts: 0, modelsKilled: 0 });
+    archAccum.set(a.id, { rangedPts: 0, meleePts: 0, combinedPts: 0, modelsKilled: 0 });
   }
 
   const defBucketAccum = new Map<string, { pts: number; count: number; units: string[] }>();
@@ -398,6 +400,7 @@ export function evaluateArmyList(
   let utilityPts = 0;
   let metaRangedPtsPerTurn = 0;
   let metaMeleePtsPerTurn = 0;
+  let metaCombinedPtsPerTurn = 0;
   let totalDurabilityEhp = 0;
 
   for (const entry of entries) {
@@ -463,8 +466,38 @@ export function evaluateArmyList(
         : null
     );
 
+    const hasRanged = rangedWeapons.length > 0 || leaderRanged.length > 0;
+    const hasMelee = meleeWeapons.length > 0 || leaderMelee.length > 0;
+    const combinedEval =
+      hasRanged && hasMelee
+        ? evaluateUnitAcrossArchetypes(
+            ds,
+            archetypes,
+            'both',
+            mods,
+            ctx,
+            rules,
+            weapons,
+            false,
+            resolvedSize,
+            bgPts,
+            bgEffects,
+            leaderDs
+              ? {
+                  ds: leaderDs,
+                  weapons: [...leaderRanged, ...leaderMelee],
+                  pts: leaderPts,
+                  effects: leaderEffects,
+                }
+              : null
+          )
+        : hasMelee
+        ? meleeEval
+        : rangedEval;
+
     let unitMetaRanged = 0;
     let unitMetaMelee = 0;
+    let unitMetaCombined = 0;
     let vsTeqPts = 0;
     let vsTeqModels = 0;
     let vsT12Pts = 0;
@@ -478,14 +511,17 @@ export function evaluateArmyList(
       const w = metaWeights[arch.id] ?? 1 / Math.max(1, archetypes.length);
       const rRes = rangedEval[i].result;
       const mRes = meleeEval[i].result;
+      const cRes = combinedEval[i].result;
 
       const rPts = rRes.expectedPtsKilled * qty;
       const mPts = mRes.expectedPtsKilled * qty;
+      const cPts = cRes.expectedPtsKilled * qty;
       const totPts =
-        phaseMode === 'ranged' ? rPts : phaseMode === 'melee' ? mPts : rPts + mPts;
+        phaseMode === 'ranged' ? rPts : phaseMode === 'melee' ? mPts : cPts;
 
       unitMetaRanged += rPts * w;
       unitMetaMelee += mPts * w;
+      unitMetaCombined += cPts * w;
 
       if (arch.id === teqArch?.id) {
         vsTeqPts = totPts;
@@ -494,7 +530,7 @@ export function evaluateArmyList(
             ? rRes.expectedModelsKilled
             : phaseMode === 'melee'
             ? mRes.expectedModelsKilled
-            : rRes.expectedModelsKilled + mRes.expectedModelsKilled) * qty;
+            : cRes.expectedModelsKilled) * qty;
       }
       if (arch.id === t12Arch?.id) {
         vsT12Pts = totPts;
@@ -503,7 +539,7 @@ export function evaluateArmyList(
             ? rRes.expectedDamage
             : phaseMode === 'melee'
             ? mRes.expectedDamage
-            : rRes.expectedDamage + mRes.expectedDamage) * qty;
+            : cRes.expectedDamage) * qty;
       }
       if (arch.id === 'horde_t3' || arch.id === 'skirmish_t3') {
         vsHordePts = Math.max(vsHordePts, totPts);
@@ -512,12 +548,13 @@ export function evaluateArmyList(
       const acc = archAccum.get(arch.id)!;
       acc.rangedPts += rPts;
       acc.meleePts += mPts;
+      acc.combinedPts += cPts;
       acc.modelsKilled +=
         (phaseMode === 'ranged'
           ? rRes.expectedModelsKilled
           : phaseMode === 'melee'
           ? mRes.expectedModelsKilled
-          : rRes.expectedModelsKilled + mRes.expectedModelsKilled) * qty;
+          : cRes.expectedModelsKilled) * qty;
 
       // Expand individual squad activations so the Kill-Package solver picks 1, 2, or 3 squads accurately
       const sampleList = archSquadSamples.get(arch.id)!;
@@ -528,8 +565,10 @@ export function evaluateArmyList(
           pts: singleEntryPts,
           rangedDmg: rRes.expectedDamage,
           meleeDmg: mRes.expectedDamage,
+          combinedDmg: cRes.expectedDamage,
           rangedModels: rRes.expectedModelsKilled,
           meleeModels: mRes.expectedModelsKilled,
+          combinedModels: cRes.expectedModelsKilled,
           rangedPtsKilled: rRes.expectedPtsKilled,
           meleePtsKilled: mRes.expectedPtsKilled,
         });
@@ -586,7 +625,7 @@ export function evaluateArmyList(
         ? unitMetaRanged
         : phaseMode === 'melee'
         ? unitMetaMelee
-        : unitMetaRanged + unitMetaMelee;
+        : unitMetaCombined;
     const eff = entryTotalPts > 0 ? unitMetaTotal / entryTotalPts : 0;
 
     let primaryRole = 'Allrounder';
@@ -596,7 +635,7 @@ export function evaluateArmyList(
       primaryRole = 'Anti-T6 / Elite';
     } else if (vsHordePts >= entryTotalPts * 0.58 && vsHordePts > vsTeqPts * 1.5) {
       primaryRole = 'Anti-Horde / Clear';
-    } else if (dur.durabilityPerPt >= 3.8 && unitOcCount >= 4) {
+    } else if (dur.durabilityPerPt >= 3.0 && unitOcCount >= 4) {
       primaryRole = 'Primary / Tank';
     } else if (isUtility) {
       primaryRole = 'Scoring / Utility';
@@ -639,6 +678,7 @@ export function evaluateArmyList(
     moveWeightedSum += moveIn * entryTotalPts;
     metaRangedPtsPerTurn += unitMetaRanged;
     metaMeleePtsPerTurn += unitMetaMelee;
+    metaCombinedPtsPerTurn += unitMetaCombined;
     totalDurabilityEhp += entryDurEhp;
   }
 
@@ -647,7 +687,7 @@ export function evaluateArmyList(
       ? metaRangedPtsPerTurn
       : phaseMode === 'melee'
       ? metaMeleePtsPerTurn
-      : metaRangedPtsPerTurn + metaMeleePtsPerTurn;
+      : metaCombinedPtsPerTurn;
 
   // Build archetype output rows with REAL 1-Turn Kill-Packages
   const archetypeOutputs: ListArchetypeOutputRow[] = archetypes.map((arch) => {
@@ -663,7 +703,7 @@ export function evaluateArmyList(
         ? acc.rangedPts
         : phaseMode === 'melee'
         ? acc.meleePts
-        : acc.rangedPts + acc.meleePts;
+        : acc.combinedPts;
     const unitsWiped = totalOut / targetTotalPts;
 
     // Honest tabletop coverage rating based on actual Kill-Package trade ratio & squad commitment
@@ -838,15 +878,15 @@ export function evaluateArmyList(
       id: 'primary',
       title: 'Primary-Haltbarkeit & OC',
       status:
-        avgDur >= 2.75 && totalOC >= 42
+        avgDur >= 2.35 && totalOC >= 42
           ? 'covered'
-          : avgDur >= 2.15 && totalOC >= 28
+          : avgDur >= 1.85 && totalOC >= 28
           ? 'tight'
           : 'missing',
       statusLabel:
-        avgDur >= 2.75 && totalOC >= 42
+        avgDur >= 2.35 && totalOC >= 42
           ? 'Abgedeckt'
-          : avgDur >= 2.15 && totalOC >= 28
+          : avgDur >= 1.85 && totalOC >= 28
           ? 'Knapp'
           : 'Lücke',
       metricValue: `${avgDur.toFixed(2)}× Haltb./Pkt · ${totalOC} OC · ${totalWounds} W`,

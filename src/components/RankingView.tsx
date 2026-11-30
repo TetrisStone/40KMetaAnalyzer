@@ -4,9 +4,11 @@ import {
   ArrowUp,
   ArrowUpDown,
   Check,
+  ChevronDown,
   ChevronRight,
   Info,
   Save,
+  Search,
   SlidersHorizontal,
   Sparkles,
   Users,
@@ -31,7 +33,7 @@ import {
   WeightingMode,
 } from '../analytics/mathhammer';
 import { DatasheetFull, ListUnit, LoadoutSource, TargetArchetype } from '../types/domain';
-import { ModifierPanel } from './ModifierPanel';
+import { getActiveModifierChips, ModifierPanel } from './ModifierPanel';
 
 export type RankingDirection = 'offense' | 'defense' | 'combined';
 
@@ -191,6 +193,9 @@ export const RankingView: React.FC<RankingViewProps> = ({
   const showFactionColumn = isAllFactions || isSpaceMarines;
 
   const [showAllFactionsFilter, setShowAllFactionsFilter] = useState(false);
+  const [showFiltersPanel, setShowFiltersPanel] = useState(false);
+  const [showModifierPanel, setShowModifierPanel] = useState(false);
+  const [showReadingGuide, setShowReadingGuide] = useState(false);
   const [leaderPickerUnitId, setLeaderPickerUnitId] = useState<string | null>(null);
   const [leaderPickerQuery, setLeaderPickerQuery] = useState('');
 
@@ -408,7 +413,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
 
   const hasMoveOrOcWeight = weightNorm.move > 0 || weightNorm.oc > 0;
 
-  const getTotalOc = (r: UnitRankingRow) => r.oc * r.unitSize + (r.leaderId ? 1 : 0);
+  const getTotalOc = (r: UnitRankingRow) => r.oc * r.unitSize + (r.leaderOc ?? (r.leaderId ? 1 : 0));
   const getOcPer100Pts = (r: UnitRankingRow) => (getTotalOc(r) / Math.max(1, r.pts)) * 100;
 
   const computeCombinedScore = (
@@ -627,597 +632,724 @@ export const RankingView: React.FC<RankingViewProps> = ({
     }
   };
 
-  return (
-    <div className="space-y-5">
-      {/* Primary Mode & Target Configuration Bar */}
-      <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg p-4 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          {/* Direction toggle: Offense vs Defense vs Combined */}
-          <div className="inline-flex bg-[#0B111B] p-1 rounded-md border border-[#1F2A3C]">
-            <button
-              type="button"
-              onClick={() => onChangeViewState({ direction: 'offense' })}
-              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
-                direction === 'offense'
-                  ? 'bg-amber-500 text-[#0B111B] font-semibold'
-                  : 'text-[#94A3B8] hover:text-[#E6EDF5]'
-              }`}
-            >
-              Schaden (Angriff)
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeViewState({ direction: 'defense' })}
-              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
-                direction === 'defense'
-                  ? 'bg-amber-500 text-[#0B111B] font-semibold'
-                  : 'text-[#94A3B8] hover:text-[#E6EDF5]'
-              }`}
-            >
-              Haltbarkeit
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeViewState({ direction: 'combined' })}
-              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
-                direction === 'combined'
-                  ? 'bg-amber-500 text-[#0B111B] font-semibold'
-                  : 'text-[#94A3B8] hover:text-[#E6EDF5]'
-              }`}
-              title="Multiplikativer Allrounder-Score aus Angriff × Haltbarkeit (belohnt Einheiten, die beides stark können)"
-            >
-              Gesamt (Kombi)
-            </button>
-          </div>
+  const activeModifierChips = useMemo(() => getActiveModifierChips(mods, ctx), [mods, ctx]);
 
-          {/* Metric scale, unit size, variants, weapon mode */}
+  const activeFilterCount = useMemo(() => {
+    let count = selectedSubFactions.length + selectedUnitKeywords.length;
+    if (inlineLeaderSelectionsCount > 0) count += 1;
+    if (effectiveExpandAllLeaders) count += 1;
+    if (direction !== 'defense' && scope !== 'all') count += 1;
+    if (direction !== 'defense' && scope === 'all' && weighting !== 'meta') count += 1;
+    if (unitSizeMode !== 'min') count += 1;
+    if (direction !== 'defense' && weaponMode !== 'both') count += 1;
+    if (direction !== 'offense' && refAttackerId !== 'all') count += 1;
+    if (abilityMode !== 'passive') count += 1;
+    if (direction !== 'defense' && !showVariants) count += 1;
+    return count;
+  }, [
+    selectedSubFactions.length,
+    selectedUnitKeywords.length,
+    inlineLeaderSelectionsCount,
+    effectiveExpandAllLeaders,
+    direction,
+    scope,
+    weighting,
+    unitSizeMode,
+    weaponMode,
+    refAttackerId,
+    abilityMode,
+    showVariants,
+  ]);
+
+  return (
+    <div className="space-y-4">
+      {/* Primary Compact Toolbar + Progressive Filter Drawer */}
+      <div className="bg-[#101826] border border-[#1E2B3E] rounded-xl p-3 sm:p-4 space-y-3 shadow-sm">
+        {/* Main Always-Visible Row */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex bg-[#0B111B] p-1 rounded-md border border-[#1F2A3C]">
+            {/* Direction toggle: Offense vs Defense vs Combined */}
+            <div className="inline-flex bg-[#0A0F1A] p-1 rounded-lg border border-[#1E2B3E]">
+              <button
+                type="button"
+                onClick={() => onChangeViewState({ direction: 'offense' })}
+                className={`px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  direction === 'offense'
+                    ? 'bg-amber-500 text-[#0A0F1A] font-semibold'
+                    : 'text-[#94A3B8] hover:text-[#E6EDF5]'
+                }`}
+              >
+                Schaden
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeViewState({ direction: 'defense' })}
+                className={`px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  direction === 'defense'
+                    ? 'bg-amber-500 text-[#0A0F1A] font-semibold'
+                    : 'text-[#94A3B8] hover:text-[#E6EDF5]'
+                }`}
+              >
+                Haltbarkeit
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeViewState({ direction: 'combined' })}
+                className={`px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  direction === 'combined'
+                    ? 'bg-amber-500 text-[#0A0F1A] font-semibold'
+                    : 'text-[#94A3B8] hover:text-[#E6EDF5]'
+                }`}
+                title="Multiplikativer Allrounder-Score aus Angriff × Haltbarkeit (belohnt Einheiten, die beides stark können)"
+              >
+                Gesamt
+              </button>
+            </div>
+
+            {/* Metric scale */}
+            <div className="inline-flex bg-[#0A0F1A] p-1 rounded-lg border border-[#1E2B3E]">
               <button
                 type="button"
                 onClick={() => onChangeViewState({ metricScale: 'per_pt' })}
-                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                   metricScale === 'per_pt'
-                    ? 'bg-[#1F2A3C] text-[#E6EDF5]'
+                    ? 'bg-[#1E2B3E] text-[#E6EDF5]'
                     : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
                 }`}
               >
-                Pro Punkt (Effizienz)
+                Pro Punkt
               </button>
               <button
                 type="button"
                 onClick={() => onChangeViewState({ metricScale: 'absolute' })}
-                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                   metricScale === 'absolute'
-                    ? 'bg-[#1F2A3C] text-[#E6EDF5]'
+                    ? 'bg-[#1E2B3E] text-[#E6EDF5]'
                     : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
                 }`}
               >
                 Absolut
               </button>
             </div>
+          </div>
 
-            {/* Unit size selector: min / max / all sizes */}
-            <div
-              className="inline-flex bg-[#0B111B] p-1 rounded-md border border-[#1F2A3C]"
-              title="Wähle, ob Einheiten mit mehreren Truppgrößen (z. B. 3 vs. 6 Aggressors) in kleinster, größter oder allen Größen einzeln bewertet werden"
-            >
-              {(
-                [
-                  ['min', 'Kleinste Gr.'],
-                  ['max', 'Größte Gr.'],
-                  ['all', 'Alle Größen'],
-                ] as Array<[UnitSizeMode, string]>
-              ).map(([sz, label]) => (
+          {/* Search + Drawer Toggles */}
+          <div className="flex flex-wrap items-center gap-2 flex-1 sm:flex-initial justify-end">
+            <div className="relative flex-1 sm:w-56 sm:flex-initial min-w-[160px]">
+              <Search className="w-3.5 h-3.5 text-[#6E8099] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => onChangeViewState({ searchQuery: e.target.value })}
+                placeholder={showFactionColumn ? 'Einheit, Fraktion, Waffe…' : 'Einheit, Waffe, Keyword…'}
+                className="w-full bg-[#0A0F1A] border border-[#253347] rounded-lg pl-8 pr-7 py-1.5 text-xs text-[#E6EDF5] placeholder:text-[#5B6E87] focus:outline-none focus:border-amber-500"
+              />
+              {searchQuery && (
                 <button
-                  key={sz}
                   type="button"
-                  onClick={() => onChangeViewState({ unitSizeMode: sz })}
-                  className={`px-2.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
-                    unitSizeMode === sz
-                      ? 'bg-[#1F2A3C] text-amber-300'
-                      : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
-                  }`}
+                  onClick={() => onChangeViewState({ searchQuery: '' })}
+                  aria-label="Suche leeren"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-[#6E8099] hover:text-[#E6EDF5] cursor-pointer"
                 >
-                  {label}
+                  <X className="w-3.5 h-3.5" />
                 </button>
-              ))}
+              )}
             </div>
 
-            {/* Weapon variants toggle (Frag vs Krak, Redemptor Plasma +10 Pkt, Repulsor Laser vs Plasma) */}
-            {direction !== 'defense' && (
-              <div
-                className="inline-flex bg-[#0B111B] p-1 rounded-md border border-[#1F2A3C]"
-                title="Zeigt zusätzlich automatische Waffen-Varianten (z. B. Superfrag vs. Superkrak, Redemptor Plasma +10 Pkt, Repulsor Laser vs. Plasma) gleichzeitig im Ranking"
-              >
-                <button
-                  type="button"
-                  onClick={() => onChangeViewState({ showVariants: false })}
-                  className={`px-2.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
-                    !showVariants
-                      ? 'bg-[#1F2A3C] text-[#E6EDF5]'
-                      : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
-                  }`}
-                >
-                  Standard
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onChangeViewState({ showVariants: true })}
-                  className={`px-2.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
-                    showVariants
-                      ? 'bg-[#1F2A3C] text-amber-300'
-                      : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
-                  }`}
-                >
-                  + Varianten
-                </button>
-              </div>
-            )}
-
-            {/* Abilities Mode toggle: Aus | Immer aktiv | Alle (+ bedingt) */}
-            <div
-              className="inline-flex items-center bg-[#0B111B] p-1 rounded-md border border-[#1F2A3C]"
-              title="Datasheet- & Leader-Abilities (offensiv & defensiv): Immer aktiv = dauerhaft gültige Fähigkeiten (z. B. −1 Schaden, 4++ Retter, Sustained/Lethal), Alle (+ bedingt) = zusätzlich situative & 1×/Spiel-Fähigkeiten (ohne Below-Half-Strength-Buffs)"
-            >
-              <span className="px-2 text-[11px] text-[#6E8099] inline-flex items-center gap-1 whitespace-nowrap">
-                <Sparkles className="w-3 h-3 text-amber-400/80" />
-                Abilities:
-              </span>
-              {(
-                [
-                  ['off', 'Aus'],
-                  ['passive', 'Immer aktiv'],
-                  ['all', 'Alle (+ bedingt)'],
-                ] as Array<[AbilityMode, string]>
-              ).map(([mode, lbl]) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => onChangeViewState({ abilityMode: mode })}
-                  className={`px-2 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
-                    abilityMode === mode
-                      ? mode === 'off'
-                        ? 'bg-[#1F2A3C] text-[#E6EDF5]'
-                        : 'bg-amber-500/20 text-amber-300'
-                      : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
-                  }`}
-                >
-                  {lbl}
-                </button>
-              ))}
-            </div>
-
-            {/* Faction-wide + Alle Leader toggle */}
             <button
               type="button"
-              disabled={isAllFactions}
-              onClick={() => onChangeViewState({ expandAllLeaders: !expandAllLeaders })}
-              title={
-                isAllFactions
-                  ? 'Wähle zuerst eine einzelne Fraktion, um alle Leader-Kombinationen gleichzeitig zu berechnen (einzelne Einheiten kannst du jederzeit direkt in der Zeile per "+ Leader" erweitern).'
-                  : 'Erzeugt für alle legalen Einheiten × Leader dieser Fraktion eigene Zeilen direkt in der Rangliste'
-              }
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
-                isAllFactions
-                  ? 'bg-[#0B111B] border-[#1F2A3C] text-[#54647B] cursor-not-allowed'
-                  : effectiveExpandAllLeaders
-                  ? 'bg-violet-500/20 border-violet-400/60 text-violet-200 cursor-pointer'
-                  : 'bg-[#0B111B] border-[#253347] text-[#94A3B8] hover:text-[#E6EDF5] hover:border-violet-500/40 cursor-pointer'
+              onClick={() => setShowFiltersPanel((v) => !v)}
+              aria-expanded={showFiltersPanel}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
+                showFiltersPanel
+                  ? 'bg-[#1B273A] border-amber-500/60 text-amber-200'
+                  : 'bg-[#0A0F1A] border-[#253347] text-[#CBD5E1] hover:border-[#3B4E6B]'
               }`}
             >
-              <Users className="w-3.5 h-3.5" />
-              {effectiveExpandAllLeaders ? 'Alle Leader aktiv' : '+ Alle Leader'}
+              <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400" />
+              <span>Filter &amp; Optionen</span>
+              {activeFilterCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-amber-500/20 text-amber-300 font-mono text-[10px]">
+                  {activeFilterCount}
+                </span>
+              )}
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-[#8C9DB5] transition-transform ${
+                  showFiltersPanel ? 'rotate-180' : ''
+                }`}
+              />
             </button>
 
-            {inlineLeaderSelectionsCount > 0 && (
-              <button
-                type="button"
-                onClick={() => onChangeViewState({ selectedLeadersByUnit: {} })}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-md bg-violet-500/15 border border-violet-500/40 text-violet-200 hover:bg-violet-500/25 cursor-pointer whitespace-nowrap"
-                title="Alle manuell pro Zeile gewählten Leader wieder entfernen"
-              >
-                {inlineLeaderSelectionsCount} Leader-Kombi{inlineLeaderSelectionsCount > 1 ? 's' : ''}
-                <X className="w-3 h-3" />
-              </button>
-            )}
-
-            {direction !== 'defense' ? (
-              <div className="inline-flex bg-[#0B111B] p-1 rounded-md border border-[#1F2A3C]">
-                {(
-                  [
-                    ['both', 'Beides'],
-                    ['ranged', 'Fernkampf'],
-                    ['melee', 'Nahkampf'],
-                  ] as Array<[WeaponModeFilter, string]>
-                ).map(([m, label]) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => onChangeViewState({ weaponMode: m })}
-                    className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
-                      weaponMode === m
-                        ? 'bg-[#1F2A3C] text-[#E6EDF5]'
-                        : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <select
-                value={refAttackerId}
-                onChange={(e) => onChangeViewState({ refAttackerId: e.target.value })}
-                className="bg-[#0B111B] border border-[#253347] rounded-md px-3 py-2 text-xs text-[#E6EDF5] focus:outline-none focus:border-amber-500"
-              >
-                <option value="all">Referenz-Angreifer: Alle 4 Profile (gemischt)</option>
-                {REFERENCE_ATTACKERS.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.label}
-                  </option>
-                ))}
-              </select>
-            )}
+            <button
+              type="button"
+              onClick={() => setShowModifierPanel((v) => !v)}
+              aria-expanded={showModifierPanel}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
+                showModifierPanel || hasActiveMods
+                  ? 'bg-amber-500/15 border-amber-500/50 text-amber-200'
+                  : 'bg-[#0A0F1A] border-[#253347] text-[#CBD5E1] hover:border-[#3B4E6B]'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+              <span>Modifikatoren</span>
+              {activeModifierChips.length > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-[#0A0F1A] font-mono text-[10px] font-bold">
+                  {activeModifierChips.length}
+                </span>
+              )}
+            </button>
           </div>
         </div>
 
-        {/* Combined Mode 4-Factor Weight Sliders (Schaden, Haltbarkeit, Bewegung, OC) + Reference Attacker */}
-        {direction === 'combined' && (
-          <div className="pt-3 border-t border-[#1F2A3C] space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-xs text-[#8C9DB5] mr-1">Kombi-Profil:</span>
-                {(
-                  [
-                    { label: 'Allround + M/OC', off: 0.4, def: 0.35, move: 0.15, oc: 0.1 },
-                    { label: '50/50 Kampf', off: 0.5, def: 0.5, move: 0, oc: 0 },
-                    { label: 'Mission / Scoring', off: 0.2, def: 0.3, move: 0.25, oc: 0.25 },
-                    { label: 'Tanky', off: 0.25, def: 0.65, move: 0.05, oc: 0.05 },
-                    { label: 'Aggro', off: 0.65, def: 0.25, move: 0.1, oc: 0 },
-                  ] as const
-                ).map((preset) => {
-                  const isActive =
-                    Math.abs(weightNorm.off - preset.off) < 0.02 &&
-                    Math.abs(weightNorm.def - preset.def) < 0.02 &&
-                    Math.abs(weightNorm.move - preset.move) < 0.02 &&
-                    Math.abs(weightNorm.oc - preset.oc) < 0.02;
-                  return (
-                    <button
-                      key={preset.label}
-                      type="button"
-                      onClick={() =>
-                        onChangeViewState({
-                          offenseWeight: preset.off,
-                          defenseWeight: preset.def,
-                          moveWeight: preset.move,
-                          ocWeight: preset.oc,
-                        })
-                      }
-                      className={`px-2.5 py-1 text-[11px] rounded border cursor-pointer transition-colors ${
-                        isActive
-                          ? 'bg-amber-500/20 border-amber-500/60 text-amber-300 font-medium'
-                          : 'bg-[#0B111B] border-[#253347] text-[#8C9DB5] hover:text-[#E6EDF5]'
-                      }`}
-                    >
-                      {preset.label}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="w-full sm:w-auto sm:min-w-[280px]">
-                <select
-                  value={refAttackerId}
-                  onChange={(e) => onChangeViewState({ refAttackerId: e.target.value })}
-                  className="w-full bg-[#0B111B] border border-[#253347] rounded-md px-3 py-1.5 text-xs text-[#E6EDF5] focus:outline-none focus:border-amber-500"
-                >
-                  <option value="all">Haltbarkeit gegen: Alle 4 Referenz-Angreifer (gemischt)</option>
-                  {REFERENCE_ATTACKERS.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      Haltbarkeit gegen: {a.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 bg-[#0B111B] border border-[#1A2434] rounded-md p-2.5">
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-[#CBD5E1]">Schaden</span>
-                  <strong className="font-mono text-amber-300">
-                    {Math.round(weightNorm.off * 100)} %
-                  </strong>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  step={5}
-                  value={Math.round(offenseWeight * 100)}
-                  onChange={(e) =>
-                    onChangeViewState({ offenseWeight: Number(e.target.value) / 100 })
-                  }
-                  className="w-full accent-amber-500 h-1.5 bg-[#1F2A3C] rounded-lg cursor-pointer"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-[#CBD5E1]">Haltbarkeit</span>
-                  <strong className="font-mono text-sky-300">
-                    {Math.round(weightNorm.def * 100)} %
-                  </strong>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  step={5}
-                  value={Math.round(defenseWeight * 100)}
-                  onChange={(e) =>
-                    onChangeViewState({ defenseWeight: Number(e.target.value) / 100 })
-                  }
-                  className="w-full accent-sky-400 h-1.5 bg-[#1F2A3C] rounded-lg cursor-pointer"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-[#CBD5E1]">Bewegung (M)</span>
-                  <strong className="font-mono text-emerald-300">
-                    {Math.round(weightNorm.move * 100)} %
-                  </strong>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  step={5}
-                  value={Math.round(moveWeight * 100)}
-                  onChange={(e) =>
-                    onChangeViewState({ moveWeight: Number(e.target.value) / 100 })
-                  }
-                  className="w-full accent-emerald-400 h-1.5 bg-[#1F2A3C] rounded-lg cursor-pointer"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-[#CBD5E1]">OC (Kontrolle)</span>
-                  <strong className="font-mono text-violet-300">
-                    {Math.round(weightNorm.oc * 100)} %
-                  </strong>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  step={5}
-                  value={Math.round(ocWeight * 100)}
-                  onChange={(e) =>
-                    onChangeViewState({ ocWeight: Number(e.target.value) / 100 })
-                  }
-                  className="w-full accent-violet-400 h-1.5 bg-[#1F2A3C] rounded-lg cursor-pointer"
-                />
-              </div>
-            </div>
+        {/* Compact Active-Filter Summary Strip (when drawer is closed) */}
+        {!showFiltersPanel && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[#1A2434] text-[11px]">
+            {direction !== 'defense' && (
+              <span className="px-2 py-0.5 rounded bg-[#0A0F1A] border border-[#1E2B3E] text-[#94A3B8]">
+                Ziel:{' '}
+                <strong className="text-[#E6EDF5] font-medium">
+                  {scope === 'all'
+                    ? weighting === 'meta'
+                      ? 'Alle (Meta)'
+                      : weighting === 'equal'
+                      ? 'Alle (Gleich)'
+                      : 'Alle (Manuell)'
+                    : scope === 'keyword'
+                    ? selectedKeyword
+                    : weightedTargets[0]?.label ?? '—'}
+                </strong>
+              </span>
+            )}
+            {direction !== 'defense' && (
+              <span className="px-2 py-0.5 rounded bg-[#0A0F1A] border border-[#1E2B3E] text-[#94A3B8]">
+                Phase:{' '}
+                <strong className="text-[#E6EDF5] font-medium">
+                  {weaponMode === 'both' ? 'FK + NK' : weaponMode === 'ranged' ? 'Fernkampf' : 'Nahkampf'}
+                </strong>
+              </span>
+            )}
+            <span className="px-2 py-0.5 rounded bg-[#0A0F1A] border border-[#1E2B3E] text-[#94A3B8]">
+              Abilities:{' '}
+              <strong className="text-amber-300 font-medium">
+                {abilityMode === 'off' ? 'Aus' : abilityMode === 'passive' ? 'Immer aktiv' : 'Alle'}
+              </strong>
+            </span>
+            {direction !== 'defense' && showVariants && (
+              <span className="px-2 py-0.5 rounded bg-sky-500/10 border border-sky-500/30 text-sky-300">
+                + Varianten
+              </span>
+            )}
+            {unitSizeMode !== 'min' && (
+              <span className="px-2 py-0.5 rounded bg-[#0A0F1A] border border-[#1E2B3E] text-amber-300">
+                Größe: {unitSizeMode === 'max' ? 'Größte' : 'Alle'}
+              </span>
+            )}
+            {effectiveExpandAllLeaders && (
+              <span className="px-2 py-0.5 rounded bg-violet-500/15 border border-violet-500/40 text-violet-200">
+                + Alle Leader
+              </span>
+            )}
+            {selectedSubFactions.map((sf) => (
+              <button
+                key={sf}
+                type="button"
+                onClick={() => toggleSubFaction(sf)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-200 hover:bg-amber-500/25 cursor-pointer"
+              >
+                {sf}
+                <X className="w-3 h-3" />
+              </button>
+            ))}
+            {selectedUnitKeywords.map((kw) => (
+              <button
+                key={kw}
+                type="button"
+                onClick={() => toggleUnitKeyword(kw)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-200 hover:bg-amber-500/25 cursor-pointer"
+              >
+                {kw}
+                <X className="w-3 h-3" />
+              </button>
+            ))}
           </div>
         )}
 
-        {/* Target Selection (when Offense or Combined mode) */}
-        {direction !== 'defense' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 pt-3 border-t border-[#1F2A3C]">
-            <div className="lg:col-span-5 space-y-1">
-              <span className="text-xs text-[#8C9DB5]">Ziel-Auswahl</span>
-              <div className="grid grid-cols-4 gap-1 bg-[#0B111B] p-1 rounded-md border border-[#1F2A3C]">
-                {(
-                  [
-                    ['all', 'Alle'],
-                    ['keyword', 'Keyword'],
-                    ['archetype', 'Archetyp'],
-                    ['datasheet', 'Datasheet'],
-                  ] as Array<[TargetScopeMode, string]>
-                ).map(([sc, lbl]) => (
-                  <button
-                    key={sc}
-                    type="button"
-                    onClick={() => onChangeViewState({ scope: sc })}
-                    className={`py-1.5 px-2 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
-                      scope === sc
-                        ? 'bg-[#1F2A3C] text-amber-300'
-                        : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
-                    }`}
+        {/* Expanded Progressive Filter & Options Drawer */}
+        {showFiltersPanel && (
+          <div className="pt-3 border-t border-[#1E2B3E] space-y-4">
+            {/* Sub-block 1: Darstellung & Trupp-Optionen */}
+            <div className="space-y-2">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-[#6E8099]">
+                Darstellung &amp; Trupp-Optionen
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Unit size selector: min / max / all sizes */}
+                <div
+                  className="inline-flex bg-[#0A0F1A] p-1 rounded-lg border border-[#1E2B3E]"
+                  title="Wähle, ob Einheiten mit mehreren Truppgrößen (z. B. 3 vs. 6 Aggressors) in kleinster, größter oder allen Größen einzeln bewertet werden"
+                >
+                  {(
+                    [
+                      ['min', 'Kleinste Gr.'],
+                      ['max', 'Größte Gr.'],
+                      ['all', 'Alle Größen'],
+                    ] as Array<[UnitSizeMode, string]>
+                  ).map(([sz, label]) => (
+                    <button
+                      key={sz}
+                      type="button"
+                      onClick={() => onChangeViewState({ unitSizeMode: sz })}
+                      className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                        unitSizeMode === sz
+                          ? 'bg-[#1E2B3E] text-amber-300'
+                          : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Weapon variants toggle */}
+                {direction !== 'defense' && (
+                  <div
+                    className="inline-flex bg-[#0A0F1A] p-1 rounded-lg border border-[#1E2B3E]"
+                    title="Zeigt zusätzlich automatische Waffen-Varianten (z. B. Superfrag vs. Superkrak, Redemptor Plasma +10 Pkt, Repulsor Laser vs. Plasma) gleichzeitig im Ranking"
                   >
-                    {lbl}
+                    <button
+                      type="button"
+                      onClick={() => onChangeViewState({ showVariants: false })}
+                      className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                        !showVariants
+                          ? 'bg-[#1E2B3E] text-[#E6EDF5]'
+                          : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
+                      }`}
+                    >
+                      Standard
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeViewState({ showVariants: true })}
+                      className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                        showVariants
+                          ? 'bg-[#1E2B3E] text-amber-300'
+                          : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
+                      }`}
+                    >
+                      + Varianten
+                    </button>
+                  </div>
+                )}
+
+                {/* Abilities Mode toggle */}
+                <div
+                  className="inline-flex items-center bg-[#0A0F1A] p-1 rounded-lg border border-[#1E2B3E]"
+                  title="Datasheet- & Leader-Abilities (offensiv & defensiv): Immer aktiv = dauerhaft gültige Fähigkeiten, Alle (+ bedingt) = zusätzlich situative & 1×/Spiel-Fähigkeiten"
+                >
+                  <span className="px-2 text-[11px] text-[#6E8099] inline-flex items-center gap-1 whitespace-nowrap">
+                    <Sparkles className="w-3 h-3 text-amber-400/80" />
+                    Abilities:
+                  </span>
+                  {(
+                    [
+                      ['off', 'Aus'],
+                      ['passive', 'Immer aktiv'],
+                      ['all', 'Alle (+ bedingt)'],
+                    ] as Array<[AbilityMode, string]>
+                  ).map(([mode, lbl]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => onChangeViewState({ abilityMode: mode })}
+                      className={`px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                        abilityMode === mode
+                          ? mode === 'off'
+                            ? 'bg-[#1E2B3E] text-[#E6EDF5]'
+                            : 'bg-amber-500/20 text-amber-300'
+                          : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Faction-wide + Alle Leader toggle */}
+                <button
+                  type="button"
+                  disabled={isAllFactions}
+                  onClick={() => onChangeViewState({ expandAllLeaders: !expandAllLeaders })}
+                  title={
+                    isAllFactions
+                      ? 'Wähle zuerst eine einzelne Fraktion, um alle Leader-Kombinationen gleichzeitig zu berechnen.'
+                      : 'Erzeugt für alle legalen Einheiten × Leader dieser Fraktion eigene Zeilen direkt in der Rangliste'
+                  }
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                    isAllFactions
+                      ? 'bg-[#0A0F1A] border-[#1E2B3E] text-[#54647B] cursor-not-allowed'
+                      : effectiveExpandAllLeaders
+                      ? 'bg-violet-500/20 border-violet-400/60 text-violet-200 cursor-pointer'
+                      : 'bg-[#0A0F1A] border-[#253347] text-[#94A3B8] hover:text-[#E6EDF5] hover:border-violet-500/40 cursor-pointer'
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  {effectiveExpandAllLeaders ? 'Alle Leader aktiv' : '+ Alle Leader'}
+                </button>
+
+                {inlineLeaderSelectionsCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onChangeViewState({ selectedLeadersByUnit: {} })}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg bg-violet-500/15 border border-violet-500/40 text-violet-200 hover:bg-violet-500/25 cursor-pointer whitespace-nowrap"
+                    title="Alle manuell pro Zeile gewählten Leader wieder entfernen"
+                  >
+                    {inlineLeaderSelectionsCount} Leader-Kombi{inlineLeaderSelectionsCount > 1 ? 's' : ''}
+                    <X className="w-3 h-3" />
                   </button>
-                ))}
+                )}
+
+                {direction !== 'defense' ? (
+                  <div className="inline-flex bg-[#0A0F1A] p-1 rounded-lg border border-[#1E2B3E]">
+                    {(
+                      [
+                        ['both', 'Beides'],
+                        ['ranged', 'Fernkampf'],
+                        ['melee', 'Nahkampf'],
+                      ] as Array<[WeaponModeFilter, string]>
+                    ).map(([m, label]) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => onChangeViewState({ weaponMode: m })}
+                        className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                          weaponMode === m
+                            ? 'bg-[#1E2B3E] text-[#E6EDF5]'
+                            : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <select
+                    value={refAttackerId}
+                    onChange={(e) => onChangeViewState({ refAttackerId: e.target.value })}
+                    className="bg-[#0A0F1A] border border-[#253347] rounded-lg px-3 py-1.5 text-xs text-[#E6EDF5] focus:outline-none focus:border-amber-500"
+                  >
+                    <option value="all">Referenz-Angreifer: Alle 4 Profile (gemischt)</option>
+                    {REFERENCE_ATTACKERS.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
             </div>
 
-            <div className="lg:col-span-7 space-y-1">
-              {scope === 'all' && (
-                <>
-                  <span className="text-xs text-[#8C9DB5]">Gewichtung über alle Profile</span>
-                  <div className="flex items-center gap-2">
-                    <div className="flex-1 grid grid-cols-3 gap-1 bg-[#0B111B] p-1 rounded-md border border-[#1F2A3C]">
-                      {(
-                        [
-                          ['meta', 'Nach Meta'],
-                          ['equal', 'Gleich'],
-                          ['manual', 'Manuell'],
-                        ] as Array<[WeightingMode, string]>
-                      ).map(([wm, lbl]) => (
+            {/* Sub-block 2: Combined Mode 4-Factor Weight Sliders + Reference Attacker */}
+            {direction === 'combined' && (
+              <div className="pt-3 border-t border-[#1E2B3E] space-y-3">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[#6E8099]">
+                  Kombi-Gewichtung &amp; Gegenrichtung
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs text-[#8C9DB5] mr-1">Kombi-Profil:</span>
+                    {(
+                      [
+                        { label: 'Allround + M/OC', off: 0.4, def: 0.35, move: 0.15, oc: 0.1 },
+                        { label: '50/50 Kampf', off: 0.5, def: 0.5, move: 0, oc: 0 },
+                        { label: 'Mission / Scoring', off: 0.2, def: 0.3, move: 0.25, oc: 0.25 },
+                        { label: 'Tanky', off: 0.25, def: 0.65, move: 0.05, oc: 0.05 },
+                        { label: 'Aggro', off: 0.65, def: 0.25, move: 0.1, oc: 0 },
+                      ] as const
+                    ).map((preset) => {
+                      const isActive =
+                        Math.abs(weightNorm.off - preset.off) < 0.02 &&
+                        Math.abs(weightNorm.def - preset.def) < 0.02 &&
+                        Math.abs(weightNorm.move - preset.move) < 0.02 &&
+                        Math.abs(weightNorm.oc - preset.oc) < 0.02;
+                      return (
                         <button
-                          key={wm}
+                          key={preset.label}
                           type="button"
                           onClick={() =>
                             onChangeViewState({
-                              weighting: wm,
-                              ...(wm === 'manual' ? { showManualSliders: true } : {}),
+                              offenseWeight: preset.off,
+                              defenseWeight: preset.def,
+                              moveWeight: preset.move,
+                              ocWeight: preset.oc,
                             })
                           }
-                          className={`py-1.5 px-2 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
-                            weighting === wm
-                              ? 'bg-[#1F2A3C] text-[#E6EDF5]'
-                              : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
+                          className={`px-2.5 py-1 text-[11px] rounded-md border cursor-pointer transition-colors ${
+                            isActive
+                              ? 'bg-amber-500/20 border-amber-500/60 text-amber-300 font-medium'
+                              : 'bg-[#0A0F1A] border-[#253347] text-[#8C9DB5] hover:text-[#E6EDF5]'
                           }`}
                         >
-                          {lbl}
+                          {preset.label}
                         </button>
-                      ))}
-                    </div>
-                    {weighting === 'manual' && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onChangeViewState({ showManualSliders: !showManualSliders })
-                        }
-                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs bg-[#161F2E] hover:bg-[#1E2A3D] border border-[#253347] rounded-md text-[#E6EDF5] whitespace-nowrap cursor-pointer"
-                      >
-                        <SlidersHorizontal className="w-3.5 h-3.5" />
-                        Regler
-                      </button>
-                    )}
+                      );
+                    })}
                   </div>
-                </>
-              )}
 
-              {scope === 'keyword' && (
-                <>
-                  <span className="text-xs text-[#8C9DB5]">Ziel-Keyword-Gruppe</span>
-                  <select
-                    value={selectedKeyword}
-                    onChange={(e) => onChangeViewState({ selectedKeyword: e.target.value })}
-                    className="w-full bg-[#0B111B] border border-[#253347] rounded-md px-3 py-2 text-xs text-[#E6EDF5] focus:outline-none focus:border-amber-500"
-                  >
-                    {KEYWORD_GROUPS.map((kw) => (
-                      <option key={kw} value={kw}>
-                        {kw}
-                      </option>
-                    ))}
-                  </select>
-                </>
-              )}
+                  <div className="w-full sm:w-auto sm:min-w-[280px]">
+                    <select
+                      value={refAttackerId}
+                      onChange={(e) => onChangeViewState({ refAttackerId: e.target.value })}
+                      className="w-full bg-[#0A0F1A] border border-[#253347] rounded-lg px-3 py-1.5 text-xs text-[#E6EDF5] focus:outline-none focus:border-amber-500"
+                    >
+                      <option value="all">Haltbarkeit gegen: Alle 4 Referenz-Angreifer (gemischt)</option>
+                      {REFERENCE_ATTACKERS.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          Haltbarkeit gegen: {a.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
 
-              {scope === 'archetype' && (
-                <>
-                  <span className="text-xs text-[#8C9DB5]">Ziel-Archetyp</span>
-                  <select
-                    value={selectedArchetypeId}
-                    onChange={(e) => onChangeViewState({ selectedArchetypeId: e.target.value })}
-                    className="w-full bg-[#0B111B] border border-[#253347] rounded-md px-3 py-2 text-xs text-[#E6EDF5] focus:outline-none focus:border-amber-500"
-                  >
-                    {archetypes.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.label} ({a.pts_per_model} Pkt/Mod)
-                      </option>
-                    ))}
-                  </select>
-                </>
-              )}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 bg-[#0A0F1A] border border-[#1A2434] rounded-lg p-2.5">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-[#CBD5E1]">Schaden</span>
+                      <strong className="font-mono text-amber-300">
+                        {Math.round(weightNorm.off * 100)} %
+                      </strong>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={Math.round(offenseWeight * 100)}
+                      onChange={(e) =>
+                        onChangeViewState({ offenseWeight: Number(e.target.value) / 100 })
+                      }
+                      className="w-full accent-amber-500 h-1.5 bg-[#1F2A3C] rounded-lg cursor-pointer"
+                    />
+                  </div>
 
-              {scope === 'datasheet' && (
-                <>
-                  <span className="text-xs text-[#8C9DB5]">Konkretes Ziel-Datasheet</span>
-                  <select
-                    value={selectedTargetDsId}
-                    onChange={(e) => onChangeViewState({ selectedTargetDsId: e.target.value })}
-                    className="w-full bg-[#0B111B] border border-[#253347] rounded-md px-3 py-2 text-xs text-[#E6EDF5] focus:outline-none focus:border-amber-500"
-                  >
-                    {allDatasheets.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.name} ({d.faction_name} · T{d.models[0]?.t ?? '-'} Sv{d.models[0]?.sv ?? '-'}+ W{d.models[0]?.w ?? '-'})
-                      </option>
-                    ))}
-                  </select>
-                </>
-              )}
-            </div>
-          </div>
-        )}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-[#CBD5E1]">Haltbarkeit</span>
+                      <strong className="font-mono text-sky-300">
+                        {Math.round(weightNorm.def * 100)} %
+                      </strong>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={Math.round(defenseWeight * 100)}
+                      onChange={(e) =>
+                        onChangeViewState({ defenseWeight: Number(e.target.value) / 100 })
+                      }
+                      className="w-full accent-sky-400 h-1.5 bg-[#1F2A3C] rounded-lg cursor-pointer"
+                    />
+                  </div>
 
-        {/* Space Marines Chapter / Sub-Faction Multi-Filter (always visible for SM) */}
-        {isSpaceMarines && availableSubFactions.length > 1 && (
-          <div className="pt-3 border-t border-[#1F2A3C] flex flex-wrap items-center gap-1.5">
-            <span className="text-xs text-[#8C9DB5] mr-1">
-              Orden / Fraktion (Mehrfachauswahl):
-            </span>
-            <button
-              type="button"
-              onClick={() => onChangeViewState({ selectedSubFactions: [] })}
-              className={`px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer ${
-                selectedSubFactions.length === 0
-                  ? 'bg-amber-500/20 border-amber-500/60 text-amber-300 font-medium'
-                  : 'bg-[#0B111B] border-[#253347] text-[#8C9DB5] hover:text-[#E6EDF5]'
-              }`}
-            >
-              Alle
-            </button>
-            {availableSubFactions.map((sf) => {
-              const active = selectedSubFactions.includes(sf);
-              return (
-                <button
-                  key={sf}
-                  type="button"
-                  onClick={() => toggleSubFaction(sf)}
-                  className={`px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-amber-500 text-[#0B111B] border-amber-400 font-semibold'
-                      : 'bg-[#0B111B] border-[#253347] text-[#CBD5E1] hover:border-[#3B4E6B] hover:text-white'
-                  }`}
-                >
-                  {sf}
-                </button>
-              );
-            })}
-          </div>
-        )}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-[#CBD5E1]">Bewegung (M)</span>
+                      <strong className="font-mono text-emerald-300">
+                        {Math.round(weightNorm.move * 100)} %
+                      </strong>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={Math.round(moveWeight * 100)}
+                      onChange={(e) =>
+                        onChangeViewState({ moveWeight: Number(e.target.value) / 100 })
+                      }
+                      className="w-full accent-emerald-400 h-1.5 bg-[#1F2A3C] rounded-lg cursor-pointer"
+                    />
+                  </div>
 
-        {/* All-Factions Multi-Filter (collapsible in Alle Fraktionen mode) */}
-        {isAllFactions && availableSubFactions.length > 1 && (
-          <div className="pt-3 border-t border-[#1F2A3C] space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowAllFactionsFilter((v) => !v)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded border bg-[#0B111B] border-[#253347] text-[#CBD5E1] hover:border-amber-500/60 cursor-pointer"
-                >
-                  <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400" />
-                  Fraktionen filtern
-                  {selectedSubFactions.length > 0 && (
-                    <span className="text-amber-300 font-semibold">
-                      ({selectedSubFactions.length} aktiv)
-                    </span>
-                  )}
-                </button>
-                {selectedSubFactions.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => onChangeViewState({ selectedSubFactions: [] })}
-                    className="text-xs text-[#8C9DB5] hover:text-amber-300 cursor-pointer"
-                  >
-                    Zurücksetzen
-                  </button>
-                )}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-[#CBD5E1]">OC (Kontrolle)</span>
+                      <strong className="font-mono text-violet-300">
+                        {Math.round(weightNorm.oc * 100)} %
+                      </strong>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={Math.round(ocWeight * 100)}
+                      onChange={(e) =>
+                        onChangeViewState({ ocWeight: Number(e.target.value) / 100 })
+                      }
+                      className="w-full accent-violet-400 h-1.5 bg-[#1F2A3C] rounded-lg cursor-pointer"
+                    />
+                  </div>
+                </div>
               </div>
-              {selectedSubFactions.length > 0 && !showAllFactionsFilter && (
-                <span className="text-xs text-amber-300 truncate max-w-xl">
-                  {selectedSubFactions.join(', ')}
+            )}
+
+            {/* Sub-block 3: Target Selection */}
+            {direction !== 'defense' && (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 pt-3 border-t border-[#1E2B3E]">
+                <div className="lg:col-span-5 space-y-1">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-[#6E8099] block">
+                    Ziel-Auswahl
+                  </span>
+                  <div className="grid grid-cols-4 gap-1 bg-[#0A0F1A] p-1 rounded-lg border border-[#1E2B3E]">
+                    {(
+                      [
+                        ['all', 'Alle'],
+                        ['keyword', 'Keyword'],
+                        ['archetype', 'Archetyp'],
+                        ['datasheet', 'Datasheet'],
+                      ] as Array<[TargetScopeMode, string]>
+                    ).map(([sc, lbl]) => (
+                      <button
+                        key={sc}
+                        type="button"
+                        onClick={() => onChangeViewState({ scope: sc })}
+                        className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                          scope === sc
+                            ? 'bg-[#1E2B3E] text-amber-300'
+                            : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="lg:col-span-7 space-y-1">
+                  {scope === 'all' && (
+                    <>
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-[#6E8099] block">
+                        Gewichtung über alle Profile
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <div className="flex-1 grid grid-cols-3 gap-1 bg-[#0A0F1A] p-1 rounded-lg border border-[#1E2B3E]">
+                          {(
+                            [
+                              ['meta', 'Nach Meta'],
+                              ['equal', 'Gleich'],
+                              ['manual', 'Manuell'],
+                            ] as Array<[WeightingMode, string]>
+                          ).map(([wm, lbl]) => (
+                            <button
+                              key={wm}
+                              type="button"
+                              onClick={() =>
+                                onChangeViewState({
+                                  weighting: wm,
+                                  ...(wm === 'manual' ? { showManualSliders: true } : {}),
+                                })
+                              }
+                              className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                                weighting === wm
+                                  ? 'bg-[#1E2B3E] text-[#E6EDF5]'
+                                  : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
+                              }`}
+                            >
+                              {lbl}
+                            </button>
+                          ))}
+                        </div>
+                        {weighting === 'manual' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onChangeViewState({ showManualSliders: !showManualSliders })
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs bg-[#161F2E] hover:bg-[#1E2A3D] border border-[#253347] rounded-lg text-[#E6EDF5] whitespace-nowrap cursor-pointer"
+                          >
+                            <SlidersHorizontal className="w-3.5 h-3.5" />
+                            Regler
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  )}
+
+                  {scope === 'keyword' && (
+                    <>
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-[#6E8099] block">
+                        Ziel-Keyword-Gruppe
+                      </span>
+                      <select
+                        value={selectedKeyword}
+                        onChange={(e) => onChangeViewState({ selectedKeyword: e.target.value })}
+                        className="w-full bg-[#0A0F1A] border border-[#253347] rounded-lg px-3 py-2 text-xs text-[#E6EDF5] focus:outline-none focus:border-amber-500"
+                      >
+                        {KEYWORD_GROUPS.map((kw) => (
+                          <option key={kw} value={kw}>
+                            {kw}
+                          </option>
+                        ))}
+                      </select>
+                    </>
+                  )}
+
+                  {scope === 'archetype' && (
+                    <>
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-[#6E8099] block">
+                        Ziel-Archetyp
+                      </span>
+                      <select
+                        value={selectedArchetypeId}
+                        onChange={(e) => onChangeViewState({ selectedArchetypeId: e.target.value })}
+                        className="w-full bg-[#0A0F1A] border border-[#253347] rounded-lg px-3 py-2 text-xs text-[#E6EDF5] focus:outline-none focus:border-amber-500"
+                      >
+                        {archetypes.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.label} ({a.pts_per_model} Pkt/Mod)
+                          </option>
+                        ))}
+                      </select>
+                    </>
+                  )}
+
+                  {scope === 'datasheet' && (
+                    <>
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-[#6E8099] block">
+                        Konkretes Ziel-Datasheet
+                      </span>
+                      <select
+                        value={selectedTargetDsId}
+                        onChange={(e) => onChangeViewState({ selectedTargetDsId: e.target.value })}
+                        className="w-full bg-[#0A0F1A] border border-[#253347] rounded-lg px-3 py-2 text-xs text-[#E6EDF5] focus:outline-none focus:border-amber-500"
+                      >
+                        {allDatasheets.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.name} ({d.faction_name} · T{d.models[0]?.t ?? '-'} Sv{d.models[0]?.sv ?? '-'}+ W{d.models[0]?.w ?? '-'})
+                          </option>
+                        ))}
+                      </select>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Sub-block 4: Orden / Fraktionen & Einheiten-Keywords */}
+            {isSpaceMarines && availableSubFactions.length > 1 && (
+              <div className="pt-3 border-t border-[#1E2B3E] flex flex-wrap items-center gap-1.5">
+                <span className="text-xs text-[#8C9DB5] mr-1">
+                  Orden / Sub-Fraktion:
                 </span>
-              )}
-            </div>
-            {showAllFactionsFilter && (
-              <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => onChangeViewState({ selectedSubFactions: [] })}
-                  className={`px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer ${
+                  className={`px-2.5 py-1 text-xs rounded-md border transition-colors cursor-pointer ${
                     selectedSubFactions.length === 0
                       ? 'bg-amber-500/20 border-amber-500/60 text-amber-300 font-medium'
-                      : 'bg-[#0B111B] border-[#253347] text-[#8C9DB5] hover:text-[#E6EDF5]'
+                      : 'bg-[#0A0F1A] border-[#253347] text-[#8C9DB5] hover:text-[#E6EDF5]'
                   }`}
                 >
                   Alle
@@ -1229,10 +1361,10 @@ export const RankingView: React.FC<RankingViewProps> = ({
                       key={sf}
                       type="button"
                       onClick={() => toggleSubFaction(sf)}
-                      className={`px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer ${
+                      className={`px-2.5 py-1 text-xs rounded-md border transition-colors cursor-pointer ${
                         active
-                          ? 'bg-amber-500 text-[#0B111B] border-amber-400 font-semibold'
-                          : 'bg-[#0B111B] border-[#253347] text-[#CBD5E1] hover:border-[#3B4E6B] hover:text-white'
+                          ? 'bg-amber-500 text-[#0A0F1A] border-amber-400 font-semibold'
+                          : 'bg-[#0A0F1A] border-[#253347] text-[#CBD5E1] hover:border-[#3B4E6B] hover:text-white'
                       }`}
                     >
                       {sf}
@@ -1241,111 +1373,165 @@ export const RankingView: React.FC<RankingViewProps> = ({
                 })}
               </div>
             )}
-          </div>
-        )}
 
-        {/* Unit Keyword Multi-Filter & Search (always visible in both Offense & Defense) */}
-        <div className="pt-3 border-t border-[#1F2A3C] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-xs text-[#8C9DB5] mr-1">
-              Einheiten-Keywords (Mehrfachauswahl):
-            </span>
-            <button
-              type="button"
-              onClick={() => onChangeViewState({ selectedUnitKeywords: [] })}
-              className={`px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer ${
-                selectedUnitKeywords.length === 0
-                  ? 'bg-amber-500/20 border-amber-500/60 text-amber-300 font-medium'
-                  : 'bg-[#0B111B] border-[#253347] text-[#8C9DB5] hover:text-[#E6EDF5]'
-              }`}
-            >
-              Alle
-            </button>
-            {UNIT_FILTER_KEYWORDS.map((kw) => {
-              const active = selectedUnitKeywords.includes(kw);
-              return (
-                <button
-                  key={kw}
-                  type="button"
-                  onClick={() => toggleUnitKeyword(kw)}
-                  className={`px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-amber-500 text-[#0B111B] border-amber-400 font-semibold'
-                      : 'bg-[#0B111B] border-[#253347] text-[#CBD5E1] hover:border-[#3B4E6B] hover:text-white'
-                  }`}
-                >
-                  {kw}
-                </button>
-              );
-            })}
-          </div>
+            {isAllFactions && availableSubFactions.length > 1 && (
+              <div className="pt-3 border-t border-[#1E2B3E] space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowAllFactionsFilter((v) => !v)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-md border bg-[#0A0F1A] border-[#253347] text-[#CBD5E1] hover:border-amber-500/60 cursor-pointer"
+                    >
+                      <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400" />
+                      Fraktionen filtern
+                      {selectedSubFactions.length > 0 && (
+                        <span className="text-amber-300 font-semibold">
+                          ({selectedSubFactions.length} aktiv)
+                        </span>
+                      )}
+                    </button>
+                    {selectedSubFactions.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onChangeViewState({ selectedSubFactions: [] })}
+                        className="text-xs text-[#8C9DB5] hover:text-amber-300 cursor-pointer"
+                      >
+                        Zurücksetzen
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {showAllFactionsFilter && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onChangeViewState({ selectedSubFactions: [] })}
+                      className={`px-2.5 py-1 text-xs rounded-md border transition-colors cursor-pointer ${
+                        selectedSubFactions.length === 0
+                          ? 'bg-amber-500/20 border-amber-500/60 text-amber-300 font-medium'
+                          : 'bg-[#0A0F1A] border-[#253347] text-[#8C9DB5] hover:text-[#E6EDF5]'
+                      }`}
+                    >
+                      Alle
+                    </button>
+                    {availableSubFactions.map((sf) => {
+                      const active = selectedSubFactions.includes(sf);
+                      return (
+                        <button
+                          key={sf}
+                          type="button"
+                          onClick={() => toggleSubFaction(sf)}
+                          className={`px-2.5 py-1 text-xs rounded-md border transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-amber-500 text-[#0A0F1A] border-amber-400 font-semibold'
+                              : 'bg-[#0A0F1A] border-[#253347] text-[#CBD5E1] hover:border-[#3B4E6B] hover:text-white'
+                          }`}
+                        >
+                          {sf}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
 
-          <div className="lg:w-64 shrink-0">
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => onChangeViewState({ searchQuery: e.target.value })}
-              placeholder={showFactionColumn ? 'Einheit, Fraktion, Waffe...' : 'Einheit, Waffe oder Keyword...'}
-              className="w-full bg-[#0B111B] border border-[#253347] rounded-md px-3 py-1.5 text-xs text-[#E6EDF5] placeholder:text-[#5B6E87] focus:outline-none focus:border-amber-500"
-            />
-          </div>
-        </div>
-
-        {/* Manual archetype weighting sliders */}
-        {direction !== 'defense' && scope === 'all' && weighting === 'manual' && showManualSliders && (
-          <div className="pt-3 border-t border-[#1F2A3C] space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-[#CBD5E1]">
-                Manuelle Archetyp-Gewichte (werden automatisch auf 100 % normiert)
+            <div className="pt-3 border-t border-[#1E2B3E] flex flex-wrap items-center gap-1.5">
+              <span className="text-xs text-[#8C9DB5] mr-1">
+                Einheiten-Keywords:
               </span>
               <button
                 type="button"
-                disabled={savingWeights}
-                onClick={handleSaveWeights}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-amber-500 hover:bg-amber-400 text-[#0B111B] rounded transition-colors cursor-pointer disabled:opacity-50"
+                onClick={() => onChangeViewState({ selectedUnitKeywords: [] })}
+                className={`px-2.5 py-1 text-xs rounded-md border transition-colors cursor-pointer ${
+                  selectedUnitKeywords.length === 0
+                    ? 'bg-amber-500/20 border-amber-500/60 text-amber-300 font-medium'
+                    : 'bg-[#0A0F1A] border-[#253347] text-[#8C9DB5] hover:text-[#E6EDF5]'
+                }`}
               >
-                <Save className="w-3.5 h-3.5" />
-                {savingWeights ? 'Speichere...' : 'Gewichte speichern'}
+                Alle
               </button>
+              {UNIT_FILTER_KEYWORDS.map((kw) => {
+                const active = selectedUnitKeywords.includes(kw);
+                return (
+                  <button
+                    key={kw}
+                    type="button"
+                    onClick={() => toggleUnitKeyword(kw)}
+                    className={`px-2.5 py-1 text-xs rounded-md border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-amber-500 text-[#0A0F1A] border-amber-400 font-semibold'
+                        : 'bg-[#0A0F1A] border-[#253347] text-[#CBD5E1] hover:border-[#3B4E6B] hover:text-white'
+                    }`}
+                  >
+                    {kw}
+                  </button>
+                );
+              })}
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-x-6 gap-y-2.5">
-              {archetypes.map((a) => (
-                <div key={a.id} className="space-y-1">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-[#CBD5E1] truncate pr-2">{a.label}</span>
-                    <span className="font-mono tabular-nums text-amber-300 shrink-0">
-                      {manualWeights[a.id] ?? a.weight_manual}
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={40}
-                    value={manualWeights[a.id] ?? a.weight_manual}
-                    onChange={(e) =>
-                      setManualWeights((prev) => ({ ...prev, [a.id]: Number(e.target.value) }))
-                    }
-                    className="w-full accent-amber-500 h-1.5 bg-[#1F2A3C] rounded-lg cursor-pointer"
-                  />
+
+            {/* Manual archetype weighting sliders */}
+            {direction !== 'defense' && scope === 'all' && weighting === 'manual' && showManualSliders && (
+              <div className="pt-3 border-t border-[#1E2B3E] space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-[#CBD5E1]">
+                    Manuelle Archetyp-Gewichte (werden automatisch auf 100 % normiert)
+                  </span>
+                  <button
+                    type="button"
+                    disabled={savingWeights}
+                    onClick={handleSaveWeights}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-amber-500 hover:bg-amber-400 text-[#0A0F1A] rounded-md transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    {savingWeights ? 'Speichere...' : 'Gewichte speichern'}
+                  </button>
                 </div>
-              ))}
-            </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-x-6 gap-y-2.5">
+                  {archetypes.map((a) => (
+                    <div key={a.id} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-[#CBD5E1] truncate pr-2">{a.label}</span>
+                        <span className="font-mono tabular-nums text-amber-300 shrink-0">
+                          {manualWeights[a.id] ?? a.weight_manual}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={40}
+                        value={manualWeights[a.id] ?? a.weight_manual}
+                        onChange={(e) =>
+                          setManualWeights((prev) => ({ ...prev, [a.id]: Number(e.target.value) }))
+                        }
+                        className="w-full accent-amber-500 h-1.5 bg-[#1F2A3C] rounded-lg cursor-pointer"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>
 
-      {/* 11th Edition Modifier & Context Bar */}
-      <ModifierPanel
-        mods={mods}
-        ctx={ctx}
-        rules={rules}
-        onChangeMods={onChangeMods}
-        onChangeCtx={onChangeCtx}
-      />
+      {/* 11th Edition Modifier & Context Bar (only visible when opened or modifiers active) */}
+      {(showModifierPanel || hasActiveMods) && (
+        <ModifierPanel
+          mods={mods}
+          ctx={ctx}
+          rules={rules}
+          onChangeMods={onChangeMods}
+          onChangeCtx={onChangeCtx}
+          open={showModifierPanel}
+          onOpenChange={setShowModifierPanel}
+        />
+      )}
 
       {/* High-Density Ranking Table */}
-      <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg overflow-hidden">
-        <div className="px-4 py-3 border-b border-[#1F2A3C] space-y-2">
+      <div className="bg-[#101826] border border-[#1E2B3E] rounded-xl overflow-hidden shadow-sm">
+        <div className="px-4 py-3 border-b border-[#1E2B3E] space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold text-[#E6EDF5]">
@@ -1366,78 +1552,75 @@ export const RankingView: React.FC<RankingViewProps> = ({
                   : 'Fraktions-Ranking: Höchste Gesamthaltbarkeit (Absolut)'}
               </h2>
               <p className="text-xs text-[#8C9DB5] mt-0.5">
-                {sortedRows.length} Einträge
-                {selectedSubFactions.length > 0 && (
-                  <>
-                    {' '}· {isSpaceMarines ? 'Orden' : 'Fraktion'}:{' '}
-                    <span className="text-amber-300">{selectedSubFactions.join(' + ')}</span>
-                  </>
-                )}
-                {selectedUnitKeywords.length > 0 && (
-                  <> · Keywords: <span className="text-amber-300">{selectedUnitKeywords.join(' + ')}</span></>
-                )}{' '}
-                ·{' '}
+                {sortedRows.length} Einträge ·{' '}
                 {direction === 'defense'
-                  ? 'Wie viele Punkte an Referenz-Angreifern im Schnitt nötig sind, um die Einheit komplett auszulöschen'
+                  ? 'Referenz-Angreifer-Punkte bis Wipe'
                   : `Ziel: ${
                       scope === 'all'
-                        ? `Alle 11 Archetypen (${weighting === 'meta' ? 'Meta-gewichtet' : weighting === 'equal' ? 'gleichgewichtet' : 'manuell'})`
+                        ? `Alle Archetypen (${weighting === 'meta' ? 'Meta' : weighting === 'equal' ? 'Gleich' : 'Manuell'})`
                         : scope === 'keyword'
                         ? `Keyword ${selectedKeyword}`
                         : weightedTargets[0]?.label ?? '—'
                     }`}
               </p>
             </div>
-            <span className="text-xs text-[#8C9DB5]">
-              Zeile anklicken für Waffen- &amp; Detailanalyse
-            </span>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowReadingGuide((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded-md border transition-colors cursor-pointer ${
+                  showReadingGuide
+                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                    : 'bg-[#0A0F1A] border-[#1E2B3E] text-[#8C9DB5] hover:text-[#E6EDF5]'
+                }`}
+              >
+                <Info className="w-3 h-3" />
+                Lesehilfe
+              </button>
+              <span className="hidden sm:inline text-xs text-[#8C9DB5]">
+                Zeile anklicken → Detail
+              </span>
+            </div>
           </div>
 
-          {/* Concise plain-German reading guide */}
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#8C9DB5] bg-[#0B111B] border border-[#1A2434] rounded px-3 py-1.5">
-            <span className="inline-flex items-center gap-1 text-[#CBD5E1] font-medium">
-              <Info className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              Lesehilfe:
-            </span>
-            {direction === 'offense' ? (
-              <>
-                <span>
-                  <strong className="text-[#CBD5E1] font-medium">Punkte-Effizienz</strong> = wie viel % der eigenen Punkte in 1 Aktivierung am Ziel ausgeschaltet werden
-                </span>
-                <span>
-                  <strong className="text-[#CBD5E1] font-medium">Ø Schaden (Wounds)</strong> = verlorene Lebenspunkte nach Rüstung/FNP/Overkill
-                </span>
-                <span>
-                  <strong className="text-[#CBD5E1] font-medium">Ø tote Modelle</strong> = komplett ausgeschaltete Modelle (nicht Units)
-                </span>
-              </>
-            ) : direction === 'combined' ? (
-              <>
-                <span>
-                  <strong className="text-[#CBD5E1] font-medium">Kombi-Score</strong> = geometrisches Mittel aus Schaden ({Math.round(weightNorm.off * 100)} %) · Haltbarkeit ({Math.round(weightNorm.def * 100)} %)
-                  {weightNorm.move > 0 ? ` · Bewegung (${Math.round(weightNorm.move * 100)} %)` : ''}
-                  {weightNorm.oc > 0 ? ` · OC (${Math.round(weightNorm.oc * 100)} %)` : ''}
-                </span>
-                <span>
-                  <strong className="text-[#CBD5E1] font-medium">M / OC</strong> = Bewegung in Zoll (Relativ zu 6") &amp; Trupp-OC (pro 100 Pkt im Effizienz-Modus)
-                </span>
-              </>
-            ) : (
-              <>
-                <span>
-                  <strong className="text-[#CBD5E1] font-medium">Haltbarkeit / Pkt</strong> = benötigte Angreifer-Punkte geteilt durch eigene Punkte (höher = zäher)
-                </span>
-                <span>
-                  <strong className="text-[#CBD5E1] font-medium">Angreifer-Pkt bis Wipe</strong> = erwartete Punkte des Referenz-Angreifers zur Auslöschung
-                </span>
-              </>
-            )}
-            {!hasActiveMods && (
-              <span className="text-amber-300/90">
-                · Modifikator-Spalten (Δ-Rang &amp; Δ-Wert) erscheinen, sobald oben ein Modifikator aktiv ist.
-              </span>
-            )}
-          </div>
+          {showReadingGuide && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#8C9DB5] bg-[#0A0F1A] border border-[#1E2B3E] rounded-lg px-3 py-2">
+              {direction === 'offense' ? (
+                <>
+                  <span>
+                    <strong className="text-[#CBD5E1] font-medium">Punkte-Effizienz</strong> = wie viel % der eigenen Punkte in 1 Aktivierung am Ziel ausgeschaltet werden
+                  </span>
+                  <span>
+                    <strong className="text-[#CBD5E1] font-medium">Ø Schaden (Wounds)</strong> = verlorene Lebenspunkte nach Rüstung/FNP/Overkill
+                  </span>
+                  <span>
+                    <strong className="text-[#CBD5E1] font-medium">Ø tote Modelle</strong> = komplett ausgeschaltete Modelle
+                  </span>
+                </>
+              ) : direction === 'combined' ? (
+                <>
+                  <span>
+                    <strong className="text-[#CBD5E1] font-medium">Kombi-Score</strong> = geometrisches Mittel aus Schaden ({Math.round(weightNorm.off * 100)} %) · Haltbarkeit ({Math.round(weightNorm.def * 100)} %)
+                    {weightNorm.move > 0 ? ` · Bewegung (${Math.round(weightNorm.move * 100)} %)` : ''}
+                    {weightNorm.oc > 0 ? ` · OC (${Math.round(weightNorm.oc * 100)} %)` : ''}
+                  </span>
+                  <span>
+                    <strong className="text-[#CBD5E1] font-medium">M / OC</strong> = Bewegung in Zoll &amp; Trupp-OC
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span>
+                    <strong className="text-[#CBD5E1] font-medium">Haltbarkeit / Pkt</strong> = benötigte Angreifer-Punkte ÷ eigene Punkte (höher = zäher)
+                  </span>
+                  <span>
+                    <strong className="text-[#CBD5E1] font-medium">Angreifer-Pkt bis Wipe</strong> = erwartete Punkte des Referenz-Angreifers zur Auslöschung
+                  </span>
+                </>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="overflow-x-auto">
@@ -1480,7 +1663,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
                   </button>
                 </th>
                 {showFactionColumn && (
-                  <th className="py-2.5 px-3">
+                  <th className="hidden md:table-cell py-2.5 px-3">
                     <button
                       type="button"
                       onClick={() => toggleSort('faction')}
@@ -1547,7 +1730,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
                   </th>
                 )}
                 <th
-                  className="py-2.5 px-3 text-right"
+                  className="hidden sm:table-cell py-2.5 px-3 text-right"
                   title={
                     direction === 'offense'
                       ? metricScale === 'per_pt'
@@ -1583,7 +1766,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
                 </th>
                 {direction === 'offense' ? (
                   <th
-                    className="py-2.5 px-3 text-right"
+                    className="hidden lg:table-cell py-2.5 px-3 text-right"
                     title="Durchschnittliche Anzahl vollständig ausgeschalteter gegnerischer Modelle pro Aktivierung"
                   >
                     <button
@@ -1596,7 +1779,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
                   </th>
                 ) : direction === 'combined' ? (
                   <th
-                    className="py-2.5 px-3 text-right"
+                    className="hidden lg:table-cell py-2.5 px-3 text-right"
                     title="Haltbarkeit gegen die gewählten Referenz-Angreifer"
                   >
                     <button
@@ -1609,10 +1792,10 @@ export const RankingView: React.FC<RankingViewProps> = ({
                     </button>
                   </th>
                 ) : (
-                  <th className="py-2.5 px-3 text-right">Defensiv-Profil</th>
+                  <th className="hidden lg:table-cell py-2.5 px-3 text-right">Defensiv-Profil</th>
                 )}
                 <th
-                  className="py-2.5 px-2 text-right whitespace-nowrap"
+                  className="hidden md:table-cell py-2.5 px-2 text-right whitespace-nowrap"
                   title="Bewegung (Move in Zoll)"
                 >
                   <button
@@ -1624,7 +1807,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
                   </button>
                 </th>
                 <th
-                  className="py-2.5 px-2 text-right whitespace-nowrap"
+                  className="hidden md:table-cell py-2.5 px-2 text-right whitespace-nowrap"
                   title={
                     metricScale === 'per_pt'
                       ? 'Trupp-OC (Sortierung nach OC pro 100 Punkte)'
@@ -1640,7 +1823,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
                   </button>
                 </th>
                 <th
-                  className="py-2.5 px-3"
+                  className="hidden xl:table-cell py-2.5 px-3"
                   title="Exakte Waffen und Anzahlen, die in dieser Zeile gewertet werden (zum Anpassen Zeile anklicken)"
                 >
                   Gewertete Bewaffnung
@@ -1789,10 +1972,14 @@ export const RankingView: React.FC<RankingViewProps> = ({
                           )}
                         </div>
                       )}
+                      <div className="md:hidden text-[10px] font-mono tabular-nums text-[#7D8FA8] mt-0.5">
+                        M{row.m}&quot; · {getTotalOc(row)} OC
+                        {showFactionColumn ? ` · ${getRowFactionDisplay(row)}` : ''}
+                      </div>
                     </td>
 
                     {showFactionColumn && (
-                      <td className="py-2 px-3 text-xs whitespace-nowrap">
+                      <td className="hidden md:table-cell py-2 px-3 text-xs whitespace-nowrap">
                         <span
                           className={
                             isSpaceMarines && row.subFaction !== 'Adeptus Astartes'
@@ -1870,7 +2057,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
                       </td>
                     )}
 
-                    <td className="py-2 px-3 text-right font-mono tabular-nums text-xs text-[#CBD5E1]">
+                    <td className="hidden sm:table-cell py-2 px-3 text-right font-mono tabular-nums text-xs text-[#CBD5E1]">
                       {disabled
                         ? '—'
                         : direction === 'offense'
@@ -1887,29 +2074,29 @@ export const RankingView: React.FC<RankingViewProps> = ({
                     </td>
 
                     {direction === 'offense' ? (
-                      <td className="py-2 px-3 text-right font-mono tabular-nums text-xs text-[#CBD5E1]">
+                      <td className="hidden lg:table-cell py-2 px-3 text-right font-mono tabular-nums text-xs text-[#CBD5E1]">
                         {disabled ? '—' : `${fmtDe(row.expectedModelsKilled, 2)} Mod.`}
                       </td>
                     ) : direction === 'combined' ? (
-                      <td className="py-2 px-3 text-right font-mono tabular-nums text-xs text-sky-300/90">
+                      <td className="hidden lg:table-cell py-2 px-3 text-right font-mono tabular-nums text-xs text-sky-300/90">
                         {metricScale === 'per_pt'
                           ? `${fmtDe(row.durabilityPerPt, 2)}×`
                           : `${fmtDe(row.durabilityPtsToKill, 0)} Pkt`}
                       </td>
                     ) : (
-                      <td className="py-2 px-3 text-right font-mono tabular-nums text-xs text-[#94A3B8]">
+                      <td className="hidden lg:table-cell py-2 px-3 text-right font-mono tabular-nums text-xs text-[#94A3B8]">
                         T{row.t} · {row.sv}+{row.inv ? `/${row.inv}++` : ''} · W{row.w}
                         {row.fnp ? ` · FNP ${row.fnp}+` : ''}
                         {row.damageReduction > 0 ? ` · −${row.damageReduction}D` : ''}
                       </td>
                     )}
 
-                    <td className="py-2 px-2 text-right font-mono tabular-nums text-xs text-emerald-300/90 whitespace-nowrap">
+                    <td className="hidden md:table-cell py-2 px-2 text-right font-mono tabular-nums text-xs text-emerald-300/90 whitespace-nowrap">
                       {row.m}&quot;
                     </td>
 
                     <td
-                      className="py-2 px-2 text-right font-mono tabular-nums text-xs whitespace-nowrap"
+                      className="hidden md:table-cell py-2 px-2 text-right font-mono tabular-nums text-xs whitespace-nowrap"
                       title={`${getTotalOc(row)} Trupp-OC (${row.oc}/Mod.) · ${fmtDe(getOcPer100Pts(row), 1)} OC pro 100 Pkt`}
                     >
                       <div className="text-violet-300/90">{getTotalOc(row)}</div>
@@ -1921,7 +2108,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
                     </td>
 
                     <td
-                      className="py-2 px-3 text-xs max-w-[260px]"
+                      className="hidden xl:table-cell py-2 px-3 text-xs max-w-[260px]"
                       title={
                         row.evaluatedWeapons.length > 0
                           ? `${row.evaluatedWeapons

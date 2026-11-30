@@ -13,9 +13,10 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Info } from 'lucide-react';
+import { Filter, Info } from 'lucide-react';
 import { FORCE_DISPOSITIONS, RulesConfig } from '../engine/rules';
 import { computeMetaAnalytics, MetaFilter, UnitMetaRow } from '../analytics/meta';
+import { CollapsibleSection } from './CollapsibleSection';
 import {
   ArmyList,
   DatasheetFull,
@@ -161,197 +162,218 @@ export const MetaView: React.FC<MetaViewProps> = ({
     return out;
   }, [pointChanges, meta.weeklyTrends]);
 
-  return (
-    <div className="space-y-5">
-      {/* Filter Bar */}
-      <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg p-4 space-y-3">
-        <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
-          <label className="space-y-1">
-            <span className="text-xs text-[#8C9DB5]">Von Datum</span>
-            <input
-              type="date"
-              value={filter.startDate}
-              onChange={(e) => setFilter({ ...filter, startDate: e.target.value })}
-              className="w-full bg-[#0B111B] border border-[#253347] rounded px-2.5 py-1.5 text-xs font-mono text-[#E6EDF5]"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="text-xs text-[#8C9DB5]">Bis Datum</span>
-            <input
-              type="date"
-              value={filter.endDate}
-              onChange={(e) => setFilter({ ...filter, endDate: e.target.value })}
-              className="w-full bg-[#0B111B] border border-[#253347] rounded px-2.5 py-1.5 text-xs font-mono text-[#E6EDF5]"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="text-xs text-[#8C9DB5]">Min. Spieler</span>
-            <input
-              type="number"
-              min={4}
-              max={200}
-              value={filter.minPlayers}
-              onChange={(e) => setFilter({ ...filter, minPlayers: Number(e.target.value) })}
-              className="w-full bg-[#0B111B] border border-[#253347] rounded px-2.5 py-1.5 text-xs font-mono text-[#E6EDF5]"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="text-xs text-[#8C9DB5]">Min. Runden</span>
-            <input
-              type="number"
-              min={1}
-              max={10}
-              value={filter.minRounds}
-              onChange={(e) => setFilter({ ...filter, minRounds: Number(e.target.value) })}
-              className="w-full bg-[#0B111B] border border-[#253347] rounded px-2.5 py-1.5 text-xs font-mono text-[#E6EDF5]"
-            />
-          </label>
-          <label
-            className="space-y-1"
-            title="Anteil der Teilnehmer eines Turniers, deren Armeeliste eingelesen werden konnte (z. B. 0,7 = mind. 70 % aller Spielerlisten vorhanden). Filtert unvollständige Turniere heraus."
-          >
-            <span className="text-xs text-[#8C9DB5]">Min. List-Coverage</span>
-            <input
-              type="number"
-              step={0.05}
-              min={0}
-              max={1}
-              value={filter.minListCoverage}
-              onChange={(e) => setFilter({ ...filter, minListCoverage: Number(e.target.value) })}
-              className="w-full bg-[#0B111B] border border-[#253347] rounded px-2.5 py-1.5 text-xs font-mono text-[#E6EDF5]"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="text-xs text-[#8C9DB5]">Land</span>
-            <select
-              value={filter.country}
-              onChange={(e) => setFilter({ ...filter, country: e.target.value })}
-              className="w-full bg-[#0B111B] border border-[#253347] rounded px-2.5 py-1.5 text-xs text-[#E6EDF5]"
-            >
-              {countries.map((c) => (
-                <option key={c} value={c}>
-                  {c === 'ALL' ? 'Alle Länder' : c}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
+  const activeMetaFilterCount =
+    (filter.onlyUndefeated ? 1 : 0) +
+    (filter.onlyTopCut ? 1 : 0) +
+    (!filter.excludeMirrors ? 1 : 0) +
+    (filter.country !== 'ALL' ? 1 : 0) +
+    (activeSubFaction !== 'ALL' ? 1 : 0) +
+    (filter.minPlayers !== 16 || filter.minRounds !== 3 || filter.minListCoverage !== 0.7 ? 1 : 0);
 
-        {/* Space Marines Orden / Sub-Fraktion Filter */}
-        {activeFactionId === 'SM' && availableSubFactions.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[#1F2A3C]">
-            <span className="text-xs text-[#8C9DB5] mr-1">Orden / Sub-Fraktion:</span>
+  return (
+    <div className="space-y-4">
+      {/* Sub-Navigation at Top */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1 bg-[#101826] p-1 rounded-xl border border-[#1E2B3E] overflow-x-auto max-w-full">
+          {(
+            [
+              ['units', 'Usage & Win-Delta'],
+              ['archetypes', 'Archetypen & Schadensprofile'],
+              ['lift', 'Ko-Okkurrenz (Lift)'],
+              ['dispositions', 'Force Dispositions & Paare'],
+              ['trends', 'Wochen-Trends'],
+            ] as Array<[typeof subTab, string]>
+          ).map(([id, label]) => (
             <button
+              key={id}
               type="button"
-              onClick={() => setSubFaction('ALL')}
-              className={`px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer ${
-                subFaction === 'ALL'
-                  ? 'bg-sky-500/20 border-sky-500/70 text-sky-200 font-medium'
-                  : 'bg-[#0B111B] border-[#1F2A3C] text-[#94A3B8] hover:text-[#E6EDF5]'
+              onClick={() => setSubTab(id)}
+              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                subTab === id
+                  ? 'bg-amber-500 text-[#0A0F1A] font-semibold'
+                  : 'text-[#94A3B8] hover:text-[#E6EDF5]'
               }`}
             >
-              Alle Orden
+              {label}
             </button>
-            {availableSubFactions.map(([sf, cnt]) => (
-              <button
-                key={sf}
-                type="button"
-                onClick={() => setSubFaction(sf)}
-                className={`px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer ${
-                  subFaction === sf
-                    ? 'bg-sky-500/20 border-sky-500/70 text-sky-200 font-medium'
-                    : 'bg-[#0B111B] border-[#1F2A3C] text-[#94A3B8] hover:text-[#E6EDF5]'
-                }`}
-              >
-                {sf} <span className="font-mono text-[10px] opacity-75">({cnt})</span>
-              </button>
-            ))}
-          </div>
-        )}
+          ))}
+        </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#1F2A3C]">
-          <div className="flex flex-wrap items-center gap-2">
-            {(
-              [
-                [
-                  'onlyUndefeated',
-                  'Nur ungeschlagene Listen (0 Niederlagen)',
-                  'Zeigt nur Listen von Spielern, die das gesamte Turnier ohne Niederlage beendet haben.',
-                ],
-                [
-                  'onlyTopCut',
-                  'Nur Top-Cut (Top 20 %)',
-                  'Zeigt nur Listen der besten 20 % jedes Turniers (Top 3 bis Top 8 je nach Turniergröße) bzw. explizite Top-Cut-Brackets.',
-                ],
-                [
-                  'excludeMirrors',
-                  'Spiegelmatches ausschließen',
-                  'Ignoriert Spiele derselben Fraktion gegeneinander, damit die Winrate nicht künstlich Richtung 50 % gezogen wird.',
-                ],
-              ] as Array<[keyof typeof filter, string, string]>
-            ).map(([key, label, hint]) => {
-              const active = Boolean(filter[key]);
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  title={hint}
-                  onClick={() => setFilter({ ...filter, [key]: !active })}
-                  className={`px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-amber-500/20 border-amber-500/70 text-amber-200 font-medium'
-                      : 'bg-[#0B111B] border-[#1F2A3C] text-[#94A3B8] hover:text-[#E6EDF5]'
-                  }`}
-                >
-                  {label}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="text-xs font-mono tabular-nums text-[#8C9DB5]">
-            {meta.filteredEventsCount} Events · {meta.filteredListsCount} Listen · {meta.filteredGamesCount} Spiele · Basis-WR{' '}
-            <span className="text-[#E6EDF5] font-semibold">
-              {(meta.factionBaseWinRate * 100).toFixed(1)} %
-            </span>
-          </div>
+        <div
+          className="inline-flex items-center gap-1.5 text-[11px] text-[#7D8FA8] px-2"
+          title={`Win-Delta ist eine statistische Korrelation (Empirical-Bayes-Shrinkage mit k = ${rules.SHRINKAGE_K} und 90-%-Beta-Posterior-Intervall).`}
+        >
+          <Info className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          <span>Empirical Bayes (k = {rules.SHRINKAGE_K}) · 90-%-Beta-CI</span>
         </div>
       </div>
 
-      {/* Methodological correlation disclaimer (Spec 7.3) */}
-      <div className="flex items-start gap-2.5 px-4 py-2.5 bg-[#111827] border border-[#1F2A3C] rounded-lg text-xs text-[#94A3B8]">
-        <Info className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-        <span>
-          Hinweis: Win-Delta ist eine statistische Korrelation (Empirical-Bayes-Shrinkage mit{' '}
-          <span className="font-mono text-[#E6EDF5]">k = {rules.SHRINKAGE_K}</span> und 90-%-Beta-Posterior-Intervall). Ein sehr starker Spieler mit einer Nischen-Einheit kann den Wert verzerren.
-        </span>
-      </div>
+      {/* Collapsible Tournament Filter Bar */}
+      <CollapsibleSection
+        title="Turnier-Filter & Stichprobe"
+        icon={<Filter className="w-4 h-4 text-amber-400" />}
+        badge={activeMetaFilterCount > 0 ? `${activeMetaFilterCount} aktiv` : null}
+        badgeTone="amber"
+        defaultOpen={false}
+        summary={
+          <span className="font-mono tabular-nums text-[11px] text-[#8C9DB5]">
+            {meta.filteredEventsCount} Events · {meta.filteredListsCount} Listen · {meta.filteredGamesCount} Spiele · Basis-WR{' '}
+            <strong className="text-[#E6EDF5]">
+              {(meta.factionBaseWinRate * 100).toFixed(1)} %
+            </strong>
+            {activeSubFaction !== 'ALL' ? ` · ${activeSubFaction}` : ''}
+            {filter.onlyUndefeated ? ' · Ungeschlagen' : ''}
+            {filter.onlyTopCut ? ' · Top-Cut' : ''}
+          </span>
+        }
+      >
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
+            <label className="space-y-1">
+              <span className="text-xs text-[#8C9DB5]">Von Datum</span>
+              <input
+                type="date"
+                value={filter.startDate}
+                onChange={(e) => setFilter({ ...filter, startDate: e.target.value })}
+                className="w-full bg-[#0A0F1A] border border-[#253347] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[#E6EDF5]"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-xs text-[#8C9DB5]">Bis Datum</span>
+              <input
+                type="date"
+                value={filter.endDate}
+                onChange={(e) => setFilter({ ...filter, endDate: e.target.value })}
+                className="w-full bg-[#0A0F1A] border border-[#253347] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[#E6EDF5]"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-xs text-[#8C9DB5]">Min. Spieler</span>
+              <input
+                type="number"
+                min={4}
+                max={200}
+                value={filter.minPlayers}
+                onChange={(e) => setFilter({ ...filter, minPlayers: Number(e.target.value) })}
+                className="w-full bg-[#0A0F1A] border border-[#253347] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[#E6EDF5]"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-xs text-[#8C9DB5]">Min. Runden</span>
+              <input
+                type="number"
+                min={1}
+                max={10}
+                value={filter.minRounds}
+                onChange={(e) => setFilter({ ...filter, minRounds: Number(e.target.value) })}
+                className="w-full bg-[#0A0F1A] border border-[#253347] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[#E6EDF5]"
+              />
+            </label>
+            <label
+              className="space-y-1"
+              title="Anteil der Teilnehmer eines Turniers, deren Armeeliste eingelesen werden konnte (z. B. 0,7 = mind. 70 % aller Spielerlisten vorhanden). Filtert unvollständige Turniere heraus."
+            >
+              <span className="text-xs text-[#8C9DB5]">Min. List-Coverage</span>
+              <input
+                type="number"
+                step={0.05}
+                min={0}
+                max={1}
+                value={filter.minListCoverage}
+                onChange={(e) => setFilter({ ...filter, minListCoverage: Number(e.target.value) })}
+                className="w-full bg-[#0A0F1A] border border-[#253347] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[#E6EDF5]"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-xs text-[#8C9DB5]">Land</span>
+              <select
+                value={filter.country}
+                onChange={(e) => setFilter({ ...filter, country: e.target.value })}
+                className="w-full bg-[#0A0F1A] border border-[#253347] rounded-lg px-2.5 py-1.5 text-xs text-[#E6EDF5]"
+              >
+                {countries.map((c) => (
+                  <option key={c} value={c}>
+                    {c === 'ALL' ? 'Alle Länder' : c}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
 
-      {/* Sub-Navigation */}
-      <div className="flex flex-wrap items-center gap-1 bg-[#111827] p-1 rounded-lg border border-[#1F2A3C] w-fit">
-        {(
-          [
-            ['units', 'Usage & Win-Delta'],
-            ['archetypes', 'Archetypen & Schadensprofile'],
-            ['lift', 'Ko-Okkurrenz (Lift)'],
-            ['dispositions', 'Force Dispositions & Paare'],
-            ['trends', 'Wochen-Trends'],
-          ] as Array<[typeof subTab, string]>
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setSubTab(id)}
-            className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-              subTab === id
-                ? 'bg-amber-500 text-[#0B111B] font-semibold'
-                : 'text-[#94A3B8] hover:text-[#E6EDF5]'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+          {/* Space Marines Orden / Sub-Fraktion Filter */}
+          {activeFactionId === 'SM' && availableSubFactions.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[#1E2B3E]">
+              <span className="text-xs text-[#8C9DB5] mr-1">Orden / Sub-Fraktion:</span>
+              <button
+                type="button"
+                onClick={() => setSubFaction('ALL')}
+                className={`px-2.5 py-1 text-xs rounded-md border transition-colors cursor-pointer ${
+                  subFaction === 'ALL'
+                    ? 'bg-sky-500/20 border-sky-500/70 text-sky-200 font-medium'
+                    : 'bg-[#0A0F1A] border-[#1E2B3E] text-[#94A3B8] hover:text-[#E6EDF5]'
+                }`}
+              >
+                Alle Orden
+              </button>
+              {availableSubFactions.map(([sf, cnt]) => (
+                <button
+                  key={sf}
+                  type="button"
+                  onClick={() => setSubFaction(sf)}
+                  className={`px-2.5 py-1 text-xs rounded-md border transition-colors cursor-pointer ${
+                    subFaction === sf
+                      ? 'bg-sky-500/20 border-sky-500/70 text-sky-200 font-medium'
+                      : 'bg-[#0A0F1A] border-[#1E2B3E] text-[#94A3B8] hover:text-[#E6EDF5]'
+                  }`}
+                >
+                  {sf} <span className="font-mono text-[10px] opacity-75">({cnt})</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#1E2B3E]">
+            <div className="flex flex-wrap items-center gap-2">
+              {(
+                [
+                  [
+                    'onlyUndefeated',
+                    'Nur ungeschlagene Listen (0 Niederlagen)',
+                    'Zeigt nur Listen von Spielern, die das gesamte Turnier ohne Niederlage beendet haben.',
+                  ],
+                  [
+                    'onlyTopCut',
+                    'Nur Top-Cut (Top 20 %)',
+                    'Zeigt nur Listen der besten 20 % jedes Turniers (Top 3 bis Top 8 je nach Turniergröße) bzw. explizite Top-Cut-Brackets.',
+                  ],
+                  [
+                    'excludeMirrors',
+                    'Spiegelmatches ausschließen',
+                    'Ignoriert Spiele derselben Fraktion gegeneinander, damit die Winrate nicht künstlich Richtung 50 % gezogen wird.',
+                  ],
+                ] as Array<[keyof typeof filter, string, string]>
+              ).map(([key, label, hint]) => {
+                const active = Boolean(filter[key]);
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    title={hint}
+                    onClick={() => setFilter({ ...filter, [key]: !active })}
+                    className={`px-2.5 py-1 text-xs rounded-md border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-amber-500/20 border-amber-500/70 text-amber-200 font-medium'
+                        : 'bg-[#0A0F1A] border-[#1E2B3E] text-[#94A3B8] hover:text-[#E6EDF5]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </CollapsibleSection>
 
       {/* TAB 1: Usage & Win-Delta */}
       {subTab === 'units' && (

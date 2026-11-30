@@ -2,6 +2,7 @@ import {
   binomialDist,
   compoundDist,
   constDist,
+  convolveDist,
   Dist,
   distStats,
   parseDiceExpr,
@@ -107,6 +108,12 @@ export interface WeaponBreakdown {
   lethalUsed: boolean | null;
 }
 
+export interface WeaponEvalBatch {
+  weapons: WeaponProfile[];
+  mods?: Modifiers;
+  ctx?: CombatContext;
+}
+
 export interface CrunchResult {
   expectedAttacks: number;
   expectedHits: number;
@@ -119,6 +126,7 @@ export interface CrunchResult {
   killDistribution: number[]; // index k = P(models_killed === k)
   wipeProbability: number;
   weaponBreakdowns: WeaponBreakdown[];
+  finalState?: Float64Array;
 }
 
 export const EMPTY_MODS: Modifiers = {
@@ -416,12 +424,31 @@ export function computeWoundProbs(
   return { pNormalWound, pCritWound, woundNeed, effectiveWoundMod };
 }
 
+function resolveKeywordDiceDist(kws: WeaponKeyword[], name: string): Dist | null {
+  let bestDist: Dist | null = null;
+  let bestMean = -1;
+  for (const kw of getKwList(kws, name)) {
+    const expr =
+      kw.arg && kw.arg.trim()
+        ? kw.arg.trim()
+        : kw.num !== null && kw.num !== undefined
+        ? String(kw.num)
+        : '1';
+    const parsed = parseDiceExpr(expr);
+    if (parsed.valid && parsed.mean > bestMean) {
+      bestMean = parsed.mean;
+      bestDist = parsed.dist;
+    }
+  }
+  return bestDist;
+}
+
 /**
  * Effective single-wound damage distribution after Melta, dmg_mod, Damage Reduction (min 1), and FNP.
  */
 function buildEffectiveDamageDist(
   baseDamage: Dist,
-  meltaBonus: number,
+  meltaDist: Dist | null,
   dmgMod: number,
   damageReduction: number,
   halveDamage: boolean,
@@ -429,14 +456,22 @@ function buildEffectiveDamageDist(
   applyDr: boolean,
   rules: RulesConfig
 ): Dist {
-  // Step 1: exact 40k modifier order: halve (rounding up) first, then add/subtract, then clamp to DAMAGE_MIN
-  const preFnp: Dist = {};
-  const delta = meltaBonus + dmgMod - (applyDr ? damageReduction : 0);
+  // Step 1: exact 40k modifier order: halve (rounding up) first, then Melta, then add/subtract, then clamp to DAMAGE_MIN
+  const halvedDist: Dist = {};
   for (const [dStr, p] of Object.entries(baseDamage)) {
     if (p <= 1e-15) continue;
     const baseVal = Number(dStr);
     const afterHalve = applyDr && halveDamage ? Math.ceil(baseVal / 2) : baseVal;
-    const val = Math.max(rules.DAMAGE_MIN, afterHalve + delta);
+    halvedDist[afterHalve] = (halvedDist[afterHalve] ?? 0) + p;
+  }
+
+  const withMelta = meltaDist ? convolveDist(halvedDist, meltaDist, 250) : halvedDist;
+
+  const preFnp: Dist = {};
+  const delta = dmgMod - (applyDr ? damageReduction : 0);
+  for (const [dStr, p] of Object.entries(withMelta)) {
+    if (p <= 1e-15) continue;
+    const val = Math.max(rules.DAMAGE_MIN, Number(dStr) + delta);
     preFnp[val] = (preFnp[val] ?? 0) + p;
   }
 
@@ -775,34 +810,32 @@ function evaluateSingleWeaponVariant(
   const M = Math.max(1, target.models);
   const W = Math.max(1, target.w);
 
-  // 1. Attacks per weapon + Blast X / Cleave X / Rapid Fire X
-  let bonusAttacksPerWeapon = 0;
+  // 1. Attacks per weapon + Blast X / Cleave X / Rapid Fire X (supports dice expressions like Rapid Fire D6+3)
+  let singleWeaponAttacks: Dist = weapon.attacks;
+  const attackCap = rules.MAX_MARKOV_WOUNDS * 2;
+  const modelBrackets = Math.floor(M / 5);
   if (!weapon.melee) {
-    const blasts = getKwList(weapon.kws, 'blast');
-    if (blasts.length > 0) {
-      const blastX = Math.max(...blasts.map((b) => b.num ?? 1));
-      bonusAttacksPerWeapon += blastX * Math.floor(M / 5);
-    }
-    if (ctx.half_range) {
-      const rfs = getKwList(weapon.kws, 'rapid fire');
-      if (rfs.length > 0) {
-        const rfX = Math.max(...rfs.map((r) => r.num ?? 1));
-        bonusAttacksPerWeapon += rfX;
+    if (modelBrackets > 0) {
+      const blastDist = resolveKeywordDiceDist(weapon.kws, 'blast');
+      if (blastDist) {
+        const totalBlast = repeatDist(blastDist, modelBrackets, attackCap);
+        singleWeaponAttacks = convolveDist(singleWeaponAttacks, totalBlast, attackCap);
       }
     }
-  } else if (ctx.all_attacks_same_unit) {
-    const cleaves = getKwList(weapon.kws, 'cleave');
-    if (cleaves.length > 0) {
-      const cleaveX = Math.max(...cleaves.map((c) => c.num ?? 1));
-      bonusAttacksPerWeapon += cleaveX * Math.floor(M / 5);
+    if (ctx.half_range) {
+      const rfDist = resolveKeywordDiceDist(weapon.kws, 'rapid fire');
+      if (rfDist) {
+        singleWeaponAttacks = convolveDist(singleWeaponAttacks, rfDist, attackCap);
+      }
+    }
+  } else if (ctx.all_attacks_same_unit && modelBrackets > 0) {
+    const cleaveDist = resolveKeywordDiceDist(weapon.kws, 'cleave');
+    if (cleaveDist) {
+      const totalCleave = repeatDist(cleaveDist, modelBrackets, attackCap);
+      singleWeaponAttacks = convolveDist(singleWeaponAttacks, totalCleave, attackCap);
     }
   }
-
-  const singleWeaponAttacks =
-    bonusAttacksPerWeapon > 0
-      ? shiftDist(weapon.attacks, bonusAttacksPerWeapon, 0)
-      : weapon.attacks;
-  const totalAttacksDist = repeatDist(singleWeaponAttacks, weapon.count, rules.MAX_MARKOV_WOUNDS * 2);
+  const totalAttacksDist = repeatDist(singleWeaponAttacks, weapon.count, attackCap);
   const expectedAttacks = distStats(totalAttacksDist).mean;
 
   // 2. Hit probabilities
@@ -844,17 +877,11 @@ function evaluateSingleWeaponVariant(
   const pUnsaved = 1 - pSave;
 
   // 5. Effective single-wound damage distributions
-  let meltaBonus = 0;
-  if (ctx.half_range) {
-    const meltas = getKwList(weapon.kws, 'melta');
-    if (meltas.length > 0) {
-      meltaBonus = Math.max(...meltas.map((m) => m.num ?? 1));
-    }
-  }
+  const meltaDist = ctx.half_range ? resolveKeywordDiceDist(weapon.kws, 'melta') : null;
 
   const effNormDmgDist = buildEffectiveDamageDist(
     weapon.damage,
-    meltaBonus,
+    meltaDist,
     mods.dmg_mod,
     target.damage_reduction ?? 0,
     Boolean(target.halve_damage),
@@ -865,7 +892,7 @@ function evaluateSingleWeaponVariant(
 
   const effDevDmgDist = buildEffectiveDamageDist(
     weapon.damage,
-    meltaBonus,
+    meltaDist,
     mods.dmg_mod,
     target.damage_reduction ?? 0,
     Boolean(target.halve_damage),
@@ -1021,82 +1048,86 @@ function evaluateSingleWeaponVariant(
       effectiveWoundNeed: woundNeed,
       effectiveWoundMod,
       effectiveSaveChance: pSave,
-      lethalUsed: hasKw(weapon.kws, 'lethal hits') || mods.add_lethal ? useLethal : null,
+      lethalUsed: hasKwForTarget(weapon.kws, 'lethal hits', target.keywords) || mods.add_lethal ? useLethal : null,
     },
   };
 }
 
 /**
- * Main deterministic Mathhammer entry point.
- * Evaluates a list of weapons sequentially against a target, carrying forward
- * the exact target wound/model state distribution (default order: highest expected damage first).
+ * Evaluates multiple weapon batches sequentially against a single target Markov state,
+ * preserving exact partial-wound carryover across phases or attached leaders.
  */
-export function crunch(
-  weapons: WeaponProfile[],
+export function crunchBatches(
+  batches: WeaponEvalBatch[],
   target: TargetProfile,
-  mods: Modifiers = EMPTY_MODS,
-  ctx: CombatContext = DEFAULT_CTX,
   rules: RulesConfig = DEFAULT_11TH_RULES,
-  preserveOrder = false
+  preserveOrder = false,
+  initialState?: Float64Array
 ): CrunchResult {
   const M = Math.max(1, target.models);
   const W = Math.max(1, target.w);
 
-  const activeWeapons = weapons.filter((w) => w.count > 0);
-  const orderedWeapons = preserveOrder
-    ? activeWeapons
-    : [...activeWeapons].sort((a, b) => distStats(b.damage).mean - distStats(a.damage).mean);
-
-  let state: Float64Array = createInitialTargetState(M, W);
+  let state: Float64Array = initialState
+    ? new Float64Array(initialState)
+    : createInitialTargetState(M, W);
   const breakdowns: WeaponBreakdown[] = [];
 
-  for (const weapon of orderedWeapons) {
-    const hasLethal = hasKwForTarget(weapon.kws, 'lethal hits', target.keywords) || mods.add_lethal;
+  for (const batch of batches) {
+    const mods = batch.mods ?? EMPTY_MODS;
+    const ctx = batch.ctx ?? DEFAULT_CTX;
+    const activeWeapons = batch.weapons.filter((w) => w.count > 0);
+    const orderedWeapons = preserveOrder
+      ? activeWeapons
+      : [...activeWeapons].sort((a, b) => distStats(b.damage).mean - distStats(a.damage).mean);
 
-    if (hasLethal && rules.LETHAL_HITS_OPTIONAL) {
-      const withLethal = evaluateSingleWeaponVariant(
-        weapon,
-        target,
-        mods,
-        ctx,
-        rules,
-        state,
-        true
-      );
-      const withoutLethal = evaluateSingleWeaponVariant(
-        weapon,
-        target,
-        mods,
-        ctx,
-        rules,
-        state,
-        false
-      );
+    for (const weapon of orderedWeapons) {
+      const hasLethal = hasKwForTarget(weapon.kws, 'lethal hits', target.keywords) || mods.add_lethal;
 
-      const chooseLethal =
-        withLethal.breakdown.expectedModelsKilled >
-          withoutLethal.breakdown.expectedModelsKilled + 1e-9 ||
-        (Math.abs(
-          withLethal.breakdown.expectedModelsKilled -
-            withoutLethal.breakdown.expectedModelsKilled
-        ) <= 1e-9 &&
-          withLethal.breakdown.expectedDamage >= withoutLethal.breakdown.expectedDamage);
+      if (hasLethal && rules.LETHAL_HITS_OPTIONAL) {
+        const withLethal = evaluateSingleWeaponVariant(
+          weapon,
+          target,
+          mods,
+          ctx,
+          rules,
+          state,
+          true
+        );
+        const withoutLethal = evaluateSingleWeaponVariant(
+          weapon,
+          target,
+          mods,
+          ctx,
+          rules,
+          state,
+          false
+        );
 
-      const chosen = chooseLethal ? withLethal : withoutLethal;
-      state = chosen.nextState;
-      breakdowns.push(chosen.breakdown);
-    } else {
-      const evaluated = evaluateSingleWeaponVariant(
-        weapon,
-        target,
-        mods,
-        ctx,
-        rules,
-        state,
-        hasLethal
-      );
-      state = evaluated.nextState;
-      breakdowns.push(evaluated.breakdown);
+        const chooseLethal =
+          withLethal.breakdown.expectedModelsKilled >
+            withoutLethal.breakdown.expectedModelsKilled + 1e-9 ||
+          (Math.abs(
+            withLethal.breakdown.expectedModelsKilled -
+              withoutLethal.breakdown.expectedModelsKilled
+          ) <= 1e-9 &&
+            withLethal.breakdown.expectedDamage >= withoutLethal.breakdown.expectedDamage);
+
+        const chosen = chooseLethal ? withLethal : withoutLethal;
+        state = chosen.nextState;
+        breakdowns.push(chosen.breakdown);
+      } else {
+        const evaluated = evaluateSingleWeaponVariant(
+          weapon,
+          target,
+          mods,
+          ctx,
+          rules,
+          state,
+          hasLethal
+        );
+        state = evaluated.nextState;
+        breakdowns.push(evaluated.breakdown);
+      }
     }
   }
 
@@ -1122,5 +1153,22 @@ export function crunch(
     killDistribution: finalSummary.killDist,
     wipeProbability: finalSummary.killDist[M] ?? 0,
     weaponBreakdowns: breakdowns,
+    finalState: state,
   };
+}
+
+/**
+ * Main deterministic Mathhammer entry point.
+ * Evaluates a list of weapons sequentially against a target, carrying forward
+ * the exact target wound/model state distribution (default order: highest expected damage first).
+ */
+export function crunch(
+  weapons: WeaponProfile[],
+  target: TargetProfile,
+  mods: Modifiers = EMPTY_MODS,
+  ctx: CombatContext = DEFAULT_CTX,
+  rules: RulesConfig = DEFAULT_11TH_RULES,
+  preserveOrder = false
+): CrunchResult {
+  return crunchBatches([{ weapons, mods, ctx }], target, rules, preserveOrder);
 }
