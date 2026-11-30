@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  ArrowRight,
   BarChart3,
   BookOpen,
   Check,
@@ -33,6 +34,14 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { getActiveModifierChips } from './components/ModifierPanel';
 import { applyLocalOverrides, saveLocalManualWeights } from './lib/offlineStore';
 import { buildFactionMarkdownReport } from './lib/geminiExport';
+import { DraftListEntry } from './analytics/listCheck';
+import {
+  AddToListPayload,
+  addUnitToDraftList,
+  estimateDraftListPts,
+  loadSavedList,
+  saveDraftList,
+} from './lib/draftListStore';
 
 type NavTab = 'ranking' | 'unit' | 'meta' | 'mispricing' | 'listcheck' | 'datacare' | 'sources';
 
@@ -86,6 +95,72 @@ export default function App() {
   const [rules, setRules] = useState<RulesConfig>({ ...DEFAULT_11TH_RULES });
   const [rankingViewState, setRankingViewState] = useState<RankingViewState>(
     DEFAULT_RANKING_VIEW_STATE
+  );
+
+  const [draftState, setDraftState] = useState<{ factionId: string; entries: DraftListEntry[] }>(
+    () => ({
+      factionId: 'SM',
+      entries: loadSavedList('SM'),
+    })
+  );
+  const [listToast, setListToast] = useState<{ label: string; totalPts: number } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setDraftState({
+      factionId: activeFactionId,
+      entries: loadSavedList(activeFactionId),
+    });
+  }, [activeFactionId]);
+
+  useEffect(() => {
+    if (draftState.factionId === activeFactionId) {
+      saveDraftList(draftState.factionId, draftState.entries);
+    }
+  }, [draftState, activeFactionId]);
+
+  const draftEntries = useMemo(
+    () => (draftState.factionId === activeFactionId ? draftState.entries : []),
+    [draftState, activeFactionId]
+  );
+
+  const setDraftEntries = useCallback(
+    (updater: React.SetStateAction<DraftListEntry[]>) => {
+      setDraftState((prev) => {
+        const base = prev.factionId === activeFactionId ? prev.entries : loadSavedList(activeFactionId);
+        const next = typeof updater === 'function' ? updater(base) : updater;
+        return { factionId: activeFactionId, entries: next };
+      });
+    },
+    [activeFactionId]
+  );
+
+  const draftSummary = useMemo(
+    () => estimateDraftListPts(draftEntries, data?.datasheets ?? []),
+    [draftEntries, data?.datasheets]
+  );
+
+  const handleAddToList = useCallback(
+    (payload: AddToListPayload) => {
+      const dsList = data?.datasheets ?? [];
+      const currentBase =
+        draftState.factionId === activeFactionId ? draftState.entries : loadSavedList(activeFactionId);
+      const nextEntries = addUnitToDraftList(currentBase, payload);
+      setDraftState({ factionId: activeFactionId, entries: nextEntries });
+      const nextSummary = estimateDraftListPts(nextEntries, dsList);
+      const fallbackName = dsList.find((d) => d.id === payload.datasheetId)?.name ?? 'Einheit';
+      setListToast({
+        label: payload.displayName || fallbackName,
+        totalPts: nextSummary.totalPts,
+      });
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      toastTimerRef.current = window.setTimeout(() => {
+        setListToast(null);
+      }, 3200);
+    },
+    [activeFactionId, data?.datasheets, draftState]
   );
 
   const handleUpdateRankingViewState = useCallback((patch: Partial<RankingViewState>) => {
@@ -268,6 +343,11 @@ export default function App() {
                     <Icon className="w-4 h-4 shrink-0" />
                     <span className="truncate">{item.label}</span>
                   </span>
+                  {item.id === 'listcheck' && draftSummary.activations > 0 && (
+                    <span className="font-mono text-[11px] px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 tabular-nums shrink-0">
+                      {draftSummary.totalPts} Pkt
+                    </span>
+                  )}
                   {item.id === 'datacare' && openAttentionCount > 0 && (
                     <span className="font-mono text-xs text-amber-400 tabular-nums shrink-0">
                       {openAttentionCount}
@@ -380,6 +460,18 @@ export default function App() {
                 {activeFactionName}
               </span>
             </div>
+
+            {draftSummary.activations > 0 && activeTab !== 'listcheck' && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('listcheck')}
+                title="Zur aktuellen Armeeliste wechseln"
+                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#162235] border border-amber-500/35 text-[11px] font-medium text-amber-200 hover:border-amber-400 transition-colors shrink-0 cursor-pointer"
+              >
+                <ClipboardCheck className="w-3 h-3 text-amber-400" />
+                <span className="font-mono tabular-nums">Liste: {draftSummary.totalPts} Pkt</span>
+              </button>
+            )}
 
             {activeModifierChips.length > 0 && (
               <div
@@ -502,6 +594,7 @@ export default function App() {
                   onChangeMods={setMods}
                   onChangeCtx={setCtx}
                   onSelectUnit={handleSelectUnit}
+                  onAddToList={handleAddToList}
                   onSaveManualWeights={handleSaveManualWeights}
                 />
               )}
@@ -531,6 +624,7 @@ export default function App() {
                     setSelectedUnitVariantLabel(undefined);
                     setSelectedUnitLeaderId(null);
                   }}
+                  onAddToList={handleAddToList}
                   onBackToRanking={() => setActiveTab('ranking')}
                   onRefresh={() => loadBootstrap(selectedSnapshot)}
                   isStaticMode={isStaticMode}
@@ -567,6 +661,7 @@ export default function App() {
                   games={data.games}
                   rules={rules}
                   onSelectUnit={handleSelectUnit}
+                  onAddToList={handleAddToList}
                 />
               )}
 
@@ -585,6 +680,8 @@ export default function App() {
                   mods={mods}
                   ctx={ctx}
                   rules={rules}
+                  entries={draftEntries}
+                  onChangeEntries={setDraftEntries}
                   initialSubFactions={
                     activeFactionId === 'SM' ? rankingViewState.selectedSubFactions : undefined
                   }
@@ -630,11 +727,18 @@ export default function App() {
                 key={id}
                 type="button"
                 onClick={() => setActiveTab(id)}
-                className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
+                className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
                   active ? 'text-amber-300' : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
                 }`}
               >
-                <Icon className="w-4 h-4" />
+                <span className="relative">
+                  <Icon className="w-4 h-4" />
+                  {id === 'listcheck' && draftSummary.activations > 0 && (
+                    <span className="absolute -top-1 -right-2 min-w-[14px] h-3.5 px-1 rounded-full bg-amber-500 text-[#0A0F1A] font-mono text-[9px] font-bold flex items-center justify-center">
+                      {draftSummary.activations}
+                    </span>
+                  )}
+                </span>
                 <span className="truncate max-w-full px-1">{item.shortLabel}</span>
               </button>
             );
@@ -653,6 +757,33 @@ export default function App() {
           </button>
         </div>
       </nav>
+
+      {listToast && (
+        <div className="fixed bottom-16 lg:bottom-5 right-3 sm:right-5 z-50 max-w-sm bg-[#101826] border border-emerald-500/45 rounded-xl px-3.5 py-2.5 shadow-2xl flex items-center gap-3 animate-slide-in-up">
+          <span className="w-6 h-6 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
+            <Check className="w-3.5 h-3.5" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-medium text-[#E6EDF5] truncate">
+              {listToast.label} hinzugefügt
+            </div>
+            <div className="text-[11px] font-mono text-[#8C9DB5] tabular-nums">
+              Liste: {listToast.totalPts} Pkt
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setListToast(null);
+              setActiveTab('listcheck');
+            }}
+            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-lg bg-amber-500 hover:bg-amber-400 text-[#0A0F1A] transition-colors cursor-pointer shrink-0"
+          >
+            <span>Zur Liste</span>
+            <ArrowRight className="w-3 h-3" />
+          </button>
+        </div>
+      )}
 
       <OfflineIndicator />
     </div>

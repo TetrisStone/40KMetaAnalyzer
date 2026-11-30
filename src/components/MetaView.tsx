@@ -170,6 +170,11 @@ export const MetaView: React.FC<MetaViewProps> = ({
     (activeSubFaction !== 'ALL' ? 1 : 0) +
     (filter.minPlayers !== 16 || filter.minRounds !== 3 || filter.minListCoverage !== 0.7 ? 1 : 0);
 
+  const maxUsageRate = useMemo(
+    () => Math.max(...meta.unitRows.map((r) => r.usageRate), 0.01),
+    [meta.unitRows]
+  );
+
   return (
     <div className="space-y-4">
       {/* Sub-Navigation at Top */}
@@ -448,8 +453,16 @@ export const MetaView: React.FC<MetaViewProps> = ({
                               {row.name}
                             </button>
                           </td>
-                          <td className="py-2 px-3 text-right font-mono tabular-nums text-[#E6EDF5] font-medium">
-                            {(row.usageRate * 100).toFixed(1)} %
+                          <td className="py-2 px-3 text-right font-mono tabular-nums text-[#E6EDF5] font-medium min-w-[84px]">
+                            <div>{(row.usageRate * 100).toFixed(1)} %</div>
+                            <div className="mt-1 h-1 w-full bg-[#0A0F1A] rounded-full overflow-hidden">
+                              <div
+                                className="h-full rounded-full bg-amber-400/75"
+                                style={{
+                                  width: `${Math.max(4, Math.min(100, Math.round((row.usageRate / maxUsageRate) * 100)))}%`,
+                                }}
+                              />
+                            </div>
                           </td>
                           <td className="py-2 px-2 text-right font-mono tabular-nums text-[#94A3B8]">
                             {row.avgCountWhenTaken.toFixed(2)}

@@ -51,6 +51,7 @@ import { DatasheetAbility, DatasheetFull, TargetArchetype, UnitVariant } from '.
 import { ModifierPanel } from './ModifierPanel';
 import { CollapsibleSection } from './CollapsibleSection';
 import { deleteLocalVariant, saveLocalVariant } from '../lib/offlineStore';
+import { AddToListPayload } from '../lib/draftListStore';
 
 interface UnitDetailViewProps {
   datasheet: DatasheetFull;
@@ -71,6 +72,7 @@ interface UnitDetailViewProps {
   onBackToRanking: () => void;
   onRefresh: () => Promise<void> | void;
   isStaticMode?: boolean;
+  onAddToList?: (payload: AddToListPayload) => void;
 }
 
 export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
@@ -92,8 +94,10 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
   onBackToRanking,
   onRefresh,
   isStaticMode = false,
+  onAddToList,
 }) => {
   const [weaponMode, setWeaponMode] = useState<WeaponModeFilter>('both');
+  const [justAdded, setJustAdded] = useState(false);
   const [targetType, setTargetType] = useState<'archetype' | 'datasheet'>('archetype');
   const [selectedArchId, setSelectedArchId] = useState<string>(archetypes[2]?.id ?? archetypes[0]?.id ?? '');
   const [selectedTargetDsId, setSelectedTargetDsId] = useState<string>(allDatasheets[0]?.id ?? '');
@@ -774,6 +778,42 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {onAddToList && (
+              <button
+                type="button"
+                onClick={() => {
+                  onAddToList({
+                    datasheetId: datasheet.id,
+                    unitSize: resolvedLoadout.unitSize,
+                    variantLabel: activeVariantBanner || undefined,
+                    leaderId: attachedLeaderDs?.id ?? null,
+                    displayName: attachedLeaderDs
+                      ? `${datasheet.name} + ${attachedLeaderDs.name}`
+                      : datasheet.name,
+                  });
+                  setJustAdded(true);
+                  window.setTimeout(() => setJustAdded(false), 1200);
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors cursor-pointer ${
+                  justAdded
+                    ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                    : 'bg-amber-500 hover:bg-amber-400 border-amber-400 text-[#0A0F1A]'
+                }`}
+              >
+                {justAdded ? (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    Hinzugefügt
+                  </>
+                ) : (
+                  <>
+                    <Plus className="w-3.5 h-3.5" />
+                    In Liste ({combinedTotalPts} Pkt)
+                  </>
+                )}
+              </button>
+            )}
+
             {validCosts.length > 1 && (
               <div className="inline-flex bg-[#0B111B] p-1 rounded-md border border-[#1F2A3C]">
                 {validCosts.map((c) => (

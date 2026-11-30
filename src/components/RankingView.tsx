@@ -4,9 +4,10 @@ import {
   ArrowUp,
   ArrowUpDown,
   Check,
-  ChevronDown,
   ChevronRight,
   Info,
+  Plus,
+  RotateCcw,
   Save,
   Search,
   SlidersHorizontal,
@@ -14,7 +15,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { CombatContext, Modifiers, WeaponProfile } from '../engine/crunch';
+import { CombatContext, DEFAULT_CTX, EMPTY_MODS, Modifiers, WeaponProfile } from '../engine/crunch';
 import { RulesConfig } from '../engine/rules';
 import {
   AbilityMode,
@@ -33,7 +34,9 @@ import {
   WeightingMode,
 } from '../analytics/mathhammer';
 import { DatasheetFull, ListUnit, LoadoutSource, TargetArchetype } from '../types/domain';
+import { AddToListPayload } from '../lib/draftListStore';
 import { getActiveModifierChips, ModifierPanel } from './ModifierPanel';
+import { SlideOverDrawer } from './SlideOverDrawer';
 
 export type RankingDirection = 'offense' | 'defense' | 'combined';
 
@@ -112,6 +115,7 @@ interface RankingViewProps {
     initialLeaderId?: string | null
   ) => void;
   onSaveManualWeights: (weights: Record<string, number>) => Promise<void>;
+  onAddToList?: (payload: AddToListPayload) => void;
 }
 
 const KEYWORD_GROUPS = ['Infantry', 'Monster', 'Vehicle', 'Mounted', 'Character', 'Beast', 'Fly'];
@@ -162,6 +166,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
   onChangeCtx,
   onSelectUnit,
   onSaveManualWeights,
+  onAddToList,
 }) => {
   const {
     direction,
@@ -198,6 +203,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
   const [showReadingGuide, setShowReadingGuide] = useState(false);
   const [leaderPickerUnitId, setLeaderPickerUnitId] = useState<string | null>(null);
   const [leaderPickerQuery, setLeaderPickerQuery] = useState('');
+  const [justAddedRowId, setJustAddedRowId] = useState<string | null>(null);
 
   const dsById = useMemo(
     () => new Map(allDatasheets.map((d) => [d.id, d])),
@@ -661,12 +667,230 @@ export const RankingView: React.FC<RankingViewProps> = ({
     showVariants,
   ]);
 
+  const rolePresets = useMemo(() => {
+    const tankArch =
+      archetypes.find((a) => a.t >= 11 && a.keywords.some((k) => /vehicle|monster/i.test(k))) ??
+      archetypes.find((a) => a.t >= 10);
+    const termArch =
+      archetypes.find((a) => a.t >= 5 && a.t <= 7 && (a.sv <= 2 || (a.inv != null && a.inv <= 4))) ??
+      archetypes.find((a) => a.w >= 3 && a.sv <= 2);
+    const hordeArch =
+      archetypes.find((a) => a.t <= 4 && a.w === 1 && a.sv >= 5) ??
+      archetypes.find((a) => a.t <= 4 && a.w === 1);
+
+    return [
+      {
+        id: 'allrounder',
+        label: 'Allrounder',
+        hint: 'Ausgewogener Gesamtwert (Schaden + Haltbarkeit + M + OC)',
+        patch: {
+          direction: 'combined' as RankingDirection,
+          metricScale: 'per_pt' as const,
+          offenseWeight: 0.4,
+          defenseWeight: 0.35,
+          moveWeight: 0.15,
+          ocWeight: 0.1,
+          scope: 'all' as TargetScopeMode,
+          weighting: 'meta' as WeightingMode,
+          sortCol: 'primary',
+          sortAsc: false,
+        },
+      },
+      {
+        id: 'damage',
+        label: 'Bester Schaden',
+        hint: 'Maximale Offensiv-Effizienz gegen alle Meta-Ziele',
+        patch: {
+          direction: 'offense' as RankingDirection,
+          metricScale: 'per_pt' as const,
+          scope: 'all' as TargetScopeMode,
+          weighting: 'meta' as WeightingMode,
+          sortCol: 'primary',
+          sortAsc: false,
+        },
+      },
+      {
+        id: 'antitank',
+        label: 'Anti-Tank (T12)',
+        hint: tankArch ? `Schaden gegen ${tankArch.label}` : 'Schaden gegen Vehicles',
+        patch: {
+          direction: 'offense' as RankingDirection,
+          metricScale: 'per_pt' as const,
+          scope: (tankArch ? 'archetype' : 'keyword') as TargetScopeMode,
+          selectedArchetypeId: tankArch?.id ?? selectedArchetypeId,
+          selectedKeyword: tankArch ? selectedKeyword : 'Vehicle',
+          sortCol: 'primary',
+          sortAsc: false,
+        },
+      },
+      {
+        id: 'antiterm',
+        label: 'Anti-Terminator',
+        hint: termArch ? `Schaden gegen ${termArch.label}` : 'Schaden gegen Elite-Infanterie',
+        patch: {
+          direction: 'offense' as RankingDirection,
+          metricScale: 'per_pt' as const,
+          scope: (termArch ? 'archetype' : 'keyword') as TargetScopeMode,
+          selectedArchetypeId: termArch?.id ?? selectedArchetypeId,
+          selectedKeyword: termArch ? selectedKeyword : 'Infantry',
+          sortCol: 'primary',
+          sortAsc: false,
+        },
+      },
+      {
+        id: 'antihorde',
+        label: 'Anti-Horde',
+        hint: hordeArch ? `Schaden gegen ${hordeArch.label}` : 'Schaden gegen Infanterie-Masse',
+        patch: {
+          direction: 'offense' as RankingDirection,
+          metricScale: 'per_pt' as const,
+          scope: (hordeArch ? 'archetype' : 'keyword') as TargetScopeMode,
+          selectedArchetypeId: hordeArch?.id ?? selectedArchetypeId,
+          selectedKeyword: hordeArch ? selectedKeyword : 'Infantry',
+          sortCol: 'primary',
+          sortAsc: false,
+        },
+      },
+      {
+        id: 'tank',
+        label: 'Primary-Tank',
+        hint: 'Höchste Haltbarkeit pro Punkt für Primary-Marker',
+        patch: {
+          direction: 'defense' as RankingDirection,
+          metricScale: 'per_pt' as const,
+          refAttackerId: 'all',
+          sortCol: 'primary',
+          sortAsc: false,
+        },
+      },
+      {
+        id: 'utility',
+        label: 'Scoring & Utility',
+        hint: 'Bewegung, OC und Standfestigkeit für Secondaries & Screening',
+        patch: {
+          direction: 'combined' as RankingDirection,
+          metricScale: 'per_pt' as const,
+          offenseWeight: 0.15,
+          defenseWeight: 0.35,
+          moveWeight: 0.25,
+          ocWeight: 0.25,
+          scope: 'all' as TargetScopeMode,
+          weighting: 'meta' as WeightingMode,
+          sortCol: 'primary',
+          sortAsc: false,
+        },
+      },
+    ];
+  }, [archetypes, selectedArchetypeId, selectedKeyword]);
+
+  const activePresetId = useMemo(() => {
+    for (const p of rolePresets) {
+      const pt = p.patch;
+      if (pt.direction !== direction || pt.metricScale !== metricScale) continue;
+      if (p.id === 'allrounder') {
+        if (
+          scope === 'all' &&
+          weighting === 'meta' &&
+          Math.abs(offenseWeight - 0.4) < 0.01 &&
+          Math.abs(moveWeight - 0.15) < 0.01 &&
+          Math.abs(ocWeight - 0.1) < 0.01
+        ) {
+          return p.id;
+        }
+      } else if (p.id === 'utility') {
+        if (Math.abs(offenseWeight - 0.15) < 0.01 && Math.abs(moveWeight - 0.25) < 0.01) {
+          return p.id;
+        }
+      } else if (p.id === 'damage') {
+        if (scope === 'all' && weighting === 'meta') return p.id;
+      } else if (p.id === 'tank') {
+        if (refAttackerId === 'all') return p.id;
+      } else if (pt.scope === scope) {
+        if (pt.scope === 'archetype' && pt.selectedArchetypeId === selectedArchetypeId) return p.id;
+        if (pt.scope === 'keyword' && pt.selectedKeyword === selectedKeyword) return p.id;
+      }
+    }
+    return null;
+  }, [
+    rolePresets,
+    direction,
+    metricScale,
+    scope,
+    weighting,
+    offenseWeight,
+    moveWeight,
+    ocWeight,
+    refAttackerId,
+    selectedArchetypeId,
+    selectedKeyword,
+  ]);
+
+  const maxPrimaryVal = useMemo(() => {
+    let max = 0;
+    for (const r of sortedRows) {
+      if (direction !== 'defense' && !r.hasKnownLoadout) continue;
+      const val =
+        direction === 'offense'
+          ? metricScale === 'per_pt'
+            ? r.efficiency
+            : r.expectedDamage
+          : direction === 'combined'
+          ? computeCombinedMod(r)
+          : metricScale === 'per_pt'
+          ? r.durabilityPerPt
+          : r.durabilityPtsToKill;
+      if (val > max) max = val;
+    }
+    return max;
+  }, [sortedRows, direction, metricScale, weightNorm]);
+
+  const handleQuickAddRow = (e: React.MouseEvent, row: UnitRankingRow) => {
+    e.stopPropagation();
+    if (!onAddToList) return;
+    onAddToList({
+      datasheetId: row.datasheetId,
+      unitSize: row.unitSize,
+      variantLabel: row.variantLabel || undefined,
+      leaderId: row.leaderId ?? null,
+      displayName: row.leaderName ? `${row.name} + ${row.leaderName}` : row.name,
+    });
+    setJustAddedRowId(row.rowId);
+    window.setTimeout(() => {
+      setJustAddedRowId((prev) => (prev === row.rowId ? null : prev));
+    }, 1200);
+  };
+
   return (
     <div className="space-y-4">
-      {/* Primary Compact Toolbar + Progressive Filter Drawer */}
+      {/* Compact Command Bar: 1-Click Role Presets + Main Controls + Slide-Over Drawers */}
       <div className="bg-[#101826] border border-[#1E2B3E] rounded-xl p-3 sm:p-4 space-y-3 shadow-sm">
+        {/* 1-Click Tactical Role Presets */}
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-[#6E8099] shrink-0 mr-1 hidden sm:inline">
+            Rollen-Fokus:
+          </span>
+          {rolePresets.map((preset) => {
+            const active = activePresetId === preset.id;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => onChangeViewState(preset.patch)}
+                title={preset.hint}
+                className={`px-2.5 py-1 text-xs rounded-full border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  active
+                    ? 'bg-amber-500/20 border-amber-400/70 text-amber-200 font-semibold shadow-xs'
+                    : 'bg-[#0A0F1A] border-[#1E2B3E] text-[#94A3B8] hover:text-[#E6EDF5] hover:border-[#334663]'
+                }`}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+        </div>
+
         {/* Main Always-Visible Row */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-[#1A2434]">
           <div className="flex flex-wrap items-center gap-2">
             {/* Direction toggle: Offense vs Defense vs Combined */}
             <div className="inline-flex bg-[#0A0F1A] p-1 rounded-lg border border-[#1E2B3E]">
@@ -735,7 +959,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
 
           {/* Search + Drawer Toggles */}
           <div className="flex flex-wrap items-center gap-2 flex-1 sm:flex-initial justify-end">
-            <div className="relative flex-1 sm:w-56 sm:flex-initial min-w-[160px]">
+            <div className="relative flex-1 sm:w-56 sm:flex-initial min-w-[150px]">
               <Search className="w-3.5 h-3.5 text-[#6E8099] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
@@ -758,31 +982,26 @@ export const RankingView: React.FC<RankingViewProps> = ({
 
             <button
               type="button"
-              onClick={() => setShowFiltersPanel((v) => !v)}
+              onClick={() => setShowFiltersPanel(true)}
               aria-expanded={showFiltersPanel}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
-                showFiltersPanel
-                  ? 'bg-[#1B273A] border-amber-500/60 text-amber-200'
+                showFiltersPanel || activeFilterCount > 0
+                  ? 'bg-[#1B273A] border-amber-500/50 text-amber-200'
                   : 'bg-[#0A0F1A] border-[#253347] text-[#CBD5E1] hover:border-[#3B4E6B]'
               }`}
             >
               <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400" />
-              <span>Filter &amp; Optionen</span>
+              <span>Filter</span>
               {activeFilterCount > 0 && (
                 <span className="px-1.5 py-0.2 rounded-full bg-amber-500/20 text-amber-300 font-mono text-[10px]">
                   {activeFilterCount}
                 </span>
               )}
-              <ChevronDown
-                className={`w-3.5 h-3.5 text-[#8C9DB5] transition-transform ${
-                  showFiltersPanel ? 'rotate-180' : ''
-                }`}
-              />
             </button>
 
             <button
               type="button"
-              onClick={() => setShowModifierPanel((v) => !v)}
+              onClick={() => setShowModifierPanel(true)}
               aria-expanded={showModifierPanel}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
                 showModifierPanel || hasActiveMods
@@ -791,7 +1010,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
               }`}
             >
               <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-              <span>Modifikatoren</span>
+              <span>Buffs</span>
               {activeModifierChips.length > 0 && (
                 <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-[#0A0F1A] font-mono text-[10px] font-bold">
                   {activeModifierChips.length}
@@ -801,8 +1020,8 @@ export const RankingView: React.FC<RankingViewProps> = ({
           </div>
         </div>
 
-        {/* Compact Active-Filter Summary Strip (when drawer is closed) */}
-        {!showFiltersPanel && (
+        {/* Compact Active-Filter & Modifier Summary Strip */}
+        {(activeFilterCount > 0 || activeModifierChips.length > 0 || direction !== 'defense') && (
           <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[#1A2434] text-[11px]">
             {direction !== 'defense' && (
               <span className="px-2 py-0.5 rounded bg-[#0A0F1A] border border-[#1E2B3E] text-[#94A3B8]">
@@ -834,11 +1053,6 @@ export const RankingView: React.FC<RankingViewProps> = ({
                 {abilityMode === 'off' ? 'Aus' : abilityMode === 'passive' ? 'Immer aktiv' : 'Alle'}
               </strong>
             </span>
-            {direction !== 'defense' && showVariants && (
-              <span className="px-2 py-0.5 rounded bg-sky-500/10 border border-sky-500/30 text-sky-300">
-                + Varianten
-              </span>
-            )}
             {unitSizeMode !== 'min' && (
               <span className="px-2 py-0.5 rounded bg-[#0A0F1A] border border-[#1E2B3E] text-amber-300">
                 Größe: {unitSizeMode === 'max' ? 'Größte' : 'Alle'}
@@ -871,12 +1085,57 @@ export const RankingView: React.FC<RankingViewProps> = ({
                 <X className="w-3 h-3" />
               </button>
             ))}
+            {activeModifierChips.map((chip) => (
+              <button
+                key={chip}
+                type="button"
+                onClick={() => setShowModifierPanel(true)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/35 text-sky-200 hover:bg-sky-500/25 cursor-pointer"
+                title="Im Buff-Drawer anpassen"
+              >
+                <Sparkles className="w-2.5 h-2.5" />
+                {chip}
+              </button>
+            ))}
           </div>
         )}
+      </div>
 
-        {/* Expanded Progressive Filter & Options Drawer */}
-        {showFiltersPanel && (
-          <div className="pt-3 border-t border-[#1E2B3E] space-y-4">
+      {/* Filter & Optionen Slide-Over Drawer */}
+      <SlideOverDrawer
+        open={showFiltersPanel}
+        onClose={() => setShowFiltersPanel(false)}
+        title="Filter & Ranking-Optionen"
+        subtitle={`${sortedRows.length} angezeigte Einträge`}
+        footerText="Änderungen wirken sofort live"
+        headerActions={
+          activeFilterCount > 0 ? (
+            <button
+              type="button"
+              onClick={() =>
+                onChangeViewState({
+                  showVariants: true,
+                  abilityMode: 'passive',
+                  expandAllLeaders: false,
+                  selectedLeadersByUnit: {},
+                  weaponMode: 'both',
+                  unitSizeMode: 'min',
+                  refAttackerId: 'all',
+                  scope: 'all',
+                  weighting: 'meta',
+                  selectedUnitKeywords: [],
+                  selectedSubFactions: [],
+                })
+              }
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded-md border border-[#253347] bg-[#0A0F1A] text-[#94A3B8] hover:text-amber-300 hover:border-amber-500/40 cursor-pointer"
+            >
+              <RotateCcw className="w-3 h-3" />
+              Reset
+            </button>
+          ) : null
+        }
+      >
+        <div className="space-y-4">
             {/* Sub-block 1: Darstellung & Trupp-Optionen */}
             <div className="space-y-2">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-[#6E8099]">
@@ -1512,22 +1771,46 @@ export const RankingView: React.FC<RankingViewProps> = ({
                 </div>
               </div>
             )}
-          </div>
-        )}
-      </div>
+        </div>
+      </SlideOverDrawer>
 
-      {/* 11th Edition Modifier & Context Bar (only visible when opened or modifiers active) */}
-      {(showModifierPanel || hasActiveMods) && (
+      {/* 11th Edition Modifier & Context Slide-Over Drawer */}
+      <SlideOverDrawer
+        open={showModifierPanel}
+        onClose={() => setShowModifierPanel(false)}
+        title="11. Edition · Buffs & Kampf-Kontext"
+        subtitle="Vergleicht Ränge mit/ohne aktive Modifikatoren (Δ-Rang)"
+        footerText={
+          activeModifierChips.length > 0
+            ? `${activeModifierChips.length} Modifikator(en) aktiv`
+            : 'Keine Modifikatoren aktiv'
+        }
+        headerActions={
+          activeModifierChips.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => {
+                onChangeMods(EMPTY_MODS);
+                onChangeCtx(DEFAULT_CTX);
+              }}
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded-md border border-[#253347] bg-[#0A0F1A] text-[#94A3B8] hover:text-red-300 hover:border-red-500/40 cursor-pointer"
+            >
+              <RotateCcw className="w-3 h-3" />
+              Reset
+            </button>
+          ) : null
+        }
+      >
         <ModifierPanel
           mods={mods}
           ctx={ctx}
           rules={rules}
           onChangeMods={onChangeMods}
           onChangeCtx={onChangeCtx}
-          open={showModifierPanel}
-          onOpenChange={setShowModifierPanel}
+          open={true}
+          onOpenChange={() => {}}
         />
-      )}
+      </SlideOverDrawer>
 
       {/* High-Density Ranking Table */}
       <div className="bg-[#101826] border border-[#1E2B3E] rounded-xl overflow-hidden shadow-sm">
@@ -1623,7 +1906,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
           )}
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-[#1F2A3C] bg-[#0E1522] text-xs font-medium text-[#8C9DB5]">
@@ -1880,8 +2163,20 @@ export const RankingView: React.FC<RankingViewProps> = ({
                         : 'hover:bg-[#162033]'
                     }`}
                   >
-                    <td className="py-2 px-3 text-right font-mono tabular-nums text-xs text-[#8C9DB5]">
-                      {rank !== null ? `#${rank}` : '—'}
+                    <td className="py-2 px-3 text-right font-mono tabular-nums text-xs">
+                      <span
+                        className={
+                          rank === 1
+                            ? 'text-amber-300 font-bold'
+                            : rank === 2
+                            ? 'text-slate-200 font-semibold'
+                            : rank === 3
+                            ? 'text-amber-500 font-semibold'
+                            : 'text-[#8C9DB5]'
+                        }
+                      >
+                        {rank !== null ? `#${rank}` : '—'}
+                      </span>
                     </td>
 
                     {hasActiveMods && (
@@ -1957,7 +2252,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
                       </div>
                       {row.activeAbilityBadges.length > 0 && (
                         <div className="flex flex-wrap gap-1 mt-1">
-                          {row.activeAbilityBadges.slice(0, 3).map((b, i) => (
+                          {row.activeAbilityBadges.slice(0, 2).map((b, i) => (
                             <span
                               key={i}
                               className="text-[10px] px-1.5 py-0.2 rounded bg-amber-500/10 border border-amber-500/25 text-amber-200/90"
@@ -1965,17 +2260,13 @@ export const RankingView: React.FC<RankingViewProps> = ({
                               {b}
                             </span>
                           ))}
-                          {row.activeAbilityBadges.length > 3 && (
+                          {row.activeAbilityBadges.length > 2 && (
                             <span className="text-[10px] text-[#6E8099]">
-                              +{row.activeAbilityBadges.length - 3}
+                              +{row.activeAbilityBadges.length - 2}
                             </span>
                           )}
                         </div>
                       )}
-                      <div className="md:hidden text-[10px] font-mono tabular-nums text-[#7D8FA8] mt-0.5">
-                        M{row.m}&quot; · {getTotalOc(row)} OC
-                        {showFactionColumn ? ` · ${getRowFactionDisplay(row)}` : ''}
-                      </div>
                     </td>
 
                     {showFactionColumn && (
@@ -2014,22 +2305,40 @@ export const RankingView: React.FC<RankingViewProps> = ({
                       ) : null}
                     </td>
 
-                    <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-[#E6EDF5]">
-                      {disabled
-                        ? '—'
-                        : direction === 'offense'
-                        ? metricScale === 'per_pt'
-                          ? `${fmtDe(primaryVal * 100, 1)} %`
-                          : `${fmtDe(primaryVal, 2)} W`
-                        : direction === 'combined'
-                        ? metricScale === 'per_pt'
-                          ? `${fmtDe(primaryVal * 100, 1)}`
-                          : hasMoveOrOcWeight
-                          ? `${fmtDe(primaryVal, 1)}`
-                          : `${fmtDe(primaryVal, 0)} Pkt`
-                        : metricScale === 'per_pt'
-                        ? `${fmtDe(primaryVal, 2)}×`
-                        : `${fmtDe(primaryVal, 0)} Pkt`}
+                    <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-[#E6EDF5] min-w-[106px]">
+                      <div>
+                        {disabled
+                          ? '—'
+                          : direction === 'offense'
+                          ? metricScale === 'per_pt'
+                            ? `${fmtDe(primaryVal * 100, 1)} %`
+                            : `${fmtDe(primaryVal, 2)} W`
+                          : direction === 'combined'
+                          ? metricScale === 'per_pt'
+                            ? `${fmtDe(primaryVal * 100, 1)}`
+                            : hasMoveOrOcWeight
+                            ? `${fmtDe(primaryVal, 1)}`
+                            : `${fmtDe(primaryVal, 0)} Pkt`
+                          : metricScale === 'per_pt'
+                          ? `${fmtDe(primaryVal, 2)}×`
+                          : `${fmtDe(primaryVal, 0)} Pkt`}
+                      </div>
+                      {!disabled && maxPrimaryVal > 0 && (
+                        <div className="mt-1 h-1 w-full bg-[#0A0F1A] rounded-full overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${
+                              direction === 'defense'
+                                ? 'bg-sky-400/80'
+                                : direction === 'combined'
+                                ? 'bg-emerald-400/80'
+                                : 'bg-amber-400/85'
+                            }`}
+                            style={{
+                              width: `${Math.max(4, Math.min(100, Math.round((primaryVal / maxPrimaryVal) * 100)))}%`,
+                            }}
+                          />
+                        </div>
+                      )}
                     </td>
 
                     {hasActiveMods && (
@@ -2153,14 +2462,250 @@ export const RankingView: React.FC<RankingViewProps> = ({
                       )}
                     </td>
 
-                    <td className="py-2 px-2 text-right text-[#54647B]">
-                      <ChevronRight className="w-4 h-4 inline" />
+                    <td className="py-2 px-2 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        {onAddToList && (
+                          <button
+                            type="button"
+                            onClick={(e) => handleQuickAddRow(e, row)}
+                            className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border transition-colors cursor-pointer ${
+                              justAddedRowId === row.rowId
+                                ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                                : 'bg-[#0A0F1A] border-[#253347] text-[#CBD5E1] hover:border-amber-500/60 hover:text-amber-300'
+                            }`}
+                            title="Einheit direkt zur eigenen Armeeliste hinzufügen"
+                          >
+                            {justAddedRowId === row.rowId ? (
+                              <>
+                                <Check className="w-3 h-3" />
+                                Liste
+                              </>
+                            ) : (
+                              <>
+                                <Plus className="w-3 h-3" />
+                                Liste
+                              </>
+                            )}
+                          </button>
+                        )}
+                        <ChevronRight className="w-4 h-4 text-[#54647B]" />
+                      </div>
                     </td>
                   </tr>
                 );
               })}
             </tbody>
           </table>
+        </div>
+
+        {/* Native Mobile Unit Cards (< md) */}
+        <div className="md:hidden divide-y divide-[#1A2434]">
+          {sortedRows.map((row) => {
+            const disabled = direction !== 'defense' && !row.hasKnownLoadout;
+            const rankInfo = rankInfoById.get(row.rowId);
+            const rank = rankInfo?.rank ?? null;
+            const rankDelta = rankInfo?.rankDelta ?? 0;
+            const primaryVal =
+              direction === 'offense'
+                ? metricScale === 'per_pt'
+                  ? row.efficiency
+                  : row.expectedDamage
+                : direction === 'combined'
+                ? computeCombinedMod(row)
+                : metricScale === 'per_pt'
+                ? row.durabilityPerPt
+                : row.durabilityPtsToKill;
+            const barPct =
+              !disabled && maxPrimaryVal > 0
+                ? Math.max(4, Math.min(100, Math.round((primaryVal / maxPrimaryVal) * 100)))
+                : 0;
+            const visibleAvailableIds = row.availableLeaderIds.filter(isLeaderAllowedForChapter);
+            const activeSelectedCount = (selectedLeadersByUnit[row.datasheetId] ?? []).filter(
+              isLeaderAllowedForChapter
+            ).length;
+
+            const primaryLabel = disabled
+              ? '—'
+              : direction === 'offense'
+              ? metricScale === 'per_pt'
+                ? `${fmtDe(primaryVal * 100, 1)} %`
+                : `${fmtDe(primaryVal, 2)} W`
+              : direction === 'combined'
+              ? metricScale === 'per_pt'
+                ? `${fmtDe(primaryVal * 100, 1)}`
+                : hasMoveOrOcWeight
+                ? `${fmtDe(primaryVal, 1)}`
+                : `${fmtDe(primaryVal, 0)} Pkt`
+              : metricScale === 'per_pt'
+              ? `${fmtDe(primaryVal, 2)}×`
+              : `${fmtDe(primaryVal, 0)} Pkt`;
+
+            const secondaryLabel = disabled
+              ? '—'
+              : direction === 'offense'
+              ? metricScale === 'per_pt'
+                ? `${fmtDe(row.expectedDamage, 2)} W`
+                : `${fmtDe(row.efficiency * 100, 1)} %`
+              : direction === 'combined'
+              ? metricScale === 'per_pt'
+                ? `Off ${fmtDe(row.efficiency * 100, 0)}% · Def ${fmtDe(row.durabilityPerPt, 2)}×`
+                : `Off ${fmtDe(row.expectedPtsKilled, 0)} · Def ${fmtDe(row.durabilityPtsToKill, 0)}`
+              : metricScale === 'per_pt'
+              ? `${fmtDe(row.durabilityPtsToKill, 0)} Pkt Wipe`
+              : `${fmtDe(row.durabilityPerPt, 2)}×`;
+
+            return (
+              <div
+                key={`mob_${row.rowId}`}
+                onClick={() =>
+                  onSelectUnit(
+                    row.datasheetId,
+                    row.unitSize,
+                    row.variantId !== 'base' && !row.leaderId ? row.variantWeapons : undefined,
+                    row.variantLabel || undefined,
+                    row.leaderId
+                  )
+                }
+                className={`p-3.5 space-y-2.5 active:bg-[#162033] transition-colors cursor-pointer ${
+                  disabled ? 'opacity-50 bg-[#0D131F]' : row.leaderId ? 'bg-violet-950/15' : ''
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`text-xs font-mono tabular-nums px-1.5 py-0.5 rounded bg-[#0A0F1A] border border-[#1E2B3E] ${
+                          rank === 1
+                            ? 'text-amber-300 font-bold border-amber-500/40'
+                            : rank === 2
+                            ? 'text-slate-200 font-semibold'
+                            : rank === 3
+                            ? 'text-amber-500 font-semibold'
+                            : 'text-[#8C9DB5]'
+                        }`}
+                      >
+                        {rank !== null ? `#${rank}` : '—'}
+                      </span>
+                      {hasActiveMods && rankDelta !== 0 && (
+                        <span
+                          className={`text-[11px] font-mono tabular-nums font-semibold ${
+                            rankDelta > 0 ? 'text-emerald-400' : 'text-red-400'
+                          }`}
+                        >
+                          {rankDelta > 0 ? `+${rankDelta}` : rankDelta}
+                        </span>
+                      )}
+                      <span className="text-sm font-semibold text-[#E6EDF5] truncate">
+                        {row.name}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px] text-[#8C9DB5]">
+                      <span>
+                        {row.unitSize} Mod. · {row.role}
+                      </span>
+                      {showFactionColumn && <span>· {getRowFactionDisplay(row)}</span>}
+                      {row.leaderName && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-violet-500/15 border border-violet-400/40 text-violet-200">
+                          <Users className="w-3 h-3" />+ {row.leaderName}
+                        </span>
+                      )}
+                      {!row.leaderName && row.variantLabel && (
+                        <span className="px-1.5 py-0.2 rounded bg-sky-500/10 border border-sky-500/30 text-sky-300">
+                          {row.variantLabel}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="text-right shrink-0">
+                    <div className="text-base font-mono font-bold tabular-nums text-[#E6EDF5]">
+                      {primaryLabel}
+                    </div>
+                    <div className="text-[11px] font-mono tabular-nums text-[#8C9DB5]">
+                      {row.pts} Pkt · {secondaryLabel}
+                    </div>
+                  </div>
+                </div>
+
+                {!disabled && barPct > 0 && (
+                  <div className="h-1.5 w-full bg-[#0A0F1A] rounded-full overflow-hidden">
+                    <div
+                      className={`h-full rounded-full ${
+                        direction === 'defense'
+                          ? 'bg-sky-400/80'
+                          : direction === 'combined'
+                          ? 'bg-emerald-400/80'
+                          : 'bg-amber-400/85'
+                      }`}
+                      style={{ width: `${barPct}%` }}
+                    />
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-[#7D8FA8]">
+                    <span className="text-emerald-300/90">M{row.m}&quot;</span>
+                    <span>·</span>
+                    <span className="text-violet-300/90">{getTotalOc(row)} OC</span>
+                    {row.activeAbilityBadges.slice(0, 1).map((b, i) => (
+                      <span
+                        key={i}
+                        className="font-sans text-[10px] px-1.5 py-0.2 rounded bg-amber-500/10 border border-amber-500/25 text-amber-200/90"
+                      >
+                        {b}
+                      </span>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {!row.leaderId && row.variantId === 'base' && visibleAvailableIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setLeaderPickerQuery('');
+                          setLeaderPickerUnitId(row.datasheetId);
+                        }}
+                        className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded-md border cursor-pointer ${
+                          activeSelectedCount > 0
+                            ? 'bg-violet-500/20 border-violet-400/60 text-violet-200'
+                            : 'bg-[#0A0F1A] border-[#253347] text-[#8C9DB5]'
+                        }`}
+                      >
+                        <Users className="w-3 h-3" />
+                        {activeSelectedCount > 0 ? `${activeSelectedCount}L` : 'Leader'}
+                      </button>
+                    )}
+
+                    {onAddToList && (
+                      <button
+                        type="button"
+                        onClick={(e) => handleQuickAddRow(e, row)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-md border cursor-pointer ${
+                          justAddedRowId === row.rowId
+                            ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                            : 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                        }`}
+                      >
+                        {justAddedRowId === row.rowId ? (
+                          <>
+                            <Check className="w-3 h-3" />
+                            Hinzugefügt
+                          </>
+                        ) : (
+                          <>
+                            <Plus className="w-3 h-3" />
+                            In Liste
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
         </div>
       </div>
 

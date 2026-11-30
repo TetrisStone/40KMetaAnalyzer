@@ -62,6 +62,8 @@ interface ListCheckViewProps {
   ctx: CombatContext;
   rules: RulesConfig;
   initialSubFactions?: string[];
+  entries: DraftListEntry[];
+  onChangeEntries: React.Dispatch<React.SetStateAction<DraftListEntry[]>>;
   onSelectUnit: (
     datasheetId: string,
     unitSize?: number,
@@ -69,27 +71,6 @@ interface ListCheckViewProps {
     initialVariantLabel?: string,
     initialLeaderId?: string | null
   ) => void;
-}
-
-const STORAGE_PREFIX = '40k_list_check_v1_';
-
-function loadSavedList(factionId: string): DraftListEntry[] {
-  try {
-    const raw = window.localStorage.getItem(`${STORAGE_PREFIX}${factionId}`);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as DraftListEntry[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveDraftList(factionId: string, entries: DraftListEntry[]) {
-  try {
-    window.localStorage.setItem(`${STORAGE_PREFIX}${factionId}`, JSON.stringify(entries));
-  } catch {
-    // Ignore storage quota errors
-  }
 }
 
 export const ListCheckView: React.FC<ListCheckViewProps> = ({
@@ -107,15 +88,18 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
   ctx,
   rules,
   initialSubFactions,
+  entries,
+  onChangeEntries,
   onSelectUnit,
 }) => {
-  const [entries, setEntries] = useState<DraftListEntry[]>(() => loadSavedList(activeFactionId));
+  const setEntries = onChangeEntries;
   const [ptsLimit, setPtsLimit] = useState<number>(2000);
   const [abilityMode, setAbilityMode] = useState<AbilityMode>('passive');
   const [phaseMode, setPhaseMode] = useState<ListCheckPhaseMode>('both');
   const [showOptionsBar, setShowOptionsBar] = useState(false);
   const [mobileView, setMobileView] = useState<'builder' | 'analysis'>('builder');
   const [search, setSearch] = useState<string>('');
+  const [expandedRosterUids, setExpandedRosterUids] = useState<Set<string>>(() => new Set());
   const [detailTab, setDetailTab] = useState<'archetypes' | 'defense' | 'units'>('archetypes');
   const [selectedChapter, setSelectedChapter] = useState<string>(() => {
     if (activeFactionId === 'SM' && initialSubFactions && initialSubFactions.length > 0) {
@@ -127,13 +111,18 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
   const [copiedList, setCopiedList] = useState(false);
 
   useEffect(() => {
-    setEntries(loadSavedList(activeFactionId));
     setSearch('');
+    setExpandedRosterUids(new Set());
   }, [activeFactionId]);
 
-  useEffect(() => {
-    saveDraftList(activeFactionId, entries);
-  }, [activeFactionId, entries]);
+  const toggleRosterExpand = (uid: string) => {
+    setExpandedRosterUids((prev) => {
+      const next = new Set(prev);
+      if (next.has(uid)) next.delete(uid);
+      else next.add(uid);
+      return next;
+    });
+  };
 
   const dsMap = useMemo(() => new Map(allDatasheets.map((d) => [d.id, d])), [allDatasheets]);
 
@@ -636,28 +625,48 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                     })
                     .sort((a, b) => a.name.localeCompare(b.name));
 
+                  const attachedLeader = entry.leaderId ? dsMap.get(entry.leaderId) : undefined;
+                  const hasCustomOptions =
+                    validSizes.length > 1 || variants.length > 1 || eligibleLeaders.length > 0;
+                  const isExpanded = expandedRosterUids.has(entry.uid);
+
                   return (
                     <div
                       key={entry.uid}
-                      className="px-4 py-2.5 space-y-2 hover:bg-[#151F31] transition-colors"
+                      className="px-3.5 py-2.5 space-y-2 hover:bg-[#151F31] transition-colors"
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onSelectUnit(
-                                ds.id,
-                                entry.unitSize,
-                                undefined,
-                                entry.variantLabel,
-                                entry.leaderId ?? null
-                              )
-                            }
-                            className="text-xs font-semibold text-[#E6EDF5] hover:text-amber-300 text-left truncate block max-w-full cursor-pointer"
-                          >
-                            {ds.name}
-                          </button>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onSelectUnit(
+                                  ds.id,
+                                  entry.unitSize,
+                                  undefined,
+                                  entry.variantLabel,
+                                  entry.leaderId ?? null
+                                )
+                              }
+                              className="text-xs font-semibold text-[#E6EDF5] hover:text-amber-300 text-left truncate max-w-full cursor-pointer"
+                            >
+                              {ds.name}
+                            </button>
+                            <span className="text-[10px] font-mono text-[#6E8099]">
+                              {entry.unitSize}M
+                            </span>
+                            {entry.variantLabel && (
+                              <span className="text-[10px] px-1.5 py-0.2 rounded bg-sky-500/10 border border-sky-500/25 text-sky-300 truncate max-w-[130px]">
+                                {entry.variantLabel}
+                              </span>
+                            )}
+                            {attachedLeader && (
+                              <span className="text-[10px] px-1.5 py-0.2 rounded bg-violet-500/15 border border-violet-500/35 text-violet-200 truncate max-w-[140px]">
+                                + {attachedLeader.name}
+                              </span>
+                            )}
+                          </div>
                           <div className="text-[11px] text-[#8C9DB5] font-mono tabular-nums mt-0.5">
                             {evalRow?.primaryRole ?? 'Einheit'} · Eff.{' '}
                             {((evalRow?.metaEfficiency ?? 0) * 100).toFixed(0)} % · Haltb.{' '}
@@ -665,7 +674,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex items-center gap-1.5 shrink-0">
                           <div className="flex items-center border border-[#253347] rounded bg-[#0B111B]">
                             <button
                               type="button"
@@ -679,7 +688,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                             >
                               <Minus className="w-3 h-3" />
                             </button>
-                            <span className="px-2 text-xs font-mono tabular-nums text-[#E6EDF5]">
+                            <span className="px-1.5 text-xs font-mono tabular-nums text-[#E6EDF5]">
                               {entry.quantity}×
                             </span>
                             <button
@@ -696,9 +705,30 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                             </button>
                           </div>
 
-                          <div className="w-16 text-right font-mono tabular-nums text-xs font-semibold text-amber-300">
-                            {evalRow?.totalPts ?? 0} Pkt
+                          <div className="w-14 text-right font-mono tabular-nums text-xs font-semibold text-amber-300">
+                            {evalRow?.totalPts ?? 0} P
                           </div>
+
+                          {hasCustomOptions && (
+                            <button
+                              type="button"
+                              onClick={() => toggleRosterExpand(entry.uid)}
+                              aria-expanded={isExpanded}
+                              title="Truppgröße, Bewaffnung oder Leader anpassen"
+                              className={`inline-flex items-center gap-0.5 px-1.5 py-1 text-[10px] rounded border transition-colors cursor-pointer ${
+                                isExpanded
+                                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                                  : 'bg-[#0B111B] border-[#253347] text-[#8C9DB5] hover:text-[#E6EDF5]'
+                              }`}
+                            >
+                              <SlidersHorizontal className="w-3 h-3" />
+                              <ChevronDown
+                                className={`w-3 h-3 transition-transform ${
+                                  isExpanded ? 'rotate-180' : ''
+                                }`}
+                              />
+                            </button>
+                          )}
 
                           <button
                             type="button"
@@ -711,67 +741,69 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2">
-                        {validSizes.length > 1 && (
-                          <select
-                            value={entry.unitSize}
-                            onChange={(e) =>
-                              handleUpdateEntry(entry.uid, {
-                                unitSize: Number(e.target.value),
-                                variantLabel: undefined,
-                              })
-                            }
-                            aria-label="Truppgröße"
-                            className="bg-[#0B111B] border border-[#253347] rounded px-2 py-1 text-[11px] font-mono text-[#CBD5E1] focus:outline-none focus:border-amber-500"
-                          >
-                            {validSizes.map((c) => (
-                              <option key={c.models} value={c.models}>
-                                {c.models} Mod. ({c.pts} Pkt)
-                              </option>
-                            ))}
-                          </select>
-                        )}
-
-                        {variants.length > 1 && (
-                          <select
-                            value={entry.variantLabel ?? variants[0].variantLabel}
-                            onChange={(e) =>
-                              handleUpdateEntry(entry.uid, { variantLabel: e.target.value })
-                            }
-                            aria-label="Waffenvariante"
-                            className="bg-[#0B111B] border border-[#253347] rounded px-2 py-1 text-[11px] text-[#CBD5E1] max-w-[180px] focus:outline-none focus:border-amber-500"
-                          >
-                            {variants.map((v) => (
-                              <option key={v.variantId} value={v.variantLabel}>
-                                {v.variantLabel} ({v.pts} Pkt)
-                              </option>
-                            ))}
-                          </select>
-                        )}
-
-                        {eligibleLeaders.length > 0 && (
-                          <div className="flex items-center gap-1 min-w-0">
-                            <UserPlus className="w-3 h-3 text-amber-400/80 shrink-0" />
+                      {isExpanded && hasCustomOptions && (
+                        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#1A2434]">
+                          {validSizes.length > 1 && (
                             <select
-                              value={entry.leaderId ?? ''}
+                              value={entry.unitSize}
                               onChange={(e) =>
                                 handleUpdateEntry(entry.uid, {
-                                  leaderId: e.target.value || null,
+                                  unitSize: Number(e.target.value),
+                                  variantLabel: undefined,
                                 })
                               }
-                              aria-label="Leader anhängen"
-                              className="bg-[#0B111B] border border-[#253347] rounded px-2 py-1 text-[11px] text-[#CBD5E1] max-w-[200px] focus:outline-none focus:border-amber-500"
+                              aria-label="Truppgröße"
+                              className="bg-[#0B111B] border border-[#253347] rounded px-2 py-1 text-[11px] font-mono text-[#CBD5E1] focus:outline-none focus:border-amber-500"
                             >
-                              <option value="">Kein Leader</option>
-                              {eligibleLeaders.map((ld) => (
-                                <option key={ld.id} value={ld.id}>
-                                  + {ld.name} ({getDatasheetBasePts(ld)} Pkt)
+                              {validSizes.map((c) => (
+                                <option key={c.models} value={c.models}>
+                                  {c.models} Mod. ({c.pts} Pkt)
                                 </option>
                               ))}
                             </select>
-                          </div>
-                        )}
-                      </div>
+                          )}
+
+                          {variants.length > 1 && (
+                            <select
+                              value={entry.variantLabel ?? variants[0].variantLabel}
+                              onChange={(e) =>
+                                handleUpdateEntry(entry.uid, { variantLabel: e.target.value })
+                              }
+                              aria-label="Waffenvariante"
+                              className="bg-[#0B111B] border border-[#253347] rounded px-2 py-1 text-[11px] text-[#CBD5E1] max-w-[190px] focus:outline-none focus:border-amber-500"
+                            >
+                              {variants.map((v) => (
+                                <option key={v.variantId} value={v.variantLabel}>
+                                  {v.variantLabel} ({v.pts} Pkt)
+                                </option>
+                              ))}
+                            </select>
+                          )}
+
+                          {eligibleLeaders.length > 0 && (
+                            <div className="flex items-center gap-1 min-w-0">
+                              <UserPlus className="w-3 h-3 text-amber-400/80 shrink-0" />
+                              <select
+                                value={entry.leaderId ?? ''}
+                                onChange={(e) =>
+                                  handleUpdateEntry(entry.uid, {
+                                    leaderId: e.target.value || null,
+                                  })
+                                }
+                                aria-label="Leader anhängen"
+                                className="bg-[#0B111B] border border-[#253347] rounded px-2 py-1 text-[11px] text-[#CBD5E1] max-w-[200px] focus:outline-none focus:border-amber-500"
+                              >
+                                <option value="">Kein Leader</option>
+                                {eligibleLeaders.map((ld) => (
+                                  <option key={ld.id} value={ld.id}>
+                                    + {ld.name} ({getDatasheetBasePts(ld)} Pkt)
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -884,7 +916,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
             </div>
           </div>
 
-          {/* 5-Pillar Competitive Checklist (grounded in real 1-turn Kill-Packages) */}
+          {/* 5-Pillar Competitive Checklist (Traffic-Light Dashboard Grid) */}
           <CollapsibleSection
             title="5-Säulen-Check (Optimaler 1-Runden-Kill-Einsatz)"
             subtitle="Minimal nötige Punkte deiner Liste, um 1 gegnerische Ziel-Einheit in 1 Runde sauber rauszunehmen"
@@ -893,37 +925,49 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
             defaultOpen={true}
             noPadding
           >
-            <div className="divide-y divide-[#1A2434]">
-              {evaluation.pillars.map((p) => (
-                <div
-                  key={p.id}
-                  className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2 text-xs">
-                      <span className="font-semibold text-[#E6EDF5]">{p.title}</span>
-                      <span className="text-[#54647B]" aria-hidden="true">
-                        ·
-                      </span>
-                      <span
-                        className={`font-semibold ${
-                          p.status === 'covered'
-                            ? 'text-emerald-400'
-                            : p.status === 'tight'
-                            ? 'text-amber-400'
-                            : 'text-red-400'
-                        }`}
-                      >
-                        {p.statusLabel}
-                      </span>
+            <div className="p-3 sm:p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+              {evaluation.pillars.map((p) => {
+                const borderColor =
+                  p.status === 'covered'
+                    ? 'border-[#1E2B3E] border-t-2 border-t-emerald-400 bg-emerald-950/10'
+                    : p.status === 'tight'
+                    ? 'border-[#1E2B3E] border-t-2 border-t-amber-400 bg-amber-950/10'
+                    : 'border-[#1E2B3E] border-t-2 border-t-red-400 bg-red-950/10';
+                const statusBadgeColor =
+                  p.status === 'covered'
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                    : p.status === 'tight'
+                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                    : 'bg-red-500/15 text-red-300 border-red-500/35';
+                return (
+                  <div
+                    key={p.id}
+                    className={`rounded-lg border p-3 flex flex-col justify-between gap-2 ${borderColor}`}
+                    title={p.detail}
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span
+                          className={`text-[10px] font-semibold px-1.5 py-0.2 rounded border ${statusBadgeColor}`}
+                        >
+                          {p.statusLabel}
+                        </span>
+                      </div>
+                      <div className="text-xs font-semibold text-[#E6EDF5] leading-snug">
+                        {p.title}
+                      </div>
                     </div>
-                    <div className="text-[11px] text-[#8C9DB5] mt-0.5">{p.detail}</div>
+                    <div className="space-y-1">
+                      <div className="text-base font-bold font-mono tabular-nums text-[#E6EDF5]">
+                        {p.metricValue}
+                      </div>
+                      <div className="text-[11px] text-[#8C9DB5] leading-snug line-clamp-2">
+                        {p.detail}
+                      </div>
+                    </div>
                   </div>
-                  <div className="font-mono tabular-nums text-xs font-semibold text-[#CBD5E1] shrink-0">
-                    {p.metricValue}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </CollapsibleSection>
 

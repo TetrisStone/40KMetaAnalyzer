@@ -10,11 +10,12 @@ import {
   YAxis,
   ZAxis,
 } from 'recharts';
-import { SlidersHorizontal } from 'lucide-react';
+import { Check, Plus, SlidersHorizontal } from 'lucide-react';
 import { WeaponProfile } from '../engine/crunch';
 import { RulesConfig } from '../engine/rules';
 import { computeMispricingAnalysis, MispricingPoint } from '../analytics/meta';
 import { AbilityMode, getDatasheetSubFaction } from '../analytics/mathhammer';
+import { AddToListPayload } from '../lib/draftListStore';
 import { CollapsibleSection } from './CollapsibleSection';
 import {
   ArmyList,
@@ -47,6 +48,7 @@ interface MispricingViewProps {
     initialVariantLabel?: string,
     initialLeaderId?: string | null
   ) => void;
+  onAddToList?: (payload: AddToListPayload) => void;
 }
 
 type MarkerShape = 'circle' | 'diamond' | 'triangle' | 'square';
@@ -287,8 +289,25 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
   games,
   rules,
   onSelectUnit,
+  onAddToList,
 }) => {
   const [yMetric, setYMetric] = useState<'usage' | 'winDelta'>('usage');
+  const [justAddedPointId, setJustAddedPointId] = useState<string | null>(null);
+
+  const handleQuickAddPoint = (e: React.MouseEvent, pt: MispricingPoint) => {
+    e.stopPropagation();
+    if (!onAddToList) return;
+    onAddToList({
+      datasheetId: pt.datasheetId,
+      unitSize: pt.unitSize,
+      leaderId: pt.leaderId ?? null,
+      displayName: pt.name,
+    });
+    setJustAddedPointId(pt.pointId);
+    window.setTimeout(() => {
+      setJustAddedPointId((prev) => (prev === pt.pointId ? null : prev));
+    }, 1200);
+  };
   const [scopeAllFactions, setScopeAllFactions] = useState<boolean>(activeFactionId === 'ALL');
   const [selectedGroups, setSelectedGroups] = useState<string[]>([]);
   const [abilityMode, setAbilityMode] = useState<AbilityMode>('passive');
@@ -1039,6 +1058,7 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
                   <th className="py-2 px-2 text-right">Usage</th>
                   <th className="py-2 px-2 text-right">Erwartet</th>
                   <th className="py-2 px-3 text-right">Residuum</th>
+                  {onAddToList && <th className="py-2 px-2 w-16" />}
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#1A2434] text-xs">
@@ -1083,6 +1103,27 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
                       <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-emerald-400">
                         {(pt.residual * 100).toFixed(1)} pp
                       </td>
+                      {onAddToList && (
+                        <td className="py-1.5 px-2 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={(e) => handleQuickAddPoint(e, pt)}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] rounded border transition-colors cursor-pointer ${
+                              justAddedPointId === pt.pointId
+                                ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                                : 'bg-[#0A0F1A] border-[#253347] text-[#CBD5E1] hover:border-amber-500/60 hover:text-amber-300'
+                            }`}
+                            title="Direkt zur Armeeliste hinzufügen"
+                          >
+                            {justAddedPointId === pt.pointId ? (
+                              <Check className="w-3 h-3" />
+                            ) : (
+                              <Plus className="w-3 h-3" />
+                            )}
+                            Liste
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   );
                 })}
@@ -1112,6 +1153,7 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
                   <th className="py-2 px-2 text-right">Usage</th>
                   <th className="py-2 px-2 text-right">Erwartet</th>
                   <th className="py-2 px-3 text-right">Residuum</th>
+                  {onAddToList && <th className="py-2 px-2 w-16" />}
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#1A2434] text-xs">
@@ -1156,6 +1198,27 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
                       <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-amber-300">
                         +{(pt.residual * 100).toFixed(1)} pp
                       </td>
+                      {onAddToList && (
+                        <td className="py-1.5 px-2 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={(e) => handleQuickAddPoint(e, pt)}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] rounded border transition-colors cursor-pointer ${
+                              justAddedPointId === pt.pointId
+                                ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                                : 'bg-[#0A0F1A] border-[#253347] text-[#CBD5E1] hover:border-amber-500/60 hover:text-amber-300'
+                            }`}
+                            title="Direkt zur Armeeliste hinzufügen"
+                          >
+                            {justAddedPointId === pt.pointId ? (
+                              <Check className="w-3 h-3" />
+                            ) : (
+                              <Plus className="w-3 h-3" />
+                            )}
+                            Liste
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   );
                 })}
