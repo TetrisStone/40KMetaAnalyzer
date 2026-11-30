@@ -57,6 +57,8 @@ export const MetaView: React.FC<MetaViewProps> = ({
   onSelectUnit,
 }) => {
   const [subTab, setSubTab] = useState<'units' | 'archetypes' | 'lift' | 'dispositions' | 'trends'>('units');
+  const [archetypeLens, setArchetypeLens] = useState<'both' | 'offensive' | 'defensive'>('both');
+  const [offensePhase, setOffensePhase] = useState<'all' | 'ranged' | 'melee'>('all');
   const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null);
   const [subFaction, setSubFaction] = useState<string>('ALL');
 
@@ -330,7 +332,7 @@ export const MetaView: React.FC<MetaViewProps> = ({
         {(
           [
             ['units', 'Usage & Win-Delta'],
-            ['archetypes', 'Ziel-Archetypen'],
+            ['archetypes', 'Archetypen & Schadensprofile'],
             ['lift', 'Ko-Okkurrenz (Lift)'],
             ['dispositions', 'Force Dispositions & Paare'],
             ['trends', 'Wochen-Trends'],
@@ -527,38 +529,441 @@ export const MetaView: React.FC<MetaViewProps> = ({
         </div>
       )}
 
-      {/* TAB 1b: Ziel-Archetypen in der Meta */}
+      {/* TAB 1b: Defensiv-Archetypen & Offensiv-Schadensprofile in der Meta */}
       {subTab === 'archetypes' && (
         <div className="space-y-5">
-          {/* Bar Chart: Meta Point Share & Heavy Win-Delta */}
-          <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-semibold text-[#E6EDF5]">
-                  Ziel-Archetypen im aktuellen Meta (Punkte-Anteil &amp; Schwerpunkt-Erfolg)
-                </h3>
-                <p className="text-xs text-[#8C9DB5] mt-0.5">
-                  Jede Turniereinheit wird einem der 11 Ziel-Archetypen zugeordnet. Der Punkte-Anteil zeigt, welche Ziele dir am Tisch am häufigsten gegenüberstehen – und die Schwerpunkt-Winrate (≥ 350 Pkt in einer Liste), wie erfolgreich dieser Archetyp gerade abschneidet.
-                </p>
-              </div>
-              <div className="flex items-center gap-3 text-[11px] text-[#8C9DB5]">
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-emerald-400" />
-                  Schwerpunkt &gt; +1 pp
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-amber-400" />
-                  Neutral
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-red-400" />
-                  Schwerpunkt &lt; −1 pp
-                </span>
-              </div>
+          {/* Lens switcher: Both / Offensive Damage Profiles / Defensive Target Archetypes */}
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-[#111827] border border-[#1F2A3C] rounded-lg px-4 py-2.5">
+            <div className="flex items-center gap-1 bg-[#0B111B] border border-[#1F2A3C] rounded-md p-0.5">
+              {(
+                [
+                  ['both', 'Beide Ansichten'],
+                  ['offensive', 'Offensiv (Schadensprofile)'],
+                  ['defensive', 'Defensiv (Ziel-Archetypen)'],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setArchetypeLens(id)}
+                  className={`px-3 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
+                    archetypeLens === id
+                      ? 'bg-amber-500 text-[#0B111B] font-semibold'
+                      : 'text-[#94A3B8] hover:text-[#E6EDF5]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
 
-            {meta.archetypeRows.length > 0 ? (
-              <div className="h-80">
+            {meta.offensiveProfileRows.length > 0 && (() => {
+              const teq = meta.offensiveProfileRows.find((r) => r.id === 'anti_teq_t6');
+              const t12 = meta.offensiveProfileRows.find((r) => r.id === 'anti_t12');
+              const tank = meta.offensiveProfileRows.find((r) => r.id === 'anti_tank_t10');
+              const getShare = (row: typeof teq) =>
+                !row
+                  ? 0
+                  : offensePhase === 'ranged'
+                  ? row.rangedDmgShare
+                  : offensePhase === 'melee'
+                  ? row.meleeDmgShare
+                  : row.totalDmgShare;
+              return (
+                <div className="flex flex-wrap items-center gap-4 text-xs font-mono tabular-nums">
+                  {teq && (
+                    <span className="text-[#CBD5E1]">
+                      Anti-T6/Terminator:{' '}
+                      <strong className="text-amber-300">{(getShare(teq) * 100).toFixed(1)} %</strong>
+                    </span>
+                  )}
+                  {tank && (
+                    <span className="text-[#CBD5E1]">
+                      Anti-T9–10:{' '}
+                      <strong className="text-sky-300">{(getShare(tank) * 100).toFixed(1)} %</strong>
+                    </span>
+                  )}
+                  {t12 && (
+                    <span className="text-[#CBD5E1]">
+                      Anti-T12:{' '}
+                      <strong className="text-emerald-300">{(getShare(t12) * 100).toFixed(1)} %</strong>
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
+
+          {/* SECTION A: Offensiv-Meta (Schadensprofile) */}
+          {(archetypeLens === 'both' || archetypeLens === 'offensive') && (
+            <div className="space-y-4">
+              <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg p-4 space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#E6EDF5]">
+                      Offensiv-Meta: Welche Schadensprofile dominieren? (S / AP / D)
+                    </h3>
+                    <p className="text-xs text-[#8C9DB5] mt-0.5">
+                      Verteilung des tatsächlichen Schadensvolumens (Attacken × Trefferchance × Schaden, ohne Backup-CCW) aller gespielten Waffen im Filter – aufgeteilt in Fernkampf (FK) &amp; Nahkampf (NK).
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-1 bg-[#0B111B] border border-[#1F2A3C] rounded-md p-0.5">
+                      {(
+                        [
+                          ['all', 'Gesamt'],
+                          ['ranged', 'Nur Fernkampf'],
+                          ['melee', 'Nur Nahkampf'],
+                        ] as const
+                      ).map(([id, label]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => setOffensePhase(id)}
+                          className={`px-2.5 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer ${
+                            offensePhase === id
+                              ? 'bg-[#1E293B] text-amber-300 border border-amber-500/40'
+                              : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {meta.offensiveProfileRows.length > 0 ? (
+                  <div className="h-60">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart
+                        data={meta.offensiveProfileRows.map((r) => {
+                          const totalPct =
+                            offensePhase === 'ranged'
+                              ? r.rangedDmgShare * 100
+                              : offensePhase === 'melee'
+                              ? r.meleeDmgShare * 100
+                              : r.totalDmgShare * 100;
+                          const rangedPct =
+                            offensePhase === 'all'
+                              ? Number((totalPct * r.rangedRatio).toFixed(1))
+                              : offensePhase === 'ranged'
+                              ? Number(totalPct.toFixed(1))
+                              : 0;
+                          const meleePct =
+                            offensePhase === 'all'
+                              ? Number((totalPct * (1 - r.rangedRatio)).toFixed(1))
+                              : offensePhase === 'melee'
+                              ? Number(totalPct.toFixed(1))
+                              : 0;
+                          return {
+                            name: r.label,
+                            spec: r.spec,
+                            targetHint: r.targetHint,
+                            rangedPct,
+                            meleePct,
+                            totalPct: Number(totalPct.toFixed(1)),
+                            avgAtk:
+                              offensePhase === 'ranged'
+                                ? r.avgRangedAttacksPerList
+                                : offensePhase === 'melee'
+                                ? r.avgMeleeAttacksPerList
+                                : r.avgAttacksPerList,
+                            heavyDeltaPp: Number((r.heavyWinDelta * 100).toFixed(1)),
+                            heavyGames: r.heavyGames,
+                          };
+                        })}
+                        layout="vertical"
+                        margin={{ top: 6, right: 28, bottom: 6, left: 14 }}
+                      >
+                        <CartesianGrid stroke="#1F2A3C" strokeDasharray="3 3" horizontal={false} />
+                        <XAxis type="number" unit="%" stroke="#8C9DB5" tick={{ fontSize: 11 }} />
+                        <YAxis
+                          type="category"
+                          dataKey="name"
+                          width={190}
+                          stroke="#CBD5E1"
+                          tick={{ fontSize: 11 }}
+                        />
+                        <Tooltip
+                          cursor={{ fill: 'rgba(148, 163, 184, 0.08)' }}
+                          content={({ active, payload }) => {
+                            if (!active || !payload || !payload.length) return null;
+                            const d = payload[0].payload as {
+                              name: string;
+                              spec: string;
+                              targetHint: string;
+                              rangedPct: number;
+                              meleePct: number;
+                              totalPct: number;
+                              avgAtk: number;
+                              heavyDeltaPp: number;
+                              heavyGames: number;
+                            };
+                            return (
+                              <div className="bg-[#0E1522] border border-[#253347] rounded-md p-3 text-xs space-y-1 shadow-xl">
+                                <div className="font-semibold text-[#E6EDF5]">{d.name}</div>
+                                <div className="text-[11px] text-[#8C9DB5]">
+                                  {d.spec} → {d.targetHint}
+                                </div>
+                                <div className="font-mono tabular-nums space-y-0.5 pt-1 border-t border-[#1F2A3C]">
+                                  <div>
+                                    Anteil am Meta-Output:{' '}
+                                    <span className="text-amber-300 font-semibold">
+                                      {d.totalPct.toFixed(1)} %
+                                    </span>{' '}
+                                    {offensePhase === 'all' && (
+                                      <span className="text-[#8C9DB5]">
+                                        (FK {d.rangedPct.toFixed(1)}% / NK {d.meleePct.toFixed(1)}%)
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div>
+                                    Ø Attacken / Liste:{' '}
+                                    <span className="text-[#E6EDF5]">{d.avgAtk.toFixed(1)}</span>
+                                  </div>
+                                  <div>
+                                    Schwerpunkt-Win-Delta:{' '}
+                                    {d.heavyGames > 0 ? (
+                                      <span
+                                        className={
+                                          d.heavyDeltaPp > 0.5
+                                            ? 'text-emerald-400 font-semibold'
+                                            : d.heavyDeltaPp < -0.5
+                                            ? 'text-red-400 font-semibold'
+                                            : 'text-[#CBD5E1]'
+                                        }
+                                      >
+                                        {d.heavyDeltaPp >= 0 ? '+' : ''}
+                                        {d.heavyDeltaPp.toFixed(1)} pp ({d.heavyGames}G)
+                                      </span>
+                                    ) : (
+                                      <span className="text-[#6E8099]">zu wenig Daten</span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          }}
+                        />
+                        <Legend wrapperStyle={{ fontSize: 11, color: '#94A3B8' }} />
+                        {offensePhase !== 'melee' && (
+                          <Bar
+                            dataKey="rangedPct"
+                            stackId="dmg"
+                            name="Fernkampf (FK %)"
+                            fill="#38BDF8"
+                            radius={offensePhase === 'ranged' ? [0, 4, 4, 0] : [0, 0, 0, 0]}
+                          />
+                        )}
+                        {offensePhase !== 'ranged' && (
+                          <Bar
+                            dataKey="meleePct"
+                            stackId="dmg"
+                            name="Nahkampf (NK %)"
+                            fill="#F59E0B"
+                            radius={[0, 4, 4, 0]}
+                          />
+                        )}
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                ) : (
+                  <div className="py-8 text-center text-xs text-[#6E8099]">
+                    Keine Waffen-Daten im gewählten Filter vorhanden.
+                  </div>
+                )}
+              </div>
+
+              {/* Offensive Damage Profiles Table */}
+              <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-[#1F2A3C] bg-[#0E1522] text-xs font-medium text-[#8C9DB5]">
+                        <th className="py-2.5 px-4">Schadensprofil &amp; Ziel</th>
+                        <th className="py-2.5 px-3 text-right">Meta-Anteil</th>
+                        <th className="py-2.5 px-3 text-right">FK / NK-Split</th>
+                        <th className="py-2.5 px-3 text-right">Ø Attacken / Liste</th>
+                        <th
+                          className="py-2.5 px-3 text-right"
+                          title="Winrate & Shrunk Win-Delta von Listen, die mindestens 1,25× so viel Schaden dieses Profils mitbringen wie der Meta-Durchschnitt."
+                        >
+                          Fokus-Winrate (≥1,25×)
+                        </th>
+                        <th className="py-2.5 px-4">Häufigste Waffenprofile</th>
+                        <th className="py-2.5 px-4">Top-Einheiten</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#1A2434] text-xs">
+                      {meta.offensiveProfileRows.map((row) => {
+                        const share =
+                          offensePhase === 'ranged'
+                            ? row.rangedDmgShare
+                            : offensePhase === 'melee'
+                            ? row.meleeDmgShare
+                            : row.totalDmgShare;
+                        const atk =
+                          offensePhase === 'ranged'
+                            ? row.avgRangedAttacksPerList
+                            : offensePhase === 'melee'
+                            ? row.avgMeleeAttacksPerList
+                            : row.avgAttacksPerList;
+                        return (
+                          <tr key={row.id} className="hover:bg-[#162033]">
+                            <td className="py-2.5 px-4">
+                              <div className="font-medium text-[#E6EDF5]">{row.label}</div>
+                              <div className="text-[11px] font-mono text-amber-300/90 mt-0.5">
+                                {row.spec}
+                              </div>
+                              <div className="text-[11px] text-[#6E8099]">
+                                Ziel: {row.targetHint}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                              <div className="font-semibold text-[#E6EDF5]">
+                                {(share * 100).toFixed(1)} %
+                              </div>
+                              <div className="w-20 ml-auto h-1.5 bg-[#0B111B] rounded-full overflow-hidden mt-1 flex">
+                                {offensePhase === 'all' ? (
+                                  <>
+                                    <div
+                                      className="h-full bg-sky-400"
+                                      style={{
+                                        width: `${Math.min(100, share * row.rangedRatio * 200)}%`,
+                                      }}
+                                    />
+                                    <div
+                                      className="h-full bg-amber-400"
+                                      style={{
+                                        width: `${Math.min(100, share * (1 - row.rangedRatio) * 200)}%`,
+                                      }}
+                                    />
+                                  </>
+                                ) : (
+                                  <div
+                                    className={`h-full ${
+                                      offensePhase === 'ranged' ? 'bg-sky-400' : 'bg-amber-400'
+                                    }`}
+                                    style={{ width: `${Math.min(100, share * 200)}%` }}
+                                  />
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                              <span className="text-sky-300">
+                                {(row.rangedRatio * 100).toFixed(0)}%
+                              </span>
+                              <span className="text-[#54647B] mx-1">/</span>
+                              <span className="text-amber-300">
+                                {((1 - row.rangedRatio) * 100).toFixed(0)}%
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#E6EDF5]">
+                              {atk.toFixed(1)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                              {row.heavyGames > 0 ? (
+                                <div>
+                                  <span
+                                    className={`font-semibold ${
+                                      row.heavyWinDelta > 0.008
+                                        ? 'text-emerald-400'
+                                        : row.heavyWinDelta < -0.008
+                                        ? 'text-red-400'
+                                        : 'text-[#CBD5E1]'
+                                    }`}
+                                  >
+                                    {(row.heavyWinRate * 100).toFixed(1)} % (
+                                    {row.heavyWinDelta >= 0 ? '+' : ''}
+                                    {(row.heavyWinDelta * 100).toFixed(1)} pp)
+                                  </span>
+                                  <div className="text-[11px] text-[#6E8099]">
+                                    {row.heavyLists} Listen · {row.heavyGames}G
+                                  </div>
+                                </div>
+                              ) : (
+                                <span className="text-[#54647B]">—</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-4">
+                              <div className="space-y-0.5">
+                                {row.topWeapons.map((w) => (
+                                  <div
+                                    key={`${w.weaponName}-${w.profileText}`}
+                                    className="text-[11px] text-[#CBD5E1] whitespace-nowrap"
+                                  >
+                                    <span
+                                      className={`inline-block w-5 font-mono text-[10px] ${
+                                        w.melee ? 'text-amber-400' : 'text-sky-400'
+                                      }`}
+                                    >
+                                      {w.melee ? 'NK' : 'FK'}
+                                    </span>
+                                    {w.weaponName}{' '}
+                                    <span className="font-mono text-[#8C9DB5]">
+                                      ({w.profileText})
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-4">
+                              <div className="flex flex-wrap gap-1.5">
+                                {row.topUnits.map((u) => (
+                                  <button
+                                    key={u.datasheetId}
+                                    type="button"
+                                    onClick={() => onSelectUnit(u.datasheetId)}
+                                    className="px-2 py-0.5 rounded bg-[#0E1522] border border-[#243247] text-[11px] text-[#CBD5E1] hover:border-amber-500/60 hover:text-amber-300 transition-colors cursor-pointer"
+                                  >
+                                    {u.name}
+                                  </button>
+                                ))}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* SECTION B: Defensiv-Meta (Ziel-Archetypen) */}
+          {(archetypeLens === 'both' || archetypeLens === 'defensive') && (
+            <div className="space-y-4">
+              {/* Bar Chart: Meta Point Share & Heavy Win-Delta */}
+              <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#E6EDF5]">
+                      Defensiv-Meta: Ziel-Archetypen (Punkte-Anteil &amp; Schwerpunkt-Erfolg)
+                    </h3>
+                    <p className="text-xs text-[#8C9DB5] mt-0.5">
+                      Jede Turniereinheit wird einem der {archetypes.length} Defensiv-Archetypen zugeordnet. Der Punkte-Anteil zeigt, welche Ziele dir am Tisch am häufigsten gegenüberstehen – und die Schwerpunkt-Winrate (≥ 350 Pkt in einer Liste), wie erfolgreich dieser Archetyp gerade abschneidet.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-3 text-[11px] text-[#8C9DB5]">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-2.5 h-2.5 rounded-sm bg-emerald-400" />
+                      Schwerpunkt &gt; +1 pp
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-2.5 h-2.5 rounded-sm bg-amber-400" />
+                      Neutral
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-2.5 h-2.5 rounded-sm bg-red-400" />
+                      Schwerpunkt &lt; −1 pp
+                    </span>
+                  </div>
+                </div>
+
+                {meta.archetypeRows.length > 0 ? (
+                  <div className="h-[340px]">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart
                     data={meta.archetypeRows.map((r) => ({
@@ -794,6 +1199,8 @@ export const MetaView: React.FC<MetaViewProps> = ({
               </table>
             </div>
           </div>
+            </div>
+          )}
         </div>
       )}
 

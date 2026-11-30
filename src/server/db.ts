@@ -413,6 +413,29 @@ function initSchema(db: Database.Database): void {
      SET t = 6, label = 'T6 / W3 / 2+ 4++ Elite Terminator (5 Modelle)'
      WHERE id = 'teq_t5' AND t = 5`
   ).run();
+
+  // 11th Edition: Dedicated T12 / W16 / 2+ archetype so Land Raiders & T12 Heavy Tanks aren't grouped into T11
+  const archCount = (db.prepare(`SELECT COUNT(*) AS c FROM target_archetypes`).get() as { c: number }).c;
+  if (archCount > 0) {
+    db.prepare(
+      `INSERT OR IGNORE INTO target_archetypes
+        (id, label, t, sv, inv, w, fnp, damage_reduction, models, keywords, pts_per_model, weight_manual)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      'landraider_t12',
+      'T12 / W16 / 2+ Schwerer Panzer / Land Raider',
+      12,
+      2,
+      null,
+      16,
+      null,
+      0,
+      1,
+      JSON.stringify(['Vehicle']),
+      240.0,
+      5
+    );
+  }
 }
 
 function inferFnpFromAbilities(abilities: DatasheetAbility[]): number | null {

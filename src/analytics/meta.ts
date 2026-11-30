@@ -16,8 +16,10 @@ import {
   computeMetaArchetypeWeights,
   getDatasheetSubFaction,
   matchDatasheetToArchetypeId,
+  resolveUnitLoadout,
 } from './mathhammer';
-import { DEFAULT_CTX, EMPTY_MODS } from '../engine/crunch';
+import { DEFAULT_CTX, EMPTY_MODS, WeaponProfile } from '../engine/crunch';
+import { distStats } from '../engine/dice';
 
 export interface MetaFilter {
   factionId: string; // 'ALL' or specific faction_id
@@ -133,6 +135,47 @@ export interface ArchetypeMetaRow {
   topUnits: Array<{ datasheetId: string; name: string; count: number }>;
 }
 
+export type OffensiveProfileId =
+  | 'anti_horde_t3'
+  | 'anti_meq_t4'
+  | 'anti_teq_t6'
+  | 'anti_tank_t10'
+  | 'anti_t12';
+
+export interface OffensiveProfileMetaRow {
+  id: OffensiveProfileId;
+  label: string;
+  spec: string;
+  targetHint: string;
+  totalDmgShare: number;
+  rangedDmgShare: number;
+  meleeDmgShare: number;
+  rangedRatio: number;
+  avgAttacksPerList: number;
+  avgRangedAttacksPerList: number;
+  avgMeleeAttacksPerList: number;
+  avgRawDmgPerList: number;
+  avgRangedDmgPerList: number;
+  avgMeleeDmgPerList: number;
+  listPresenceRate: number;
+  heavyLists: number;
+  heavyGames: number;
+  heavyWinRate: number;
+  heavyWinDelta: number;
+  topWeapons: Array<{
+    weaponName: string;
+    profileText: string;
+    melee: boolean;
+    share: number;
+  }>;
+  topUnits: Array<{
+    datasheetId: string;
+    name: string;
+    factionId: string;
+    share: number;
+  }>;
+}
+
 export interface MetaAnalysisResult {
   filteredEventsCount: number;
   filteredListsCount: number;
@@ -140,6 +183,7 @@ export interface MetaAnalysisResult {
   factionBaseWinRate: number;
   unitRows: UnitMetaRow[];
   archetypeRows: ArchetypeMetaRow[];
+  offensiveProfileRows: OffensiveProfileMetaRow[];
   coOccurrences: CoOccurrenceRow[];
   dispositionSummary: Array<{
     disposition: ForceDisposition;
@@ -810,6 +854,16 @@ export function computeMetaAnalytics(
     archetypeRows.sort((a, b) => b.ptsShare - a.ptsShare);
   }
 
+  // 6. Offensive Damage Profiles in the Meta (which S/AP/D profiles dominate: Anti-Horde, Anti-MEQ, Anti-T6 Terminator, Anti-T9/10 Tank, Anti-T12)
+  const offensiveProfileRows = computeOffensiveProfileMeta(
+    datasheets,
+    scopedLists,
+    listUnits.filter((lu) => scopedListIds.has(lu.list_id)),
+    gamesByListId,
+    factionBaseWinRate,
+    k
+  );
+
   return {
     filteredEventsCount: validEvents.length,
     filteredListsCount: scopedLists.length,
@@ -817,11 +871,309 @@ export function computeMetaAnalytics(
     factionBaseWinRate,
     unitRows,
     archetypeRows,
+    offensiveProfileRows,
     coOccurrences,
     dispositionSummary,
     dispositionPairs,
     weeklyTrends,
   };
+}
+
+interface CachedDatasheetWeaponOffense {
+  basePts: number;
+  weapons: Array<{
+    name: string;
+    profileText: string;
+    melee: boolean;
+    cls: OffensiveProfileId;
+    attacksMean: number;
+    rawDmgPot: number;
+  }>;
+}
+
+const OFFENSIVE_PROFILE_DEFS: Array<{
+  id: OffensiveProfileId;
+  label: string;
+  spec: string;
+  targetHint: string;
+}> = [
+  {
+    id: 'anti_horde_t3',
+    label: 'Anti-Horde / Chaff',
+    spec: 'D1 · S3–5 · AP 0/-1',
+    targetHint: 'T3 / W1 Horde & Skirmisher',
+  },
+  {
+    id: 'anti_meq_t4',
+    label: 'Anti-MEQ / Marine',
+    spec: 'D2 · S4–7 · AP -1/-2',
+    targetHint: 'T4 / W2 / 3+ MEQ',
+  },
+  {
+    id: 'anti_teq_t6',
+    label: 'Anti-Terminator / Elite',
+    spec: 'D3 · S6–10 oder S8+ AP -2+ D2',
+    targetHint: 'T6 / W3 / 2+ 4++ Terminatoren & Heavy Inf.',
+  },
+  {
+    id: 'anti_tank_t10',
+    label: 'Anti-Tank / Monster (T9–10)',
+    spec: 'S9–11 · Melta / D6 / D3+2',
+    targetHint: 'T9 Transporter & T10 Panzer / Monster',
+  },
+  {
+    id: 'anti_t12',
+    label: 'Anti-Heavy / T12',
+    spec: 'S12+ · AP -3+ · D3+/D6+',
+    targetHint: 'T12 Land Raider, T11 Heavy & Knights',
+  },
+];
+
+const datasheetOffenseCache = new WeakMap<
+  DatasheetFull[],
+  Map<string, CachedDatasheetWeaponOffense>
+>();
+
+function classifyWeaponOffensiveProfile(w: WeaponProfile): OffensiveProfileId {
+  const dMean = distStats(w.damage).mean;
+  const s = w.s;
+  const ap = w.ap;
+  const hasAntiVeh = w.kws.some(
+    (k) => k.kw === 'anti' && /vehicle|monster/i.test(k.arg ?? '')
+  );
+  const hasAntiInf = w.kws.some(
+    (k) => k.kw === 'anti' && /infantry/i.test(k.arg ?? '')
+  );
+  const hasDev = w.kws.some((k) => k.kw === 'devastating wounds');
+  const meltaNum = w.kws.find((k) => k.kw === 'melta')?.num ?? 0;
+  const effD = dMean + meltaNum * 0.5;
+  const isVariableHighD = /d6/i.test(w.damage_raw ?? '') || effD >= 3.8;
+
+  if ((s >= 12 && effD >= 3) || (hasAntiVeh && effD >= 3)) return 'anti_t12';
+  if ((s >= 9 && (isVariableHighD || meltaNum > 0)) || (s >= 11 && effD >= 2.5)) {
+    return 'anti_tank_t10';
+  }
+  if (
+    (effD >= 2.6 && s >= 6) ||
+    (effD >= 1.9 && s >= 8 && ap >= 2) ||
+    (hasDev && effD >= 2 && (s >= 6 || hasAntiInf))
+  ) {
+    return 'anti_teq_t6';
+  }
+  if (effD >= 1.75 && s >= 4) return 'anti_meq_t4';
+  return 'anti_horde_t3';
+}
+
+function getDatasheetOffenseMap(
+  datasheets: DatasheetFull[]
+): Map<string, CachedDatasheetWeaponOffense> {
+  const existing = datasheetOffenseCache.get(datasheets);
+  if (existing) return existing;
+
+  const map = new Map<string, CachedDatasheetWeaponOffense>();
+  for (const ds of datasheets) {
+    const resolved = resolveUnitLoadout(ds, 'both');
+    const rangedPot = resolved.weapons
+      .filter((w) => !w.melee && w.count > 0)
+      .reduce((acc, w) => acc + distStats(w.attacks).mean * w.count * distStats(w.damage).mean, 0);
+
+    const weapons: CachedDatasheetWeaponOffense['weapons'] = [];
+    for (const w of resolved.weapons) {
+      if (w.count <= 0) continue;
+      const dMean = distStats(w.damage).mean;
+      // Exclude generic backup "Close combat weapon" (S3/4 AP0 D1) on shooting units
+      const isGenericBackupCCW =
+        w.melee &&
+        /^close combat weapon$/i.test(w.name.trim()) &&
+        w.ap === 0 &&
+        dMean <= 1 &&
+        rangedPot > 2;
+      if (isGenericBackupCCW) continue;
+
+      const attacksMean = distStats(w.attacks).mean * w.count;
+      const hitP = w.skill === null ? 1 : Math.max(1, 7 - w.skill) / 6;
+      const rawDmgPot = attacksMean * hitP * dMean;
+      if (rawDmgPot <= 0) continue;
+
+      const dLabel = w.damage_raw && w.damage_raw.trim() ? w.damage_raw.trim() : String(Math.round(dMean));
+      weapons.push({
+        name: w.name,
+        profileText: `S${w.s} · AP-${w.ap} · D${dLabel}`,
+        melee: w.melee,
+        cls: classifyWeaponOffensiveProfile(w),
+        attacksMean,
+        rawDmgPot,
+      });
+    }
+    map.set(ds.id, {
+      basePts: resolved.pts > 0 ? resolved.pts : 100,
+      weapons,
+    });
+  }
+
+  datasheetOffenseCache.set(datasheets, map);
+  return map;
+}
+
+function computeOffensiveProfileMeta(
+  datasheets: DatasheetFull[],
+  scopedLists: ArmyList[],
+  scopedListUnits: ListUnit[],
+  gamesByList: Map<string, TournamentGame[]>,
+  factionBaseWinRate: number,
+  priorK: number
+): OffensiveProfileMetaRow[] {
+  if (scopedLists.length === 0) return [];
+  const dsMap = new Map(datasheets.map((d) => [d.id, d]));
+  const offenseMap = getDatasheetOffenseMap(datasheets);
+  const totalLists = scopedLists.length;
+
+  type ProfileAgg = {
+    totalDmg: number;
+    rangedDmg: number;
+    meleeDmg: number;
+    totalAttacks: number;
+    rangedAttacks: number;
+    meleeAttacks: number;
+    weaponDmg: Map<string, { weaponName: string; profileText: string; melee: boolean; dmg: number }>;
+    unitDmg: Map<string, { datasheetId: string; name: string; factionId: string; dmg: number }>;
+    listDmg: Map<string, number>;
+  };
+
+  const aggs = new Map<OffensiveProfileId, ProfileAgg>();
+  for (const def of OFFENSIVE_PROFILE_DEFS) {
+    aggs.set(def.id, {
+      totalDmg: 0,
+      rangedDmg: 0,
+      meleeDmg: 0,
+      totalAttacks: 0,
+      rangedAttacks: 0,
+      meleeAttacks: 0,
+      weaponDmg: new Map(),
+      unitDmg: new Map(),
+      listDmg: new Map(),
+    });
+  }
+
+  let grandTotalDmg = 0;
+  let grandRangedDmg = 0;
+  let grandMeleeDmg = 0;
+
+  for (const lu of scopedListUnits) {
+    const cached = offenseMap.get(lu.datasheet_id);
+    if (!cached || cached.weapons.length === 0) continue;
+    const ds = dsMap.get(lu.datasheet_id);
+    const scale = Math.max(0.5, Math.min(3, lu.pts / cached.basePts));
+
+    for (const w of cached.weapons) {
+      const agg = aggs.get(w.cls)!;
+      const dmg = w.rawDmgPot * scale;
+      const atk = w.attacksMean * scale;
+      agg.totalDmg += dmg;
+      agg.totalAttacks += atk;
+      grandTotalDmg += dmg;
+      if (w.melee) {
+        agg.meleeDmg += dmg;
+        agg.meleeAttacks += atk;
+        grandMeleeDmg += dmg;
+      } else {
+        agg.rangedDmg += dmg;
+        agg.rangedAttacks += atk;
+        grandRangedDmg += dmg;
+      }
+
+      agg.listDmg.set(lu.list_id, (agg.listDmg.get(lu.list_id) ?? 0) + dmg);
+
+      const wKey = `${w.name}|${w.profileText}|${w.melee ? 'M' : 'R'}`;
+      const prevW = agg.weaponDmg.get(wKey);
+      if (prevW) prevW.dmg += dmg;
+      else agg.weaponDmg.set(wKey, { weaponName: w.name, profileText: w.profileText, melee: w.melee, dmg });
+
+      if (ds) {
+        const prevU = agg.unitDmg.get(ds.id);
+        if (prevU) prevU.dmg += dmg;
+        else agg.unitDmg.set(ds.id, { datasheetId: ds.id, name: ds.name, factionId: ds.faction_id, dmg });
+      }
+    }
+  }
+
+  const p0 = factionBaseWinRate;
+  const k = priorK;
+
+  const rows: OffensiveProfileMetaRow[] = OFFENSIVE_PROFILE_DEFS.map((def) => {
+    const agg = aggs.get(def.id)!;
+    const avgRawDmgPerList = agg.totalDmg / totalLists;
+    // A list "heavily invests" in this offensive profile if it brings >= 1.25x meta avg (min 10 raw dmg)
+    const heavyThreshold = Math.max(10, avgRawDmgPerList * 1.25);
+    const presenceThreshold = Math.max(5, avgRawDmgPerList * 0.3);
+
+    let presenceLists = 0;
+    let heavyLists = 0;
+    let heavyGames = 0;
+    let heavyWins = 0;
+
+    for (const list of scopedLists) {
+      const lDmg = agg.listDmg.get(list.id) ?? 0;
+      if (lDmg >= presenceThreshold) presenceLists += 1;
+      if (lDmg >= heavyThreshold) {
+        heavyLists += 1;
+        const lg = gamesByList.get(list.id) ?? [];
+        for (const g of lg) {
+          heavyGames += 1;
+          if (g.result === 'WIN') heavyWins += 1;
+          else if (g.result === 'DRAW') heavyWins += 0.5;
+        }
+      }
+    }
+
+    const heavyShrunkWr = heavyGames > 0 ? (heavyWins + k * p0) / (heavyGames + k) : p0;
+
+    const topWeapons = Array.from(agg.weaponDmg.values())
+      .sort((a, b) => b.dmg - a.dmg)
+      .slice(0, 3)
+      .map((w) => ({
+        weaponName: w.weaponName,
+        profileText: w.profileText,
+        melee: w.melee,
+        share: agg.totalDmg > 0 ? w.dmg / agg.totalDmg : 0,
+      }));
+
+    const topUnits = Array.from(agg.unitDmg.values())
+      .sort((a, b) => b.dmg - a.dmg)
+      .slice(0, 3)
+      .map((u) => ({
+        datasheetId: u.datasheetId,
+        name: u.name,
+        factionId: u.factionId,
+        share: agg.totalDmg > 0 ? u.dmg / agg.totalDmg : 0,
+      }));
+
+    return {
+      id: def.id,
+      label: def.label,
+      spec: def.spec,
+      targetHint: def.targetHint,
+      totalDmgShare: grandTotalDmg > 0 ? agg.totalDmg / grandTotalDmg : 0,
+      rangedDmgShare: grandRangedDmg > 0 ? agg.rangedDmg / grandRangedDmg : 0,
+      meleeDmgShare: grandMeleeDmg > 0 ? agg.meleeDmg / grandMeleeDmg : 0,
+      rangedRatio: agg.totalDmg > 0 ? agg.rangedDmg / agg.totalDmg : 0,
+      avgAttacksPerList: agg.totalAttacks / totalLists,
+      avgRangedAttacksPerList: agg.rangedAttacks / totalLists,
+      avgMeleeAttacksPerList: agg.meleeAttacks / totalLists,
+      avgRawDmgPerList,
+      avgRangedDmgPerList: agg.rangedDmg / totalLists,
+      avgMeleeDmgPerList: agg.meleeDmg / totalLists,
+      listPresenceRate: presenceLists / totalLists,
+      heavyLists,
+      heavyGames,
+      heavyWinRate: heavyGames > 0 ? heavyWins / heavyGames : 0,
+      heavyWinDelta: heavyGames > 0 ? heavyShrunkWr - p0 : 0,
+      topWeapons,
+      topUnits,
+    };
+  });
+
+  return rows;
 }
 
 /**
