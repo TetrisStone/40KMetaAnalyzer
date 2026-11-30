@@ -627,14 +627,17 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
         <div className="pt-3 border-t border-[#1F2A3C] flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
             {/* Abilities Mode */}
-            <div className="flex items-center gap-2">
+            <div
+              className="flex items-center gap-2"
+              title="Datasheet- & Leader-Abilities (offensiv & defensiv): Immer aktiv = dauerhaft gültige Fähigkeiten, Alle (+ bedingt) = zusätzlich situative & 1×/Spiel-Fähigkeiten (ohne Below-Half-Strength-Buffs)"
+            >
               <span className="text-[11px] text-[#8C9DB5] font-medium">Abilities:</span>
               <div className="inline-flex bg-[#0B111B] p-0.5 rounded-md border border-[#1F2A3C]">
                 {(
                   [
                     { id: 'off', label: 'Aus' },
-                    { id: 'passive', label: 'Passiv' },
-                    { id: 'all', label: 'Alle' },
+                    { id: 'passive', label: 'Immer aktiv' },
+                    { id: 'all', label: 'Alle (+ bedingt)' },
                   ] as const
                 ).map((opt) => (
                   <button

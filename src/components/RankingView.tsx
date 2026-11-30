@@ -20,6 +20,7 @@ import {
   computeFactionRankings,
   computeMetaArchetypeWeights,
   getDatasheetBasePts,
+  getDatasheetSubFaction,
   getLeaderUnitBuffBadges,
   RankingTargetSpec,
   REFERENCE_ATTACKERS,
@@ -347,19 +348,52 @@ export const RankingView: React.FC<RankingViewProps> = ({
     return r.factionName;
   };
 
+  // Allowed leader chapters when Space Marines sub-faction filter is active:
+  // - No filter ('Alle Orden') -> all leaders allowed
+  // - Only 'Adeptus Astartes' -> strictly generic Adeptus Astartes leaders
+  // - Specific chapter(s) (e.g. Dark Angels, or Dark Angels + Adeptus Astartes) ->
+  //   selected chapter(s) + generic Adeptus Astartes leaders (hides other chapters like UM/BA/SW/BT/Sal!)
+  const allowedLeaderSubFactions = useMemo(() => {
+    if (!isSpaceMarines || selectedSubFactions.length === 0) return null;
+    const set = new Set(selectedSubFactions);
+    if (selectedSubFactions.some((s) => s !== 'Adeptus Astartes')) {
+      set.add('Adeptus Astartes');
+    }
+    return set;
+  }, [isSpaceMarines, selectedSubFactions]);
+
+  const isLeaderAllowedForChapter = (leaderId: string): boolean => {
+    if (!allowedLeaderSubFactions) return true;
+    const lDs = dsById.get(leaderId);
+    if (!lDs) return false;
+    return allowedLeaderSubFactions.has(getDatasheetSubFaction(lDs));
+  };
+
   // Multi-select sub-faction / chapter + unit keyword filtering
   const filteredBaseRows = useMemo(() => {
     let list = rows;
     if (showFactionColumn && selectedSubFactions.length > 0) {
       const allowed = new Set(selectedSubFactions);
-      list = list.filter((r) => allowed.has(isSpaceMarines ? r.subFaction : r.factionName));
+      list = list.filter((r) => {
+        if (!allowed.has(isSpaceMarines ? r.subFaction : r.factionName)) return false;
+        if (r.leaderId && !isLeaderAllowedForChapter(r.leaderId)) return false;
+        return true;
+      });
     }
     if (selectedUnitKeywords.length > 0) {
       const wanted = new Set(selectedUnitKeywords.map((k) => k.toLowerCase()));
       list = list.filter((r) => r.keywords.some((k) => wanted.has(k.toLowerCase())));
     }
     return list;
-  }, [rows, showFactionColumn, isSpaceMarines, selectedSubFactions, selectedUnitKeywords]);
+  }, [
+    rows,
+    showFactionColumn,
+    isSpaceMarines,
+    selectedSubFactions,
+    selectedUnitKeywords,
+    allowedLeaderSubFactions,
+    dsById,
+  ]);
 
   const weightNorm = useMemo(() => {
     const rawSum = offenseWeight + defenseWeight + moveWeight + ocWeight;
@@ -721,10 +755,10 @@ export const RankingView: React.FC<RankingViewProps> = ({
               </div>
             )}
 
-            {/* Abilities Mode toggle: Aus | Passiv | Alle */}
+            {/* Abilities Mode toggle: Aus | Immer aktiv | Alle (+ bedingt) */}
             <div
               className="inline-flex items-center bg-[#0B111B] p-1 rounded-md border border-[#1F2A3C]"
-              title="Datasheet- & Leader-Abilities einbeziehen: Passiv = immer aktive Fähigkeiten (z. B. −1 D, Stealth, Azrael Sustained 1 & 4++), Alle = zusätzlich situative & einmalige Fähigkeiten"
+              title="Datasheet- & Leader-Abilities (offensiv & defensiv): Immer aktiv = dauerhaft gültige Fähigkeiten (z. B. −1 Schaden, 4++ Retter, Sustained/Lethal), Alle (+ bedingt) = zusätzlich situative & 1×/Spiel-Fähigkeiten (ohne Below-Half-Strength-Buffs)"
             >
               <span className="px-2 text-[11px] text-[#6E8099] inline-flex items-center gap-1 whitespace-nowrap">
                 <Sparkles className="w-3 h-3 text-amber-400/80" />
@@ -733,8 +767,8 @@ export const RankingView: React.FC<RankingViewProps> = ({
               {(
                 [
                   ['off', 'Aus'],
-                  ['passive', 'Passiv'],
-                  ['all', 'Alle'],
+                  ['passive', 'Immer aktiv'],
+                  ['all', 'Alle (+ bedingt)'],
                 ] as Array<[AbilityMode, string]>
               ).map(([mode, lbl]) => (
                 <button
@@ -1707,27 +1741,36 @@ export const RankingView: React.FC<RankingViewProps> = ({
                         </span>
                         {!row.leaderId &&
                           row.variantId === 'base' &&
-                          row.availableLeaderIds.length > 0 && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setLeaderPickerQuery('');
-                                setLeaderPickerUnitId(row.datasheetId);
-                              }}
-                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] rounded border transition-colors cursor-pointer ${
-                                (selectedLeadersByUnit[row.datasheetId]?.length ?? 0) > 0
-                                  ? 'bg-violet-500/20 border-violet-400/60 text-violet-200 font-medium'
-                                  : 'bg-[#0B111B] border-[#253347] text-[#8C9DB5] hover:text-violet-200 hover:border-violet-400/50'
-                              }`}
-                              title="Leader für diese Einheit auswählen — jede Auswahl erzeugt eine eigene Zeile in der Rangliste"
-                            >
-                              <Users className="w-3 h-3" />
-                              {(selectedLeadersByUnit[row.datasheetId]?.length ?? 0) > 0
-                                ? `${selectedLeadersByUnit[row.datasheetId].length} Leader`
-                                : `+ Leader (${row.availableLeaderIds.length})`}
-                            </button>
-                          )}
+                          (() => {
+                            const visibleAvailableIds = row.availableLeaderIds.filter(
+                              isLeaderAllowedForChapter
+                            );
+                            if (visibleAvailableIds.length === 0) return null;
+                            const activeSelectedCount = (
+                              selectedLeadersByUnit[row.datasheetId] ?? []
+                            ).filter(isLeaderAllowedForChapter).length;
+                            return (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setLeaderPickerQuery('');
+                                  setLeaderPickerUnitId(row.datasheetId);
+                                }}
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] rounded border transition-colors cursor-pointer ${
+                                  activeSelectedCount > 0
+                                    ? 'bg-violet-500/20 border-violet-400/60 text-violet-200 font-medium'
+                                    : 'bg-[#0B111B] border-[#253347] text-[#8C9DB5] hover:text-violet-200 hover:border-violet-400/50'
+                                }`}
+                                title="Leader für diese Einheit auswählen — jede Auswahl erzeugt eine eigene Zeile in der Rangliste"
+                              >
+                                <Users className="w-3 h-3" />
+                                {activeSelectedCount > 0
+                                  ? `${activeSelectedCount} Leader`
+                                  : `+ Leader (${visibleAvailableIds.length})`}
+                              </button>
+                            );
+                          })()}
                       </div>
                       {row.activeAbilityBadges.length > 0 && (
                         <div className="flex flex-wrap gap-1 mt-1">
@@ -1939,6 +1982,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
         const unitDs = dsById.get(leaderPickerUnitId);
         if (!unitDs) return null;
         const legalLeaders = (unitDs.leaderIds ?? [])
+          .filter(isLeaderAllowedForChapter)
           .map((id) => dsById.get(id))
           .filter((d): d is DatasheetFull => Boolean(d))
           .sort((a, b) => a.name.localeCompare(b.name));
@@ -1946,7 +1990,9 @@ export const RankingView: React.FC<RankingViewProps> = ({
         const visibleLeaders = q
           ? legalLeaders.filter((l) => l.name.toLowerCase().includes(q))
           : legalLeaders;
-        const selectedForUnit = selectedLeadersByUnit[unitDs.id] ?? [];
+        const selectedForUnit = (selectedLeadersByUnit[unitDs.id] ?? []).filter(
+          isLeaderAllowedForChapter
+        );
 
         return (
           <div
@@ -1963,7 +2009,8 @@ export const RankingView: React.FC<RankingViewProps> = ({
                     Leader für {unitDs.name}
                   </div>
                   <div className="text-xs text-[#8C9DB5] mt-0.5">
-                    Jeder ausgewählte Leader erzeugt eine eigene Zeile in der Rangliste ({legalLeaders.length} legal)
+                    Jeder ausgewählte Leader erzeugt eine eigene Zeile in der Rangliste ({legalLeaders.length}{' '}
+                    {allowedLeaderSubFactions ? 'passend zum Orden-Filter' : 'legal'})
                   </div>
                 </div>
                 <button

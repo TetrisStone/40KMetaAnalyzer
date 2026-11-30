@@ -42,6 +42,7 @@ import {
   evaluateUnitAcrossArchetypes,
   getAbilityKey,
   getDatasheetBasePts,
+  getDatasheetSubFaction,
   getLeaderUnitBuffBadges,
   resolveUnitLoadout,
   WeaponModeFilter,
@@ -57,6 +58,7 @@ interface UnitDetailViewProps {
   initialVariantLabel?: string;
   initialLeaderId?: string | null;
   initialAbilityMode?: AbilityMode;
+  allowedSubFactions?: string[];
   allDatasheets: DatasheetFull[];
   archetypes: TargetArchetype[];
   mods: Modifiers;
@@ -77,6 +79,7 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
   initialVariantLabel,
   initialLeaderId,
   initialAbilityMode = 'passive',
+  allowedSubFactions,
   allDatasheets,
   archetypes,
   mods,
@@ -190,15 +193,30 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
     [allDatasheets]
   );
 
-  // Legal leaders for THIS unit, and legal bodyguards if THIS unit is itself a leader
-  const legalLeaders = useMemo(
-    () =>
-      (datasheet.leaderIds ?? [])
-        .map((id) => dsById.get(id))
-        .filter((d): d is DatasheetFull => Boolean(d))
-        .sort((a, b) => a.name.localeCompare(b.name)),
-    [datasheet.leaderIds, dsById]
-  );
+  // Legal leaders for THIS unit, filtered by active Space Marines chapter filter if set
+  const legalLeaders = useMemo(() => {
+    const allowedSet =
+      datasheet.faction_id === 'SM' && allowedSubFactions && allowedSubFactions.length > 0
+        ? (() => {
+            const s = new Set(allowedSubFactions);
+            if (allowedSubFactions.some((ch) => ch !== 'Adeptus Astartes')) {
+              s.add('Adeptus Astartes');
+            }
+            return s;
+          })()
+        : null;
+
+    return (datasheet.leaderIds ?? [])
+      .map((id) => dsById.get(id))
+      .filter((d): d is DatasheetFull => {
+        if (!d) return false;
+        if (allowedSet && d.id !== initialLeaderId && !allowedSet.has(getDatasheetSubFaction(d))) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [datasheet.leaderIds, datasheet.faction_id, dsById, allowedSubFactions, initialLeaderId]);
 
   const ledBodyguards = useMemo(
     () =>
@@ -238,6 +256,7 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
     const addFrom = (d: DatasheetFull) => {
       for (const ab of d.abilities) {
         if (!ab.effect) continue;
+        if (ab.effect.requiresDamagedState) continue;
         if (mode === 'all' || (mode === 'passive' && ab.effect.timing === 'always')) {
           s.add(getAbilityKey(ab));
         }
@@ -966,8 +985,8 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
                 <div className="inline-flex gap-1">
                   {(
                     [
-                      ['passive', 'Nur Passive'],
-                      ['all', 'Alle an'],
+                      ['passive', 'Immer aktiv'],
+                      ['all', 'Alle (+ bedingt)'],
                       ['off', 'Alle aus'],
                     ] as Array<[AbilityMode, string]>
                   ).map(([m, lbl]) => (
@@ -995,12 +1014,13 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
                   const key = getAbilityKey(ab);
                   const active = enabledAbilityKeys.has(key);
                   const eff = ab.effect!;
-                  const timingLabel =
-                    eff.timing === 'always'
-                      ? 'Passiv'
-                      : eff.timing === 'once_per_battle'
-                      ? '1×/Spiel'
-                      : 'Situativ';
+                  const timingLabel = eff.requiresDamagedState
+                    ? 'Angeschlagen'
+                    : eff.timing === 'always'
+                    ? 'Immer aktiv'
+                    : eff.timing === 'once_per_battle'
+                    ? '1×/Spiel'
+                    : 'Situativ';
                   const scopeLabel = eff.scope === 'unit' ? 'Trupp' : 'Modell';
                   return (
                     <button

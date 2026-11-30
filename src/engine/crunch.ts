@@ -1102,6 +1102,10 @@ export function crunch(
 
   const finalSummary = summarizeTargetState(state, M, W);
   const ptsPerModel = target.pts_per_model ?? 0;
+  const expectedPtsKilled =
+    M === 1
+      ? Math.min(1, finalSummary.expectedWoundsLost / W) * ptsPerModel
+      : finalSummary.expectedKills * ptsPerModel;
 
   return {
     expectedAttacks: breakdowns.reduce((s, b) => s + b.expectedAttacks, 0),
@@ -1114,7 +1118,7 @@ export function crunch(
     expectedDevWounds: breakdowns.reduce((s, b) => s + b.expectedDevWounds, 0),
     expectedDamage: finalSummary.expectedWoundsLost,
     expectedModelsKilled: finalSummary.expectedKills,
-    expectedPtsKilled: finalSummary.expectedKills * ptsPerModel,
+    expectedPtsKilled,
     killDistribution: finalSummary.killDist,
     wipeProbability: finalSummary.killDist[M] ?? 0,
     weaponBreakdowns: breakdowns,

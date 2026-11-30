@@ -1,6 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Bar,
+  BarChart,
   CartesianGrid,
+  Cell,
   Legend,
   Line,
   LineChart,
@@ -18,6 +21,7 @@ import {
   DatasheetFull,
   ListUnit,
   PointChangeMarker,
+  TargetArchetype,
   TournamentEvent,
   TournamentGame,
   TournamentParticipant,
@@ -31,6 +35,7 @@ interface MetaViewProps {
   listUnits: ListUnit[];
   games: TournamentGame[];
   datasheets: DatasheetFull[];
+  archetypes: TargetArchetype[];
   pointChanges: PointChangeMarker[];
   rules: RulesConfig;
   onSelectUnit: (datasheetId: string) => void;
@@ -46,11 +51,12 @@ export const MetaView: React.FC<MetaViewProps> = ({
   listUnits,
   games,
   datasheets,
+  archetypes,
   pointChanges,
   rules,
   onSelectUnit,
 }) => {
-  const [subTab, setSubTab] = useState<'units' | 'lift' | 'dispositions' | 'trends'>('units');
+  const [subTab, setSubTab] = useState<'units' | 'archetypes' | 'lift' | 'dispositions' | 'trends'>('units');
   const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null);
   const [subFaction, setSubFaction] = useState<string>('ALL');
 
@@ -102,7 +108,8 @@ export const MetaView: React.FC<MetaViewProps> = ({
         games,
         datasheets,
         { ...filter, factionId: activeFactionId, subFaction: activeSubFaction },
-        effectiveRules
+        effectiveRules,
+        archetypes
       ),
     [
       events,
@@ -111,6 +118,7 @@ export const MetaView: React.FC<MetaViewProps> = ({
       listUnits,
       games,
       datasheets,
+      archetypes,
       filter,
       activeFactionId,
       activeSubFaction,
@@ -318,10 +326,11 @@ export const MetaView: React.FC<MetaViewProps> = ({
       </div>
 
       {/* Sub-Navigation */}
-      <div className="flex items-center gap-1 bg-[#111827] p-1 rounded-lg border border-[#1F2A3C] w-fit">
+      <div className="flex flex-wrap items-center gap-1 bg-[#111827] p-1 rounded-lg border border-[#1F2A3C] w-fit">
         {(
           [
             ['units', 'Usage & Win-Delta'],
+            ['archetypes', 'Ziel-Archetypen'],
             ['lift', 'Ko-Okkurrenz (Lift)'],
             ['dispositions', 'Force Dispositions & Paare'],
             ['trends', 'Wochen-Trends'],
@@ -514,6 +523,276 @@ export const MetaView: React.FC<MetaViewProps> = ({
             ) : (
               <div className="text-xs text-[#6E8099]">Einheit links auswählen.</div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 1b: Ziel-Archetypen in der Meta */}
+      {subTab === 'archetypes' && (
+        <div className="space-y-5">
+          {/* Bar Chart: Meta Point Share & Heavy Win-Delta */}
+          <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-[#E6EDF5]">
+                  Ziel-Archetypen im aktuellen Meta (Punkte-Anteil &amp; Schwerpunkt-Erfolg)
+                </h3>
+                <p className="text-xs text-[#8C9DB5] mt-0.5">
+                  Jede Turniereinheit wird einem der 11 Ziel-Archetypen zugeordnet. Der Punkte-Anteil zeigt, welche Ziele dir am Tisch am häufigsten gegenüberstehen – und die Schwerpunkt-Winrate (≥ 350 Pkt in einer Liste), wie erfolgreich dieser Archetyp gerade abschneidet.
+                </p>
+              </div>
+              <div className="flex items-center gap-3 text-[11px] text-[#8C9DB5]">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-emerald-400" />
+                  Schwerpunkt &gt; +1 pp
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-amber-400" />
+                  Neutral
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-red-400" />
+                  Schwerpunkt &lt; −1 pp
+                </span>
+              </div>
+            </div>
+
+            {meta.archetypeRows.length > 0 ? (
+              <div className="h-80">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={meta.archetypeRows.map((r) => ({
+                      name: r.label.replace(/\s*\([^)]*\)/g, ''),
+                      fullLabel: r.label,
+                      ptsSharePct: Number((r.ptsShare * 100).toFixed(1)),
+                      listUsagePct: Number((r.listUsageRate * 100).toFixed(1)),
+                      heavyDeltaPp: Number((r.heavyWinDelta * 100).toFixed(1)),
+                      heavyGames: r.heavyGames,
+                      heavyLists: r.heavyLists,
+                      avgPts: Math.round(r.avgPtsWhenTaken),
+                    }))}
+                    layout="vertical"
+                    margin={{ top: 6, right: 28, bottom: 6, left: 14 }}
+                  >
+                    <CartesianGrid stroke="#1F2A3C" strokeDasharray="3 3" horizontal={false} />
+                    <XAxis
+                      type="number"
+                      unit="%"
+                      stroke="#8C9DB5"
+                      tick={{ fontSize: 11 }}
+                    />
+                    <YAxis
+                      type="category"
+                      dataKey="name"
+                      width={210}
+                      stroke="#CBD5E1"
+                      tick={{ fontSize: 11 }}
+                    />
+                    <Tooltip
+                      cursor={{ fill: 'rgba(148, 163, 184, 0.08)' }}
+                      content={({ active, payload }) => {
+                        if (!active || !payload || !payload.length) return null;
+                        const d = payload[0].payload as {
+                          fullLabel: string;
+                          ptsSharePct: number;
+                          listUsagePct: number;
+                          heavyDeltaPp: number;
+                          heavyGames: number;
+                          heavyLists: number;
+                          avgPts: number;
+                        };
+                        return (
+                          <div className="bg-[#0E1522] border border-[#253347] rounded-md p-3 text-xs space-y-1 shadow-xl">
+                            <div className="font-semibold text-[#E6EDF5]">{d.fullLabel}</div>
+                            <div className="font-mono tabular-nums space-y-0.5 pt-1 border-t border-[#1F2A3C]">
+                              <div>
+                                Meta-Anteil (Punkte):{' '}
+                                <span className="text-amber-300 font-semibold">
+                                  {d.ptsSharePct.toFixed(1)} %
+                                </span>
+                              </div>
+                              <div>
+                                In Listen enthalten:{' '}
+                                <span className="text-[#E6EDF5]">
+                                  {d.listUsagePct.toFixed(1)} %
+                                </span>{' '}
+                                <span className="text-[#8C9DB5]">(Ø {d.avgPts} Pkt)</span>
+                              </div>
+                              <div>
+                                Schwerpunkt (≥350 Pkt):{' '}
+                                {d.heavyGames > 0 ? (
+                                  <span
+                                    className={
+                                      d.heavyDeltaPp > 1
+                                        ? 'text-emerald-400 font-semibold'
+                                        : d.heavyDeltaPp < -1
+                                        ? 'text-red-400 font-semibold'
+                                        : 'text-[#CBD5E1]'
+                                    }
+                                  >
+                                    {d.heavyDeltaPp >= 0 ? '+' : ''}
+                                    {d.heavyDeltaPp.toFixed(1)} pp ({d.heavyLists} Listen ·{' '}
+                                    {d.heavyGames}G)
+                                  </span>
+                                ) : (
+                                  <span className="text-[#6E8099]">zu wenig Daten</span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      }}
+                    />
+                    <Bar dataKey="ptsSharePct" name="Meta-Anteil (Punkte %)" radius={[0, 4, 4, 0]}>
+                      {meta.archetypeRows.map((r) => {
+                        const pp = r.heavyWinDelta * 100;
+                        const color =
+                          r.heavyGames < 10
+                            ? '#F59E0B'
+                            : pp > 1
+                            ? '#34D399'
+                            : pp < -1
+                            ? '#F87171'
+                            : '#F59E0B';
+                        return <Cell key={r.archetypeId} fill={color} />;
+                      })}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            ) : (
+              <div className="py-10 text-center text-xs text-[#6E8099]">
+                Keine Archetyp-Daten im gewählten Filter vorhanden.
+              </div>
+            )}
+          </div>
+
+          {/* Full Archetypes Table */}
+          <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-[#1F2A3C] bg-[#0E1522] text-xs font-medium text-[#8C9DB5]">
+                    <th className="py-2.5 px-4">Ziel-Archetyp</th>
+                    <th className="py-2.5 px-3 text-right">Meta-Anteil (Pkt)</th>
+                    <th className="py-2.5 px-3 text-right">In Listen</th>
+                    <th className="py-2.5 px-3 text-right">Ø Pkt / Liste</th>
+                    <th
+                      className="py-2.5 px-3 text-right"
+                      title="Shrunk Win-Delta aller Listen mit mindestens 1 Einheit dieses Archetyps"
+                    >
+                      Win-Delta (Präsenz)
+                    </th>
+                    <th
+                      className="py-2.5 px-3 text-right"
+                      title="Winrate & Shrunk Win-Delta von Schwerpunkt-Listen mit mindestens 350 Punkten in diesem Archetyp"
+                    >
+                      Schwerpunkt (≥ 350 Pkt)
+                    </th>
+                    <th className="py-2.5 px-4">Meistgespielte Vertreter</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#1A2434] text-xs">
+                  {meta.archetypeRows.map((row) => (
+                    <tr key={row.archetypeId} className="hover:bg-[#162033]">
+                      <td className="py-2.5 px-4">
+                        <div className="font-medium text-[#E6EDF5]">{row.label}</div>
+                        <div className="text-[11px] font-mono text-[#6E8099] mt-0.5">
+                          {row.profileText} · {row.unitEntriesCount} Trupps
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                        <div className="font-semibold text-amber-300">
+                          {(row.ptsShare * 100).toFixed(1)} %
+                        </div>
+                        <div className="w-20 ml-auto h-1.5 bg-[#0B111B] rounded-full overflow-hidden mt-1">
+                          <div
+                            className="h-full bg-amber-400 rounded-full"
+                            style={{ width: `${Math.min(100, row.ptsShare * 320)}%` }}
+                          />
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#E6EDF5]">
+                        <div>{(row.listUsageRate * 100).toFixed(1)} %</div>
+                        <div className="text-[10px] text-[#6E8099]">
+                          {row.listsWithArchetype} Listen
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#CBD5E1]">
+                        <div>{Math.round(row.avgPtsWhenTaken)} Pkt</div>
+                        <div className="text-[10px] text-[#6E8099]">
+                          Ø {row.avgUnitsWhenTaken.toFixed(1)} Einh.
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                        {row.games > 0 ? (
+                          <>
+                            <div
+                              className={
+                                row.winDelta > 0.005
+                                  ? 'text-emerald-400 font-semibold'
+                                  : row.winDelta < -0.005
+                                  ? 'text-red-400 font-semibold'
+                                  : 'text-[#CBD5E1]'
+                              }
+                            >
+                              {row.winDelta >= 0 ? '+' : ''}
+                              {(row.winDelta * 100).toFixed(1)} pp
+                            </div>
+                            <div className="text-[10px] text-[#6E8099]">
+                              WR {(row.rawWinRate * 100).toFixed(1)} % ({row.games}G)
+                            </div>
+                          </>
+                        ) : (
+                          <span className="text-[#6E8099]">—</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                        {row.heavyGames > 0 ? (
+                          <>
+                            <div
+                              className={
+                                row.heavyWinDelta > 0.01
+                                  ? 'text-emerald-400 font-semibold'
+                                  : row.heavyWinDelta < -0.01
+                                  ? 'text-red-400 font-semibold'
+                                  : 'text-[#CBD5E1]'
+                              }
+                            >
+                              {row.heavyWinDelta >= 0 ? '+' : ''}
+                              {(row.heavyWinDelta * 100).toFixed(1)} pp
+                            </div>
+                            <div className="text-[10px] text-[#6E8099]">
+                              WR {(row.heavyWinRate * 100).toFixed(1)} % · {row.heavyLists}L (
+                              {row.heavyGames}G)
+                            </div>
+                          </>
+                        ) : (
+                          <span className="text-[#6E8099]">—</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-4">
+                        <div className="flex flex-wrap gap-1">
+                          {row.topUnits.map((u) => (
+                            <button
+                              key={u.datasheetId}
+                              type="button"
+                              onClick={() => onSelectUnit(u.datasheetId)}
+                              className="px-2 py-0.5 text-[11px] rounded bg-[#0B111B] border border-[#253347] text-[#CBD5E1] hover:border-amber-400/60 hover:text-amber-200 transition-colors cursor-pointer"
+                            >
+                              {u.name}{' '}
+                              <span className="font-mono text-[10px] text-[#6E8099]">
+                                ({u.count})
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}

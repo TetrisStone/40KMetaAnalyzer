@@ -50,7 +50,7 @@ const TARGET_ARCHETYPES = [
   { id: 'horde_t3', label: 'T3 / W1 / 5+ Horde (10 Modelle)', t: 3, sv: 5, inv: null, w: 1, fnp: null, dr: 0, models: 10, kws: ['Infantry'], ppm: 6.5, wm: 12 },
   { id: 'skirmish_t3', label: 'T3 / W1 / 4+ Skirmisher (10 Modelle)', t: 3, sv: 4, inv: null, w: 1, fnp: null, dr: 0, models: 10, kws: ['Infantry'], ppm: 9.0, wm: 8 },
   { id: 'meq_t4', label: 'T4 / W2 / 3+ MEQ (5 Modelle)', t: 4, sv: 3, inv: null, w: 2, fnp: null, dr: 0, models: 5, kws: ['Infantry'], ppm: 16.0, wm: 16 },
-  { id: 'teq_t5', label: 'T5 / W3 / 2+ 4++ Elite Terminator (5 Modelle)', t: 5, sv: 2, inv: 4, w: 3, fnp: null, dr: 0, models: 5, kws: ['Infantry'], ppm: 36.0, wm: 13 },
+  { id: 'teq_t5', label: 'T6 / W3 / 2+ 4++ Elite Terminator (5 Modelle)', t: 6, sv: 2, inv: 4, w: 3, fnp: null, dr: 0, models: 5, kws: ['Infantry'], ppm: 36.0, wm: 13 },
   { id: 'gravis_t6', label: 'T6 / W3 / 3+ Heavy Infantry (6 Modelle)', t: 6, sv: 3, inv: null, w: 3, fnp: null, dr: 0, models: 6, kws: ['Infantry'], ppm: 32.0, wm: 8 },
   { id: 'bikes_t5', label: 'T5 / W3 / 3+ Bikes & Kavallerie (6 Modelle)', t: 5, sv: 3, inv: 4, w: 3, fnp: null, dr: 0, models: 6, kws: ['Mounted'], ppm: 28.0, wm: 7 },
   { id: 'light_veh_t9', label: 'T9 / W10 / 3+ Transporter / Läufer', t: 9, sv: 3, inv: null, w: 10, fnp: null, dr: 0, models: 1, kws: ['Vehicle'], ppm: 95.0, wm: 9 },

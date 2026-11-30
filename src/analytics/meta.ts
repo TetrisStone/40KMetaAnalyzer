@@ -15,6 +15,7 @@ import {
   computeFactionRankings,
   computeMetaArchetypeWeights,
   getDatasheetSubFaction,
+  matchDatasheetToArchetypeId,
 } from './mathhammer';
 import { DEFAULT_CTX, EMPTY_MODS } from '../engine/crunch';
 
@@ -109,12 +110,36 @@ export interface MispricingPoint {
   abilityBadges: string[];
 }
 
+export interface ArchetypeMetaRow {
+  archetypeId: string;
+  label: string;
+  profileText: string; // e.g. "T6 · W3 · 2+/4++"
+  unitEntriesCount: number;
+  unitShare: number; // 0..1 share of all classified unit entries
+  totalPts: number;
+  ptsShare: number; // 0..1 share of total classified points (Meta weight!)
+  listsWithArchetype: number;
+  listUsageRate: number; // 0..1 share of scoped lists containing >=1 unit of this archetype
+  avgPtsWhenTaken: number;
+  avgUnitsWhenTaken: number;
+  games: number;
+  rawWinRate: number;
+  shrunkWinRate: number;
+  winDelta: number; // shrunkWinRate - factionBaseWinRate
+  heavyLists: number; // lists investing >= 350 pts into this archetype
+  heavyGames: number;
+  heavyWinRate: number;
+  heavyWinDelta: number;
+  topUnits: Array<{ datasheetId: string; name: string; count: number }>;
+}
+
 export interface MetaAnalysisResult {
   filteredEventsCount: number;
   filteredListsCount: number;
   filteredGamesCount: number;
   factionBaseWinRate: number;
   unitRows: UnitMetaRow[];
+  archetypeRows: ArchetypeMetaRow[];
   coOccurrences: CoOccurrenceRow[];
   dispositionSummary: Array<{
     disposition: ForceDisposition;
@@ -229,7 +254,8 @@ export function computeMetaAnalytics(
   games: TournamentGame[],
   datasheets: DatasheetFull[],
   filter: MetaFilter,
-  rules: RulesConfig = DEFAULT_11TH_RULES
+  rules: RulesConfig = DEFAULT_11TH_RULES,
+  archetypes: TargetArchetype[] = []
 ): MetaAnalysisResult {
   const dsMap = new Map(datasheets.map((d) => [d.id, d]));
 
@@ -636,12 +662,161 @@ export function computeMetaAnalytics(
       return { week, totalLists: data.lists, unitUsage };
     });
 
+  // 5. Target Archetype Meta Distribution & Success (how often & how successfully each archetype is played)
+  const archetypeRows: ArchetypeMetaRow[] = [];
+  if (archetypes.length > 0 && scopedLists.length > 0) {
+    const dsToArch = new Map<string, string>();
+    for (const ds of datasheets) {
+      dsToArch.set(ds.id, matchDatasheetToArchetypeId(ds, archetypes));
+    }
+
+    // Group listUnits with pts by listId (only scopedLists)
+    const listEntriesByList = new Map<string, ListUnit[]>();
+    for (const lu of listUnits) {
+      if (!scopedListIds.has(lu.list_id)) continue;
+      let arr = listEntriesByList.get(lu.list_id);
+      if (!arr) {
+        arr = [];
+        listEntriesByList.set(lu.list_id, arr);
+      }
+      arr.push(lu);
+    }
+
+    interface ArchAgg {
+      unitEntriesCount: number;
+      totalPts: number;
+      listsWithArchetype: number;
+      wins: number;
+      games: number;
+      heavyLists: number;
+      heavyWins: number;
+      heavyGames: number;
+      unitCounts: Map<string, number>;
+    }
+
+    const archAggs = new Map<string, ArchAgg>();
+    for (const a of archetypes) {
+      archAggs.set(a.id, {
+        unitEntriesCount: 0,
+        totalPts: 0,
+        listsWithArchetype: 0,
+        wins: 0,
+        games: 0,
+        heavyLists: 0,
+        heavyWins: 0,
+        heavyGames: 0,
+        unitCounts: new Map(),
+      });
+    }
+
+    let grandTotalEntries = 0;
+    let grandTotalPts = 0;
+    const HEAVY_PTS_THRESHOLD = 350;
+
+    for (const l of scopedLists) {
+      const entries = listEntriesByList.get(l.id) ?? [];
+      if (entries.length === 0) continue;
+
+      const listPtsByArch = new Map<string, number>();
+      const listCountByArch = new Map<string, number>();
+
+      for (const lu of entries) {
+        const ds = dsMap.get(lu.datasheet_id);
+        if (!ds) continue;
+        if (filter.factionId !== 'ALL' && ds.faction_id !== l.faction_id) continue;
+        const archId = dsToArch.get(ds.id);
+        if (!archId) continue;
+        const agg = archAggs.get(archId);
+        if (!agg) continue;
+
+        const pts =
+          lu.pts && lu.pts > 0
+            ? lu.pts
+            : ds.costs.find((c) => c.pts > 0)?.pts ?? 100;
+
+        agg.unitEntriesCount += 1;
+        agg.totalPts += pts;
+        agg.unitCounts.set(ds.id, (agg.unitCounts.get(ds.id) ?? 0) + 1);
+        grandTotalEntries += 1;
+        grandTotalPts += pts;
+
+        listPtsByArch.set(archId, (listPtsByArch.get(archId) ?? 0) + pts);
+        listCountByArch.set(archId, (listCountByArch.get(archId) ?? 0) + 1);
+      }
+
+      const listGames = gamesByListId.get(l.id) ?? [];
+      let listWins = 0;
+      for (const g of listGames) {
+        listWins += g.result === 'WIN' ? 1 : g.result === 'DRAW' ? 0.5 : 0;
+      }
+
+      for (const [archId, archPts] of listPtsByArch.entries()) {
+        const agg = archAggs.get(archId);
+        if (!agg) continue;
+        agg.listsWithArchetype += 1;
+        agg.wins += listWins;
+        agg.games += listGames.length;
+        if (archPts >= HEAVY_PTS_THRESHOLD) {
+          agg.heavyLists += 1;
+          agg.heavyWins += listWins;
+          agg.heavyGames += listGames.length;
+        }
+      }
+    }
+
+    const p0 = factionBaseWinRate;
+    const totalLists = Math.max(1, scopedLists.length);
+
+    for (const a of archetypes) {
+      const agg = archAggs.get(a.id)!;
+      const rawWr = agg.games > 0 ? agg.wins / agg.games : p0;
+      const shrunkWr = (agg.wins + k * p0) / (agg.games + k);
+      const heavyShrunkWr = (agg.heavyWins + k * p0) / (agg.heavyGames + k);
+      const topUnits = Array.from(agg.unitCounts.entries())
+        .sort((x, y) => y[1] - x[1])
+        .slice(0, 3)
+        .map(([dsId, count]) => ({
+          datasheetId: dsId,
+          name: dsMap.get(dsId)?.name ?? dsId,
+          count,
+        }));
+
+      archetypeRows.push({
+        archetypeId: a.id,
+        label: a.label,
+        profileText: `T${a.t} · W${a.w} · ${a.sv}+${a.inv ? `/${a.inv}++` : ''}`,
+        unitEntriesCount: agg.unitEntriesCount,
+        unitShare: grandTotalEntries > 0 ? agg.unitEntriesCount / grandTotalEntries : 0,
+        totalPts: agg.totalPts,
+        ptsShare: grandTotalPts > 0 ? agg.totalPts / grandTotalPts : 0,
+        listsWithArchetype: agg.listsWithArchetype,
+        listUsageRate: agg.listsWithArchetype / totalLists,
+        avgPtsWhenTaken:
+          agg.listsWithArchetype > 0 ? agg.totalPts / agg.listsWithArchetype : 0,
+        avgUnitsWhenTaken:
+          agg.listsWithArchetype > 0 ? agg.unitEntriesCount / agg.listsWithArchetype : 0,
+        games: agg.games,
+        rawWinRate: rawWr,
+        shrunkWinRate: shrunkWr,
+        winDelta: shrunkWr - p0,
+        heavyLists: agg.heavyLists,
+        heavyGames: agg.heavyGames,
+        heavyWinRate: agg.heavyGames > 0 ? agg.heavyWins / agg.heavyGames : 0,
+        heavyWinDelta: agg.heavyGames > 0 ? heavyShrunkWr - p0 : 0,
+        topUnits,
+      });
+    }
+
+    archetypeRows.sort((a, b) => b.ptsShare - a.ptsShare);
+  }
+
   return {
     filteredEventsCount: validEvents.length,
     filteredListsCount: scopedLists.length,
     filteredGamesCount: scopedGames.length,
     factionBaseWinRate,
     unitRows,
+    archetypeRows,
     coOccurrences,
     dispositionSummary,
     dispositionPairs,
@@ -762,7 +937,7 @@ export function computeMispricingAnalysis(
       rules,
       'all',
       'min',
-      false,
+      true,
       abilityMode,
       datasheets
     );

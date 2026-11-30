@@ -383,14 +383,77 @@ export function resolveUnitLoadout(
   }
 
   const wargearExtraPts = computeWargearExtraPts(ds, allActiveWeapons);
+  const legalWeapons = excludeRedundantCloseQuarters(ds, filteredWeapons, unitSize);
   return {
     unitSize,
     basePts,
     wargearExtraPts,
     pts: basePts + wargearExtraPts,
     source: chosenSource,
-    weapons: filteredWeapons,
+    weapons: legalWeapons,
   };
+}
+
+function isCloseQuartersOrPistol(w: WeaponProfile): boolean {
+  return w.kws.some((k) => {
+    const kw = k.kw.toLowerCase();
+    return kw === 'pistol' || kw === 'close-quarters';
+  });
+}
+
+function isMonsterOrVehicle(ds: DatasheetFull): boolean {
+  return ds.keywords.some((k) => {
+    const low = k.toLowerCase();
+    return low === 'vehicle' || low === 'monster';
+  });
+}
+
+/**
+ * 11th/10th Edition Shooting rule: non-Vehicle / non-Monster models cannot fire
+ * Close-Quarters (Pistol) weapons in the same phase as non-Close-Quarters ranged weapons.
+ * Models without a main ranged weapon (e.g. a Sergeant/Champion carrying only a pistol + melee)
+ * keep their Close-Quarters weapon; redundant pistols carried alongside rifles are excluded.
+ */
+function excludeRedundantCloseQuarters(
+  ds: DatasheetFull,
+  weapons: WeaponProfile[],
+  unitSize: number
+): WeaponProfile[] {
+  if (isMonsterOrVehicle(ds)) return weapons;
+
+  const rangedNonCQ = weapons.filter((w) => !w.melee && w.count > 0 && !isCloseQuartersOrPistol(w));
+  const rangedCQ = weapons.filter((w) => !w.melee && w.count > 0 && isCloseQuartersOrPistol(w));
+  if (rangedNonCQ.length === 0 || rangedCQ.length === 0) return weapons;
+
+  const nonCQCount = rangedNonCQ.reduce((s, w) => s + w.count, 0);
+  let remainingFreeModels = Math.max(0, unitSize - nonCQCount);
+
+  // Prefer keeping the strongest Close-Quarters weapon first for any models without a main gun (e.g. Sergeant)
+  const cqRanked = [...rangedCQ].sort((a, b) => {
+    const dmgA = Object.entries(a.damage).reduce((s, [k, p]) => s + Number(k) * p, 0);
+    const dmgB = Object.entries(b.damage).reduce((s, [k, p]) => s + Number(k) * p, 0);
+    return b.s * dmgB - a.s * dmgA;
+  });
+
+  const keepCountByRef = new Map<WeaponProfile, number>();
+  for (const w of cqRanked) {
+    const take = Math.min(w.count, remainingFreeModels);
+    keepCountByRef.set(w, take);
+    remainingFreeModels -= take;
+  }
+
+  const out: WeaponProfile[] = [];
+  for (const w of weapons) {
+    if (!w.melee && isCloseQuartersOrPistol(w)) {
+      const keep = keepCountByRef.get(w) ?? 0;
+      if (keep > 0) {
+        out.push(keep === w.count ? w : { ...w, count: keep });
+      }
+    } else {
+      out.push(w);
+    }
+  }
+  return out;
 }
 
 function weaponListSignature(weapons: WeaponProfile[]): string {
@@ -474,7 +537,8 @@ export function generateLoadoutVariants(
 
   const pushAutoVariant = (label: string, allVarWeapons: WeaponProfile[]) => {
     if (autoAdded >= MAX_AUTO_VARIANTS) return;
-    const sig = weaponListSignature(allVarWeapons);
+    const legalVarWeapons = excludeRedundantCloseQuarters(ds, allVarWeapons, baseFull.unitSize);
+    const sig = weaponListSignature(legalVarWeapons);
     if (seenFullSigs.has(sig)) return;
     seenFullSigs.add(sig);
     const wgExtra = computeWargearExtraPts(ds, allVarWeapons);
@@ -484,7 +548,7 @@ export function generateLoadoutVariants(
       wargearExtraPts: wgExtra,
       pts: baseFull.basePts + wgExtra,
       source: baseFull.source,
-      weapons: filterWeaponsByMode(allVarWeapons, weaponMode),
+      weapons: filterWeaponsByMode(legalVarWeapons, weaponMode),
       variantId: `auto_${autoAdded + 1}`,
       variantLabel: label,
       isCustomVariant: false,
@@ -639,6 +703,7 @@ export function getActiveAbilityEffects(
       if (!customEnabledKeys.has(getAbilityKey(ab))) continue;
     } else {
       if (abilityMode === 'off') continue;
+      if (eff.requiresDamagedState) continue;
       if (abilityMode === 'passive' && eff.timing !== 'always') continue;
     }
     out.push(eff);
@@ -753,9 +818,10 @@ function applyEffectsToWeaponBatch(
     if (addLance && !kws.some((k) => k.kw === 'lance')) {
       kws = [...kws, { kw: 'lance' }];
     }
+    const isExtraAttacksWeapon = kws.some((k) => k.kw === 'extra attacks');
     return {
       ...w,
-      attacks: extraA > 0 ? shiftDist(w.attacks, extraA) : w.attacks,
+      attacks: extraA > 0 && !isExtraAttacksWeapon ? shiftDist(w.attacks, extraA) : w.attacks,
       s: extraS > 0 ? w.s + extraS : w.s,
       kws,
     };
@@ -851,7 +917,10 @@ export function combineCrunchResults(a: CrunchResult, b: CrunchResult, target: T
     }
   }
   const expectedModelsKilled = killDist.reduce((s, p, k) => s + k * p, 0);
-  const expectedDamage = a.expectedDamage + b.expectedDamage;
+  const expectedDamage = Math.min(
+    models * Math.max(1, target.w),
+    a.expectedDamage + b.expectedDamage
+  );
   const ppm = target.pts_per_model ?? 0;
   const expectedPtsKilled =
     models === 1
@@ -1419,12 +1488,21 @@ export function computeFactionRankings(
                   ? crunchWithAbilityEffects(lData.loadout.weapons, wt.target, EMPTY_MODS, DEFAULT_CTX, rules, lCombinedEffects)
                   : null;
 
-              modDamage += wt.weight * ((resBgMod?.expectedDamage ?? 0) + (resLMod?.expectedDamage ?? 0));
-              modKills += wt.weight * ((resBgMod?.expectedModelsKilled ?? 0) + (resLMod?.expectedModelsKilled ?? 0));
-              modPtsKilled += wt.weight * ((resBgMod?.expectedPtsKilled ?? 0) + (resLMod?.expectedPtsKilled ?? 0));
-              baseDamage += wt.weight * ((resBgBase?.expectedDamage ?? 0) + (resLBase?.expectedDamage ?? 0));
-              baseKills += wt.weight * ((resBgBase?.expectedModelsKilled ?? 0) + (resLBase?.expectedModelsKilled ?? 0));
-              basePtsKilled += wt.weight * ((resBgBase?.expectedPtsKilled ?? 0) + (resLBase?.expectedPtsKilled ?? 0));
+              const combMod =
+                resBgMod && resLMod
+                  ? combineCrunchResults(resBgMod, resLMod, wt.target)
+                  : resBgMod ?? resLMod;
+              const combBase =
+                resBgBase && resLBase
+                  ? combineCrunchResults(resBgBase, resLBase, wt.target)
+                  : resBgBase ?? resLBase;
+
+              modDamage += wt.weight * (combMod?.expectedDamage ?? 0);
+              modKills += wt.weight * (combMod?.expectedModelsKilled ?? 0);
+              modPtsKilled += wt.weight * (combMod?.expectedPtsKilled ?? 0);
+              baseDamage += wt.weight * (combBase?.expectedDamage ?? 0);
+              baseKills += wt.weight * (combBase?.expectedModelsKilled ?? 0);
+              basePtsKilled += wt.weight * (combBase?.expectedPtsKilled ?? 0);
             }
           }
 
@@ -1531,6 +1609,9 @@ export function computeFactionRankings(
         let baseKills = 0;
         let basePtsKilled = 0;
 
+        const soloModResults: Array<CrunchResult | null> = [];
+        const soloBaseResults: Array<CrunchResult | null> = [];
+
         if (hasKnownLoadout && loadout.weapons.length > 0 && weightedTargets.length > 0) {
           for (const wt of weightedTargets) {
             const resMod = crunchWithAbilityEffects(loadout.weapons, wt.target, mods, ctx, rules, dsEffects);
@@ -1542,6 +1623,8 @@ export function computeFactionRankings(
               rules,
               dsEffects
             );
+            soloModResults.push(resMod);
+            soloBaseResults.push(resBase);
 
             modDamage += wt.weight * resMod.expectedDamage;
             modKills += wt.weight * resMod.expectedModelsKilled;
@@ -1662,64 +1745,72 @@ export function computeFactionRankings(
                   e.addLance
               );
 
-              if (!leaderHasUnitOffBuff) {
-                lModDamage = modDamage;
-                lModKills = modKills;
-                lModPtsKilled = modPtsKilled;
-                lBaseDamage = baseDamage;
-                lBaseKills = baseKills;
-                lBasePtsKilled = basePtsKilled;
-              }
+              for (let wtIdx = 0; wtIdx < weightedTargets.length; wtIdx++) {
+                const wt = weightedTargets[wtIdx];
+                const resBgMod: CrunchResult | null =
+                  loadout.weapons.length > 0
+                    ? leaderHasUnitOffBuff
+                      ? crunchWithAbilityEffects(
+                          loadout.weapons,
+                          wt.target,
+                          mods,
+                          ctx,
+                          rules,
+                          bgCombinedEffects
+                        )
+                      : soloModResults[wtIdx] ?? null
+                    : null;
+                const resBgBase: CrunchResult | null =
+                  loadout.weapons.length > 0
+                    ? leaderHasUnitOffBuff
+                      ? crunchWithAbilityEffects(
+                          loadout.weapons,
+                          wt.target,
+                          EMPTY_MODS,
+                          DEFAULT_CTX,
+                          rules,
+                          bgCombinedEffects
+                        )
+                      : soloBaseResults[wtIdx] ?? null
+                    : null;
+                const resLMod: CrunchResult | null =
+                  lData.loadout.weapons.length > 0
+                    ? crunchWithAbilityEffects(
+                        lData.loadout.weapons,
+                        wt.target,
+                        mods,
+                        ctx,
+                        rules,
+                        lCombinedEffects
+                      )
+                    : null;
+                const resLBase: CrunchResult | null =
+                  lData.loadout.weapons.length > 0
+                    ? crunchWithAbilityEffects(
+                        lData.loadout.weapons,
+                        wt.target,
+                        EMPTY_MODS,
+                        DEFAULT_CTX,
+                        rules,
+                        lCombinedEffects
+                      )
+                    : null;
 
-              for (const wt of weightedTargets) {
-                if (leaderHasUnitOffBuff && loadout.weapons.length > 0) {
-                  const resBgMod = crunchWithAbilityEffects(
-                    loadout.weapons,
-                    wt.target,
-                    mods,
-                    ctx,
-                    rules,
-                    bgCombinedEffects
-                  );
-                  const resBgBase = crunchWithAbilityEffects(
-                    loadout.weapons,
-                    wt.target,
-                    EMPTY_MODS,
-                    DEFAULT_CTX,
-                    rules,
-                    bgCombinedEffects
-                  );
-                  lModDamage += wt.weight * resBgMod.expectedDamage;
-                  lModKills += wt.weight * resBgMod.expectedModelsKilled;
-                  lModPtsKilled += wt.weight * resBgMod.expectedPtsKilled;
-                  lBaseDamage += wt.weight * resBgBase.expectedDamage;
-                  lBaseKills += wt.weight * resBgBase.expectedModelsKilled;
-                  lBasePtsKilled += wt.weight * resBgBase.expectedPtsKilled;
-                }
-                if (lData.loadout.weapons.length > 0) {
-                  const resLMod = crunchWithAbilityEffects(
-                    lData.loadout.weapons,
-                    wt.target,
-                    mods,
-                    ctx,
-                    rules,
-                    lCombinedEffects
-                  );
-                  const resLBase = crunchWithAbilityEffects(
-                    lData.loadout.weapons,
-                    wt.target,
-                    EMPTY_MODS,
-                    DEFAULT_CTX,
-                    rules,
-                    lCombinedEffects
-                  );
-                  lModDamage += wt.weight * resLMod.expectedDamage;
-                  lModKills += wt.weight * resLMod.expectedModelsKilled;
-                  lModPtsKilled += wt.weight * resLMod.expectedPtsKilled;
-                  lBaseDamage += wt.weight * resLBase.expectedDamage;
-                  lBaseKills += wt.weight * resLBase.expectedModelsKilled;
-                  lBasePtsKilled += wt.weight * resLBase.expectedPtsKilled;
-                }
+                const combMod =
+                  resBgMod && resLMod
+                    ? combineCrunchResults(resBgMod, resLMod, wt.target)
+                    : resBgMod ?? resLMod;
+                const combBase =
+                  resBgBase && resLBase
+                    ? combineCrunchResults(resBgBase, resLBase, wt.target)
+                    : resBgBase ?? resLBase;
+
+                lModDamage += wt.weight * (combMod?.expectedDamage ?? 0);
+                lModKills += wt.weight * (combMod?.expectedModelsKilled ?? 0);
+                lModPtsKilled += wt.weight * (combMod?.expectedPtsKilled ?? 0);
+                lBaseDamage += wt.weight * (combBase?.expectedDamage ?? 0);
+                lBaseKills += wt.weight * (combBase?.expectedModelsKilled ?? 0);
+                lBasePtsKilled += wt.weight * (combBase?.expectedPtsKilled ?? 0);
               }
             }
 

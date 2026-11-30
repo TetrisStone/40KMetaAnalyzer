@@ -69,6 +69,7 @@ export interface AbilityEffect {
   scope: AbilityScope;
   phase: AbilityPhase;
   targetCond?: AbilityTargetCond;
+  requiresDamagedState?: boolean; // true if own unit/model must be below Starting Strength or at/below Half-Strength
   summary: string;
   // Offensive modifiers
   hitMod?: number;

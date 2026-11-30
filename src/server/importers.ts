@@ -293,11 +293,23 @@ function extractAbilityEffect(
       low
     );
 
+  // Detect own-unit damaged conditions (below Starting Strength / at or below Half-Strength),
+  // which are impossible at full Starting Strength and must never auto-apply even in 'all' mode.
+  const isSelfDamagedCond =
+    /(?:while|if)\s+(?:this unit|this model|it|the bearer(?:'s|’s)? unit)\s+is\s+(?:also\s+)?(?:at or )?below\s+(?:its\s+)?(?:half[- ]strength|starting strength)/.test(
+      low
+    ) ||
+    (/while this model is leading a unit/.test(low) &&
+      /while that unit is\s+(?:at or )?below\s+(?:its\s+)?(?:half[- ]strength|starting strength)/.test(
+        low
+      ));
+
   // Determine timing
   let timing: AbilityTiming = 'always';
   if (/once per battle/.test(lowerName) || /once per battle/.test(low)) {
     timing = 'once_per_battle';
   } else if (
+    isSelfDamagedCond ||
     hasNarrowTargetCond ||
     (/\bif\b|\bwhen\b|\bwithin range of an objective\b|\bmade a charge move\b|\bbelow half-strength\b|\bremained stationary\b|\bclosest eligible target\b|\bselect one of the following\b|\bpsychic roll\b|\buntil the end of the phase\b|\bwithin \d+" of\b|\bengaged with\b|\bin the fight phase,\s*if\b|\bin your shooting phase,\s*if\b/.test(
       low
@@ -334,6 +346,7 @@ function extractAbilityEffect(
     scope,
     phase,
     ...(targetCond ? { targetCond } : {}),
+    ...(isSelfDamagedCond ? { requiresDamagedState: true } : {}),
     summary: '',
   };
   const parts: string[] = [];

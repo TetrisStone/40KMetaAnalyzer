@@ -464,6 +464,9 @@ export default function App() {
                   initialVariantLabel={selectedUnitVariantLabel}
                   initialLeaderId={selectedUnitLeaderId}
                   initialAbilityMode={rankingViewState.abilityMode}
+                  allowedSubFactions={
+                    activeFactionId === 'SM' ? rankingViewState.selectedSubFactions : undefined
+                  }
                   allDatasheets={data.datasheets}
                   archetypes={data.archetypes}
                   mods={mods}
@@ -493,6 +496,7 @@ export default function App() {
                   listUnits={data.listUnits}
                   games={data.games}
                   datasheets={data.datasheets}
+                  archetypes={data.archetypes}
                   pointChanges={data.pointChanges}
                   rules={rules}
                   onSelectUnit={handleSelectUnit}

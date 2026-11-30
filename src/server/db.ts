@@ -406,6 +406,13 @@ function initSchema(db: Database.Database): void {
   if (!listCols.some((c) => c.name === 'sub_faction')) {
     db.exec(`ALTER TABLE lists ADD COLUMN sub_faction TEXT NOT NULL DEFAULT ''`);
   }
+
+  // 11th Edition: Terminators have T6 (migrate existing DBs from T5)
+  db.prepare(
+    `UPDATE target_archetypes
+     SET t = 6, label = 'T6 / W3 / 2+ 4++ Elite Terminator (5 Modelle)'
+     WHERE id = 'teq_t5' AND t = 5`
+  ).run();
 }
 
 function inferFnpFromAbilities(abilities: DatasheetAbility[]): number | null {
