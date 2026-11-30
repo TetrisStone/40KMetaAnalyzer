@@ -920,9 +920,9 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                                     </span>
                                   </div>
                                   <div>
-                                    Trade-Faktor:{' '}
+                                    Trade-Verhältnis:{' '}
                                     <span className="text-[#E6EDF5] font-semibold">
-                                      {d.tradeRatio.toFixed(2)}× Zielwert ({d.coverageLabel})
+                                      {d.tradeRatio.toFixed(2)}:1 ({d.coverageLabel})
                                     </span>
                                   </div>
                                 </>
@@ -1012,8 +1012,13 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
 
             {detailTab === 'archetypes' && (
               <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg overflow-hidden">
-                <div className="px-4 py-2.5 border-b border-[#1F2A3C] text-[11px] text-[#8C9DB5]">
-                  Zeigt für jedes Gegner-Ziel genau, <strong className="text-[#CBD5E1]">wie viele Punkte &amp; Einheiten deiner Liste</strong> du im besten Fall einsetzen musst, um 1 vollständige Ziel-Einheit in einer Runde zu zerstören – ohne Gegenschlag zu kassieren.
+                <div className="px-4 py-2.5 border-b border-[#1F2A3C] text-[11px] text-[#8C9DB5] space-y-1">
+                  <div>
+                    <strong className="text-[#CBD5E1]">Dein Einsatz (1 Kill):</strong> minimal nötige Punkte &amp; Einheiten deiner Liste für 1 kompletten Kill in einer Runde – samt Kostenverhältnis (<strong className="text-[#CBD5E1]">Trade</strong> = deine Punkte ÷ Ziel-Punkte, kleiner ist besser).
+                  </div>
+                  <div>
+                    <strong className="text-[#CBD5E1]">Gesamt-Armee (Max. / Rd.):</strong> wie viele dieser Gegner-Einheiten deine komplette 2000-Pkt-Armee zusammen theoretisch in 1 Runde ausschalten könnte (zeigt deine Reserve gegen Listen mit mehreren Zielen dieses Typs; darunter die zerstörten Gegner-Punkte aus FK/NK).
+                  </div>
                 </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse">
@@ -1032,9 +1037,9 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                         </th>
                         <th
                           className="py-2.5 px-3 text-right"
-                          title="Theoretischer Gesamtschaden aller deiner Einheiten zusammen (in zerstörten Ziel-Einheiten pro Runde)."
+                          title="Theoretische Gesamtkapazität aller deiner Einheiten zusammen: wie viele volle Gegner-Einheiten dieses Typs deine gesamte Armee in 1 Runde vernichten könnte."
                         >
-                          Gesamt-Armee
+                          Gesamt-Armee (Max.)
                         </th>
                       </tr>
                     </thead>
@@ -1059,8 +1064,8 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                                     {row.killPackagePts} Pkt
                                   </div>
                                   <div className="text-[10px] text-[#8C9DB5]">
-                                    {row.killPackageSquads} Einh. · {row.killTradeRatio.toFixed(2)}×
-                                    Zielwert
+                                    {row.killPackageSquads} Einh. · Trade{' '}
+                                    {row.killTradeRatio.toFixed(2)}:1
                                   </div>
                                 </>
                               ) : (
@@ -1113,11 +1118,11 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                             </td>
                             <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#8C9DB5] whitespace-nowrap">
                               <div className="text-[#CBD5E1]">
-                                {row.expectedUnitsWiped.toFixed(1)}× Ziel
+                                {row.expectedUnitsWiped.toFixed(1)} Kills / Rd.
                               </div>
                               <div className="text-[10px]">
-                                FK {Math.round(row.rangedPtsKilled)} / NK{' '}
-                                {Math.round(row.meleePtsKilled)}
+                                FK {Math.round(row.rangedPtsKilled)} · NK{' '}
+                                {Math.round(row.meleePtsKilled)} Ziel-Pkt
                               </div>
                             </td>
                           </tr>

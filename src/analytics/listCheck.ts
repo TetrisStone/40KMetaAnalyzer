@@ -770,7 +770,7 @@ export function evaluateArmyList(
     return {
       status,
       statusLabel,
-      metric: `${row.killPackagePts} Pkt (${row.killPackageSquads} Einh. · ${row.killTradeRatio.toFixed(2)}×)`,
+      metric: `${row.killPackagePts} Pkt (${row.killPackageSquads} Einh. · Trade ${row.killTradeRatio.toFixed(2)}:1)`,
       detail: `1 Kill (${row.targetTotalPts} Pkt Ziel) benötigt: ${pkgSummary}${
         row.killPackageItems.length > 3 ? ' + …' : ''
       }.`,
