@@ -84,6 +84,7 @@ export interface MispricingPoint {
   name: string;
   factionId: string;
   factionName: string;
+  subFaction: string;
   pts: number;
   efficiency: number;
   durabilityPerPt: number;
@@ -367,6 +368,11 @@ export function computeMetaAnalytics(
 
     for (const [dsId, countInList] of unitCounts.entries()) {
       const dsObj = dsMap.get(dsId);
+      // Only count units belonging to this list's own faction so allied units (e.g. AoI taken in SM lists)
+      // never inflate the ally faction's pure Usage Rate above 100%.
+      if (dsObj && dsObj.faction_id !== l.faction_id) {
+        continue;
+      }
       if (filter.factionId !== 'ALL' && dsObj && dsObj.faction_id !== filter.factionId) {
         continue;
       }
@@ -671,7 +677,11 @@ export function computeMispricingAnalysis(
   listUnits: ListUnit[],
   games: TournamentGame[],
   filter: MetaFilter,
-  rules: RulesConfig = DEFAULT_11TH_RULES
+  rules: RulesConfig = DEFAULT_11TH_RULES,
+  options?: {
+    allowedSubFactions?: string[];
+    allowedFactionIds?: string[];
+  }
 ): {
   points: MispricingPoint[];
   topOvervalued: MispricingPoint[];
@@ -714,8 +724,32 @@ export function computeMispricingAnalysis(
   );
   const metaByDs = new Map(meta.unitRows.map((u) => [u.datasheetId, u]));
 
-  const rawPoints = mathRows
-    .filter((r) => r.hasKnownLoadout)
+  // Deduplicate to 1 primary point per datasheetId (highest-efficiency standard size),
+  // because tournament usage is tracked per datasheet rather than per squad size.
+  const bestRowByDs = new Map<string, (typeof mathRows)[number]>();
+  for (const r of mathRows) {
+    if (!r.hasKnownLoadout) continue;
+    const prev = bestRowByDs.get(r.datasheetId);
+    if (!prev || r.efficiency > prev.efficiency) {
+      bestRowByDs.set(r.datasheetId, r);
+    }
+  }
+
+  const allowedSubSet =
+    options?.allowedSubFactions && options.allowedSubFactions.length > 0
+      ? new Set(options.allowedSubFactions)
+      : null;
+  const allowedFacSet =
+    options?.allowedFactionIds && options.allowedFactionIds.length > 0
+      ? new Set(options.allowedFactionIds)
+      : null;
+
+  const rawPoints = Array.from(bestRowByDs.values())
+    .filter((r) => {
+      if (allowedFacSet && !allowedFacSet.has(r.factionId)) return false;
+      if (allowedSubSet && !allowedSubSet.has(r.subFaction)) return false;
+      return true;
+    })
     .map((r) => {
       const mRow = metaByDs.get(r.datasheetId);
       return {
@@ -723,6 +757,7 @@ export function computeMispricingAnalysis(
         name: r.name,
         factionId: r.factionId,
         factionName: r.factionName,
+        subFaction: r.subFaction,
         pts: r.pts,
         efficiency: r.efficiency,
         durabilityPerPt: r.durabilityPerPt,

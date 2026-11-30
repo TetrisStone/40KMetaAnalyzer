@@ -3,6 +3,8 @@ import {
   Activity,
   BarChart3,
   BookOpen,
+  Check,
+  Copy,
   Crosshair,
   Database,
   Menu,
@@ -25,6 +27,7 @@ import { SourcesView } from './components/SourcesView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { applyLocalOverrides, saveLocalManualWeights } from './lib/offlineStore';
+import { buildFactionMarkdownReport } from './lib/geminiExport';
 
 type NavTab = 'ranking' | 'unit' | 'meta' | 'mispricing' | 'datacare' | 'sources';
 
@@ -42,6 +45,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isStaticMode, setIsStaticMode] = useState(false);
+  const [copiedReport, setCopiedReport] = useState(false);
 
   const [activeTab, setActiveTab] = useState<NavTab>('ranking');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -179,6 +183,25 @@ export default function App() {
     setData((prev) => (prev ? applyLocalOverrides(prev) : prev));
   };
 
+  const handleCopyGeminiReport = async () => {
+    if (!data) return;
+    const md = buildFactionMarkdownReport(data, activeFactionId, rules);
+    try {
+      await navigator.clipboard.writeText(md);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = md;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    setCopiedReport(true);
+    window.setTimeout(() => setCopiedReport(false), 2400);
+  };
+
   const activeNavMeta = NAV_ITEMS.find((n) => n.id === activeTab)!;
   const activeFactionName =
     activeFactionId === 'ALL'
@@ -282,7 +305,24 @@ export default function App() {
                 );
               })}
             </nav>
-            <div className="p-3 border-t border-[#1F2A3C]">
+            <div className="p-3 border-t border-[#1F2A3C] space-y-2">
+              {data && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleCopyGeminiReport();
+                    setMobileNavOpen(false);
+                  }}
+                  className="w-full flex items-center justify-center gap-1.5 rounded-md bg-[#111827] border border-[#253347] px-3 py-2 text-xs font-medium text-[#CBD5E1] hover:text-amber-200 hover:border-amber-500/50 transition-colors cursor-pointer"
+                >
+                  {copiedReport ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>{copiedReport ? 'Bericht kopiert ✓' : 'Für Gemini kopieren'}</span>
+                </button>
+              )}
               <PWAInstallButton />
             </div>
           </div>
@@ -317,6 +357,19 @@ export default function App() {
 
           {data && (
             <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleCopyGeminiReport}
+                title="Ranking, Meta & Mispricing der aktiven Fraktion als Markdown für Gemini kopieren"
+                className="hidden md:inline-flex items-center gap-1.5 bg-[#111827] border border-[#253347] hover:border-amber-500/60 hover:text-amber-200 rounded-md px-2.5 py-1.5 text-xs font-medium text-[#CBD5E1] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                {copiedReport ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                <span>{copiedReport ? 'Kopiert ✓' : 'Für Gemini kopieren'}</span>
+              </button>
               <div className="hidden sm:block">
                 <PWAInstallButton compact />
               </div>
