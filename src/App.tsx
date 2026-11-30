@@ -4,6 +4,7 @@ import {
   BarChart3,
   BookOpen,
   Check,
+  ClipboardCheck,
   Copy,
   Crosshair,
   Database,
@@ -22,6 +23,7 @@ import {
 import { UnitDetailView } from './components/UnitDetailView';
 import { MetaView } from './components/MetaView';
 import { MispricingView } from './components/MispricingView';
+import { ListCheckView } from './components/ListCheckView';
 import { DataCareView } from './components/DataCareView';
 import { SourcesView } from './components/SourcesView';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -29,13 +31,14 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { applyLocalOverrides, saveLocalManualWeights } from './lib/offlineStore';
 import { buildFactionMarkdownReport } from './lib/geminiExport';
 
-type NavTab = 'ranking' | 'unit' | 'meta' | 'mispricing' | 'datacare' | 'sources';
+type NavTab = 'ranking' | 'unit' | 'meta' | 'mispricing' | 'listcheck' | 'datacare' | 'sources';
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'ranking', label: 'Fraktions-Ranking', icon: BarChart3 },
   { id: 'unit', label: 'Einheit im Detail', icon: Crosshair },
   { id: 'meta', label: 'Meta-Analyse', icon: Activity },
   { id: 'mispricing', label: 'Mispricing', icon: Scale },
+  { id: 'listcheck', label: 'Listen-Check', icon: ClipboardCheck },
   { id: 'datacare', label: 'Datenpflege & Import', icon: Database },
   { id: 'sources', label: 'Datenquellen', icon: BookOpen },
 ];
@@ -516,6 +519,28 @@ export default function App() {
                   listAttachments={data.listAttachments ?? []}
                   games={data.games}
                   rules={rules}
+                  onSelectUnit={handleSelectUnit}
+                />
+              )}
+
+              {activeTab === 'listcheck' && (
+                <ListCheckView
+                  activeFactionId={activeFactionId}
+                  factionName={activeFactionName}
+                  factionDatasheets={factionDatasheets}
+                  allDatasheets={data.datasheets}
+                  archetypes={data.archetypes}
+                  events={data.events}
+                  lists={data.lists}
+                  listUnits={data.listUnits}
+                  listAttachments={data.listAttachments ?? []}
+                  games={data.games}
+                  mods={mods}
+                  ctx={ctx}
+                  rules={rules}
+                  initialSubFactions={
+                    activeFactionId === 'SM' ? rankingViewState.selectedSubFactions : undefined
+                  }
                   onSelectUnit={handleSelectUnit}
                 />
               )}
