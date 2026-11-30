@@ -37,7 +37,10 @@ export type RankingDirection = 'offense' | 'defense' | 'combined';
 export interface RankingViewState {
   direction: RankingDirection;
   metricScale: 'per_pt' | 'absolute';
-  offenseWeight: number; // 0.1 .. 0.9 for combined mode (default 0.5)
+  offenseWeight: number; // relative weight for combined mode (normalized to 100%)
+  defenseWeight: number;
+  moveWeight: number;
+  ocWeight: number;
   showVariants: boolean; // show automatic & custom weapon variants simultaneously
   abilityMode: AbilityMode; // 'off' | 'passive' | 'all'
   expandAllLeaders: boolean; // faction-wide all legal Unit × Leader combinations
@@ -61,7 +64,10 @@ export interface RankingViewState {
 export const DEFAULT_RANKING_VIEW_STATE: RankingViewState = {
   direction: 'offense',
   metricScale: 'per_pt',
-  offenseWeight: 0.5,
+  offenseWeight: 0.4,
+  defenseWeight: 0.35,
+  moveWeight: 0.15,
+  ocWeight: 0.1,
   showVariants: true,
   abilityMode: 'passive',
   expandAllLeaders: false,
@@ -158,6 +164,9 @@ export const RankingView: React.FC<RankingViewProps> = ({
     direction,
     metricScale,
     offenseWeight,
+    defenseWeight,
+    moveWeight,
+    ocWeight,
     showVariants,
     abilityMode,
     expandAllLeaders,
@@ -352,25 +361,67 @@ export const RankingView: React.FC<RankingViewProps> = ({
     return list;
   }, [rows, showFactionColumn, isSpaceMarines, selectedSubFactions, selectedUnitKeywords]);
 
-  const computeCombinedMod = (r: UnitRankingRow) => {
-    const w = Math.max(0.1, Math.min(0.9, offenseWeight));
-    if (metricScale === 'per_pt') {
-      if (r.efficiency <= 0 || r.durabilityPerPt <= 0) return 0;
-      return Math.pow(r.efficiency, w) * Math.pow(r.durabilityPerPt, 1 - w);
-    }
-    if (r.expectedPtsKilled <= 0 || r.durabilityPtsToKill <= 0) return 0;
-    return Math.pow(r.expectedPtsKilled, w) * Math.pow(r.durabilityPtsToKill, 1 - w);
+  const weightNorm = useMemo(() => {
+    const rawSum = offenseWeight + defenseWeight + moveWeight + ocWeight;
+    if (rawSum <= 0) return { off: 0.5, def: 0.5, move: 0, oc: 0 };
+    return {
+      off: offenseWeight / rawSum,
+      def: defenseWeight / rawSum,
+      move: moveWeight / rawSum,
+      oc: ocWeight / rawSum,
+    };
+  }, [offenseWeight, defenseWeight, moveWeight, ocWeight]);
+
+  const hasMoveOrOcWeight = weightNorm.move > 0 || weightNorm.oc > 0;
+
+  const getTotalOc = (r: UnitRankingRow) => r.oc * r.unitSize + (r.leaderId ? 1 : 0);
+  const getOcPer100Pts = (r: UnitRankingRow) => (getTotalOc(r) / Math.max(1, r.pts)) * 100;
+
+  const computeCombinedScore = (
+    r: UnitRankingRow,
+    offPerPt: number,
+    offAbs: number,
+    defPerPt: number,
+    defAbs: number
+  ) => {
+    const { off: wOff, def: wDef, move: wMove, oc: wOc } = weightNorm;
+    const offVal = metricScale === 'per_pt' ? offPerPt : offAbs;
+    const defVal = metricScale === 'per_pt' ? defPerPt : defAbs;
+    if ((wOff > 0 && offVal <= 0) || (wDef > 0 && defVal <= 0)) return 0;
+
+    // Movement relative to 6" standard infantry baseline (M6" = 1.0x, M12" = 2.0x)
+    const moveVal = Math.max(1, r.m) / 6;
+    // OC: in per_pt mode OC per 100 pts (floor 0.2 for OC 0); in absolute mode total squad OC (floor 0.25)
+    const ocVal =
+      metricScale === 'per_pt'
+        ? Math.max(0.2, getOcPer100Pts(r))
+        : Math.max(0.25, getTotalOc(r));
+
+    return (
+      (wOff > 0 ? Math.pow(offVal, wOff) : 1) *
+      (wDef > 0 ? Math.pow(defVal, wDef) : 1) *
+      (wMove > 0 ? Math.pow(moveVal, wMove) : 1) *
+      (wOc > 0 ? Math.pow(ocVal, wOc) : 1)
+    );
   };
 
-  const computeCombinedBase = (r: UnitRankingRow) => {
-    const w = Math.max(0.1, Math.min(0.9, offenseWeight));
-    if (metricScale === 'per_pt') {
-      if (r.baselineEfficiency <= 0 || r.baselineDurabilityPerPt <= 0) return 0;
-      return Math.pow(r.baselineEfficiency, w) * Math.pow(r.baselineDurabilityPerPt, 1 - w);
-    }
-    if (r.baselineExpectedPtsKilled <= 0 || r.baselineDurabilityPtsToKill <= 0) return 0;
-    return Math.pow(r.baselineExpectedPtsKilled, w) * Math.pow(r.baselineDurabilityPtsToKill, 1 - w);
-  };
+  const computeCombinedMod = (r: UnitRankingRow) =>
+    computeCombinedScore(
+      r,
+      r.efficiency,
+      r.expectedPtsKilled,
+      r.durabilityPerPt,
+      r.durabilityPtsToKill
+    );
+
+  const computeCombinedBase = (r: UnitRankingRow) =>
+    computeCombinedScore(
+      r,
+      r.baselineEfficiency,
+      r.baselineExpectedPtsKilled,
+      r.baselineDurabilityPerPt,
+      r.baselineDurabilityPtsToKill
+    );
 
   // Compute exact rank and rank delta matching the ACTIVE direction + metricScale + filters
   const rankInfoById = useMemo(() => {
@@ -414,7 +465,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
       map.set(r.rowId, { rank: modRank, rankDelta: baseRank - modRank });
     });
     return map;
-  }, [filteredBaseRows, direction, metricScale, offenseWeight]);
+  }, [filteredBaseRows, direction, metricScale, weightNorm]);
 
   const sortedRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -481,6 +532,12 @@ export const RankingView: React.FC<RankingViewProps> = ({
       } else if (sortCol === 'kills') {
         va = getTertiary(a);
         vb = getTertiary(b);
+      } else if (sortCol === 'move') {
+        va = a.m;
+        vb = b.m;
+      } else if (sortCol === 'oc') {
+        va = metricScale === 'per_pt' ? getOcPer100Pts(a) : getTotalOc(a);
+        vb = metricScale === 'per_pt' ? getOcPer100Pts(b) : getTotalOc(b);
       } else if (sortCol === 'delta') {
         va = rankInfoById.get(a.rowId)?.rankDelta ?? 0;
         vb = rankInfoById.get(b.rowId)?.rankDelta ?? 0;
@@ -496,7 +553,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
     searchQuery,
     direction,
     metricScale,
-    offenseWeight,
+    weightNorm,
     sortCol,
     sortAsc,
     rankInfoById,
@@ -771,63 +828,146 @@ export const RankingView: React.FC<RankingViewProps> = ({
           </div>
         </div>
 
-        {/* Combined Mode Weight Slider + Reference Attacker */}
+        {/* Combined Mode 4-Factor Weight Sliders (Schaden, Haltbarkeit, Bewegung, OC) + Reference Attacker */}
         {direction === 'combined' && (
-          <div className="pt-3 border-t border-[#1F2A3C] grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
-            <div className="lg:col-span-7 flex flex-wrap items-center gap-3">
-              <span className="text-xs text-[#8C9DB5] whitespace-nowrap">
-                Gewichtung:{' '}
-                <strong className="font-mono text-amber-300">
-                  {Math.round(offenseWeight * 100)} % Schaden
-                </strong>{' '}
-                /{' '}
-                <strong className="font-mono text-sky-300">
-                  {Math.round((1 - offenseWeight) * 100)} % Haltbarkeit
-                </strong>
-              </span>
-              <input
-                type="range"
-                min={10}
-                max={90}
-                step={5}
-                value={Math.round(offenseWeight * 100)}
-                onChange={(e) => onChangeViewState({ offenseWeight: Number(e.target.value) / 100 })}
-                className="w-36 accent-amber-500 h-1.5 bg-[#1F2A3C] rounded-lg cursor-pointer"
-              />
-              <div className="inline-flex gap-1">
-                {[
-                  [0.3, '30/70 Tanky'],
-                  [0.5, '50/50 Allrounder'],
-                  [0.7, '70/30 Aggro'],
-                ].map(([val, lbl]) => (
-                  <button
-                    key={String(val)}
-                    type="button"
-                    onClick={() => onChangeViewState({ offenseWeight: val as number })}
-                    className={`px-2 py-1 text-[11px] rounded border cursor-pointer ${
-                      Math.abs(offenseWeight - (val as number)) < 0.01
-                        ? 'bg-amber-500/20 border-amber-500/60 text-amber-300 font-medium'
-                        : 'bg-[#0B111B] border-[#253347] text-[#8C9DB5] hover:text-[#E6EDF5]'
-                    }`}
-                  >
-                    {lbl as string}
-                  </button>
-                ))}
+          <div className="pt-3 border-t border-[#1F2A3C] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs text-[#8C9DB5] mr-1">Kombi-Profil:</span>
+                {(
+                  [
+                    { label: 'Allround + M/OC', off: 0.4, def: 0.35, move: 0.15, oc: 0.1 },
+                    { label: '50/50 Kampf', off: 0.5, def: 0.5, move: 0, oc: 0 },
+                    { label: 'Mission / Scoring', off: 0.2, def: 0.3, move: 0.25, oc: 0.25 },
+                    { label: 'Tanky', off: 0.25, def: 0.65, move: 0.05, oc: 0.05 },
+                    { label: 'Aggro', off: 0.65, def: 0.25, move: 0.1, oc: 0 },
+                  ] as const
+                ).map((preset) => {
+                  const isActive =
+                    Math.abs(weightNorm.off - preset.off) < 0.02 &&
+                    Math.abs(weightNorm.def - preset.def) < 0.02 &&
+                    Math.abs(weightNorm.move - preset.move) < 0.02 &&
+                    Math.abs(weightNorm.oc - preset.oc) < 0.02;
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() =>
+                        onChangeViewState({
+                          offenseWeight: preset.off,
+                          defenseWeight: preset.def,
+                          moveWeight: preset.move,
+                          ocWeight: preset.oc,
+                        })
+                      }
+                      className={`px-2.5 py-1 text-[11px] rounded border cursor-pointer transition-colors ${
+                        isActive
+                          ? 'bg-amber-500/20 border-amber-500/60 text-amber-300 font-medium'
+                          : 'bg-[#0B111B] border-[#253347] text-[#8C9DB5] hover:text-[#E6EDF5]'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="w-full sm:w-auto sm:min-w-[280px]">
+                <select
+                  value={refAttackerId}
+                  onChange={(e) => onChangeViewState({ refAttackerId: e.target.value })}
+                  className="w-full bg-[#0B111B] border border-[#253347] rounded-md px-3 py-1.5 text-xs text-[#E6EDF5] focus:outline-none focus:border-amber-500"
+                >
+                  <option value="all">Haltbarkeit gegen: Alle 4 Referenz-Angreifer (gemischt)</option>
+                  {REFERENCE_ATTACKERS.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      Haltbarkeit gegen: {a.label}
+                    </option>
+                  ))}
+                </select>
               </div>
             </div>
-            <div className="lg:col-span-5">
-              <select
-                value={refAttackerId}
-                onChange={(e) => onChangeViewState({ refAttackerId: e.target.value })}
-                className="w-full bg-[#0B111B] border border-[#253347] rounded-md px-3 py-1.5 text-xs text-[#E6EDF5] focus:outline-none focus:border-amber-500"
-              >
-                <option value="all">Haltbarkeit gegen: Alle 4 Referenz-Angreifer (gemischt)</option>
-                {REFERENCE_ATTACKERS.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    Haltbarkeit gegen: {a.label}
-                  </option>
-                ))}
-              </select>
+
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 bg-[#0B111B] border border-[#1A2434] rounded-md p-2.5">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-[#CBD5E1]">Schaden</span>
+                  <strong className="font-mono text-amber-300">
+                    {Math.round(weightNorm.off * 100)} %
+                  </strong>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={Math.round(offenseWeight * 100)}
+                  onChange={(e) =>
+                    onChangeViewState({ offenseWeight: Number(e.target.value) / 100 })
+                  }
+                  className="w-full accent-amber-500 h-1.5 bg-[#1F2A3C] rounded-lg cursor-pointer"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-[#CBD5E1]">Haltbarkeit</span>
+                  <strong className="font-mono text-sky-300">
+                    {Math.round(weightNorm.def * 100)} %
+                  </strong>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={Math.round(defenseWeight * 100)}
+                  onChange={(e) =>
+                    onChangeViewState({ defenseWeight: Number(e.target.value) / 100 })
+                  }
+                  className="w-full accent-sky-400 h-1.5 bg-[#1F2A3C] rounded-lg cursor-pointer"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-[#CBD5E1]">Bewegung (M)</span>
+                  <strong className="font-mono text-emerald-300">
+                    {Math.round(weightNorm.move * 100)} %
+                  </strong>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={Math.round(moveWeight * 100)}
+                  onChange={(e) =>
+                    onChangeViewState({ moveWeight: Number(e.target.value) / 100 })
+                  }
+                  className="w-full accent-emerald-400 h-1.5 bg-[#1F2A3C] rounded-lg cursor-pointer"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-[#CBD5E1]">OC (Kontrolle)</span>
+                  <strong className="font-mono text-violet-300">
+                    {Math.round(weightNorm.oc * 100)} %
+                  </strong>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={Math.round(ocWeight * 100)}
+                  onChange={(e) =>
+                    onChangeViewState({ ocWeight: Number(e.target.value) / 100 })
+                  }
+                  className="w-full accent-violet-400 h-1.5 bg-[#1F2A3C] rounded-lg cursor-pointer"
+                />
+              </div>
             </div>
           </div>
         )}
@@ -1181,7 +1321,11 @@ export const RankingView: React.FC<RankingViewProps> = ({
                     : 'Fraktions-Ranking: Höchster Gesamtschaden (Absolut)'
                   : direction === 'combined'
                   ? metricScale === 'per_pt'
-                    ? 'Fraktions-Ranking: Gesamt-Effizienz (Schaden × Haltbarkeit pro Punkt)'
+                    ? hasMoveOrOcWeight
+                      ? 'Fraktions-Ranking: Gesamt-Effizienz (Schaden × Haltbarkeit × M × OC pro Punkt)'
+                      : 'Fraktions-Ranking: Gesamt-Effizienz (Schaden × Haltbarkeit pro Punkt)'
+                    : hasMoveOrOcWeight
+                    ? 'Fraktions-Ranking: Gesamt-Kampfwert (Schaden × Haltbarkeit × M × OC absolut)'
                     : 'Fraktions-Ranking: Gesamt-Kampfwert (Schaden × Haltbarkeit absolut)'
                   : metricScale === 'per_pt'
                   ? 'Fraktions-Ranking: Beste Haltbarkeit pro Punkt (Gegenrichtung)'
@@ -1236,10 +1380,12 @@ export const RankingView: React.FC<RankingViewProps> = ({
             ) : direction === 'combined' ? (
               <>
                 <span>
-                  <strong className="text-[#CBD5E1] font-medium">Kombi-Score</strong> = geometrisches Mittel aus Angriff ({Math.round(offenseWeight * 100)} %) × Haltbarkeit ({Math.round((1 - offenseWeight) * 100)} %) — belohnt Allrounder, die beides stark können
+                  <strong className="text-[#CBD5E1] font-medium">Kombi-Score</strong> = geometrisches Mittel aus Schaden ({Math.round(weightNorm.off * 100)} %) · Haltbarkeit ({Math.round(weightNorm.def * 100)} %)
+                  {weightNorm.move > 0 ? ` · Bewegung (${Math.round(weightNorm.move * 100)} %)` : ''}
+                  {weightNorm.oc > 0 ? ` · OC (${Math.round(weightNorm.oc * 100)} %)` : ''}
                 </span>
                 <span>
-                  <strong className="text-[#CBD5E1] font-medium">Angriff / Haltbarkeit</strong> = beide Einzelwerte direkt zum Vergleichen daneben
+                  <strong className="text-[#CBD5E1] font-medium">M / OC</strong> = Bewegung in Zoll (Relativ zu 6") &amp; Trupp-OC (pro 100 Pkt im Effizienz-Modus)
                 </span>
               </>
             ) : (
@@ -1432,6 +1578,34 @@ export const RankingView: React.FC<RankingViewProps> = ({
                   <th className="py-2.5 px-3 text-right">Defensiv-Profil</th>
                 )}
                 <th
+                  className="py-2.5 px-2 text-right whitespace-nowrap"
+                  title="Bewegung (Move in Zoll)"
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('move')}
+                    className="inline-flex items-center gap-1 hover:text-[#E6EDF5] cursor-pointer"
+                  >
+                    M <ArrowUpDown className="w-3 h-3" />
+                  </button>
+                </th>
+                <th
+                  className="py-2.5 px-2 text-right whitespace-nowrap"
+                  title={
+                    metricScale === 'per_pt'
+                      ? 'Trupp-OC (Sortierung nach OC pro 100 Punkte)'
+                      : 'Gesamter OC des Trupps (Modelle × OC pro Modell)'
+                  }
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('oc')}
+                    className="inline-flex items-center gap-1 hover:text-[#E6EDF5] cursor-pointer"
+                  >
+                    OC <ArrowUpDown className="w-3 h-3" />
+                  </button>
+                </th>
+                <th
                   className="py-2.5 px-3"
                   title="Exakte Waffen und Anzahlen, die in dieser Zeile gewertet werden (zum Anpassen Zeile anklicken)"
                 >
@@ -1620,6 +1794,8 @@ export const RankingView: React.FC<RankingViewProps> = ({
                         : direction === 'combined'
                         ? metricScale === 'per_pt'
                           ? `${fmtDe(primaryVal * 100, 1)}`
+                          : hasMoveOrOcWeight
+                          ? `${fmtDe(primaryVal, 1)}`
                           : `${fmtDe(primaryVal, 0)} Pkt`
                         : metricScale === 'per_pt'
                         ? `${fmtDe(primaryVal, 2)}×`
@@ -1640,6 +1816,8 @@ export const RankingView: React.FC<RankingViewProps> = ({
                               : direction === 'combined'
                               ? metricScale === 'per_pt'
                                 ? `${fmtDe(modDeltaVal * 100, 1)}`
+                                : hasMoveOrOcWeight
+                                ? `${fmtDe(modDeltaVal, 1)}`
                                 : `${fmtDe(modDeltaVal, 0)} Pkt`
                               : metricScale === 'per_pt'
                               ? `${fmtDe(modDeltaVal, 2)}×`
@@ -1682,6 +1860,22 @@ export const RankingView: React.FC<RankingViewProps> = ({
                         {row.damageReduction > 0 ? ` · −${row.damageReduction}D` : ''}
                       </td>
                     )}
+
+                    <td className="py-2 px-2 text-right font-mono tabular-nums text-xs text-emerald-300/90 whitespace-nowrap">
+                      {row.m}&quot;
+                    </td>
+
+                    <td
+                      className="py-2 px-2 text-right font-mono tabular-nums text-xs whitespace-nowrap"
+                      title={`${getTotalOc(row)} Trupp-OC (${row.oc}/Mod.) · ${fmtDe(getOcPer100Pts(row), 1)} OC pro 100 Pkt`}
+                    >
+                      <div className="text-violet-300/90">{getTotalOc(row)}</div>
+                      {metricScale === 'per_pt' && (
+                        <div className="text-[10px] text-[#6E8099]">
+                          {fmtDe(getOcPer100Pts(row), 1)}/100P
+                        </div>
+                      )}
+                    </td>
 
                     <td
                       className="py-2 px-3 text-xs max-w-[260px]"

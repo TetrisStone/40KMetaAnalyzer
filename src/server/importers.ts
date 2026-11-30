@@ -11,6 +11,7 @@ import {
   purgeDemoTournaments,
   RAW_HERALD_DIR,
   RAW_WAHA_DIR,
+  syncListAttachmentsForLists,
 } from './db';
 
 const ALLOWED_WAHA_HOST = 'wahapedia.ru';
@@ -1426,6 +1427,7 @@ export function deleteTournamentEvent(rawEventId: string): { deleted: boolean; e
 
   const tx = db.transaction(() => {
     db.prepare(`DELETE FROM list_units WHERE list_id IN (SELECT id FROM lists WHERE event_id = ?)`).run(targetDbId);
+    db.prepare(`DELETE FROM list_attachments WHERE list_id IN (SELECT id FROM lists WHERE event_id = ?)`).run(targetDbId);
     db.prepare(`DELETE FROM lists WHERE event_id = ?`).run(targetDbId);
     db.prepare(`DELETE FROM games WHERE event_id = ?`).run(targetDbId);
     db.prepare(`DELETE FROM participants WHERE event_id = ?`).run(targetDbId);
@@ -2421,6 +2423,7 @@ export function rebuildHeraldEventFromRaw(rawEventId: string): {
 
     // Wipe previous event-scoped rows (idempotent rebuild!)
     db.prepare(`DELETE FROM list_units WHERE list_id IN (SELECT id FROM lists WHERE event_id = ?)`).run(evDbId);
+    db.prepare(`DELETE FROM list_attachments WHERE list_id IN (SELECT id FROM lists WHERE event_id = ?)`).run(evDbId);
     db.prepare(`DELETE FROM lists WHERE event_id = ?`).run(evDbId);
     db.prepare(`DELETE FROM games WHERE event_id = ?`).run(evDbId);
     db.prepare(`DELETE FROM participants WHERE event_id = ?`).run(evDbId);
@@ -2538,6 +2541,11 @@ export function rebuildHeraldEventFromRaw(rawEventId: string): {
         }
       }
     }
+    syncListAttachmentsForLists(
+      parsedLists.map((pl) => ({ id: pl.listId, rawText: pl.rawText, factionId: pl.factionId })),
+      activeSnap,
+      db
+    );
   });
   tx();
 
@@ -2989,6 +2997,7 @@ export function parseArmyListText(
           insLU.run(listId, u.datasheetId, u.models, u.pts, u.enhancement || '', u.isWarlord ? 1 : 0, u.matchScore);
         }
       }
+      syncListAttachmentsForLists([{ id: listId, rawText, factionId }], snapshot, db);
     });
     tx();
   }

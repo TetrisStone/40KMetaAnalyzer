@@ -268,6 +268,13 @@ export interface ListUnit {
   match_score: number;
 }
 
+export interface ListAttachment {
+  list_id: string;
+  bodyguard_id: string;
+  leader_id: string;
+  role: 'leader' | 'support';
+}
+
 export interface TournamentGame {
   event_id: string;
   round: number;
@@ -310,6 +317,7 @@ export interface BootstrapPayload {
   participants: TournamentParticipant[];
   lists: ArmyList[];
   listUnits: ListUnit[];
+  listAttachments: ListAttachment[];
   games: TournamentGame[];
   pointChanges: PointChangeMarker[];
   metaStatus: {

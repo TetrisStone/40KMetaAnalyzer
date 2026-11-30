@@ -101,7 +101,9 @@ export function buildFactionMarkdownReport(
     data.listUnits,
     data.games,
     filter,
-    rules
+    rules,
+    { abilityMode: 'passive', comboMode: 'both' },
+    data.listAttachments ?? []
   );
 
   const lines: string[] = [];

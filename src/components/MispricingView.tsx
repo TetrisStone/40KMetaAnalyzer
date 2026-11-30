@@ -10,13 +10,15 @@ import {
   YAxis,
   ZAxis,
 } from 'recharts';
+import { WeaponProfile } from '../engine/crunch';
 import { RulesConfig } from '../engine/rules';
 import { computeMispricingAnalysis, MispricingPoint } from '../analytics/meta';
-import { getDatasheetSubFaction } from '../analytics/mathhammer';
+import { AbilityMode, getDatasheetSubFaction } from '../analytics/mathhammer';
 import {
   ArmyList,
   DatasheetFull,
   Faction,
+  ListAttachment,
   ListUnit,
   TargetArchetype,
   TournamentEvent,
@@ -33,12 +35,20 @@ interface MispricingViewProps {
   participants: TournamentParticipant[];
   lists: ArmyList[];
   listUnits: ListUnit[];
+  listAttachments: ListAttachment[];
   games: TournamentGame[];
   rules: RulesConfig;
-  onSelectUnit: (datasheetId: string) => void;
+  onSelectUnit: (
+    datasheetId: string,
+    unitSize?: number,
+    initialWeapons?: WeaponProfile[],
+    initialVariantLabel?: string,
+    initialLeaderId?: string | null
+  ) => void;
 }
 
 type MarkerShape = 'circle' | 'diamond' | 'triangle' | 'square';
+type ComboMode = 'both' | 'solo' | 'combos';
 
 interface SeriesVisual {
   fill: string;
@@ -97,6 +107,14 @@ const SM_CHAPTER_VISUALS: Record<string, SeriesVisual> = {
   },
 };
 
+const X_PRESETS = [
+  { label: 'Allround + M/OC', off: 0.4, def: 0.35, move: 0.15, oc: 0.1 },
+  { label: 'Schaden pur', off: 1, def: 0, move: 0, oc: 0 },
+  { label: '50/50 Kampf', off: 0.5, def: 0.5, move: 0, oc: 0 },
+  { label: 'Mission / Scoring', off: 0.2, def: 0.3, move: 0.25, oc: 0.25 },
+  { label: 'Tanky', off: 0.25, def: 0.65, move: 0.05, oc: 0.05 },
+];
+
 function getChapterVisual(chapter: string): SeriesVisual {
   return (
     SM_CHAPTER_VISUALS[chapter] ?? {
@@ -107,46 +125,60 @@ function getChapterVisual(chapter: string): SeriesVisual {
   );
 }
 
-const MarkerGlyph: React.FC<{ visual: SeriesVisual; size?: number }> = ({ visual, size = 12 }) => {
+const MarkerGlyph: React.FC<{ visual: SeriesVisual; size?: number; isCombo?: boolean }> = ({
+  visual,
+  size = 12,
+  isCombo = false,
+}) => {
   const half = size / 2;
   return (
     <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="shrink-0">
+      {isCombo && (
+        <circle
+          cx={half}
+          cy={half}
+          r={half - 0.7}
+          fill="none"
+          stroke="#F59E0B"
+          strokeWidth={1.1}
+        />
+      )}
       {visual.shape === 'circle' && (
         <circle
           cx={half}
           cy={half}
-          r={half - 1.5}
+          r={isCombo ? half - 2.3 : half - 1.5}
           fill={visual.fill}
           stroke={visual.stroke}
-          strokeWidth={1.6}
+          strokeWidth={1.5}
         />
       )}
       {visual.shape === 'diamond' && (
         <polygon
-          points={`${half},1 ${size - 1},${half} ${half},${size - 1} 1,${half}`}
+          points={`${half},1.5 ${size - 1.5},${half} ${half},${size - 1.5} 1.5,${half}`}
           fill={visual.fill}
           stroke={visual.stroke}
-          strokeWidth={1.6}
+          strokeWidth={1.5}
         />
       )}
       {visual.shape === 'triangle' && (
         <polygon
-          points={`${half},1 ${size - 1},${size - 1.5} 1,${size - 1.5}`}
+          points={`${half},1.5 ${size - 1.5},${size - 1.5} 1.5,${size - 1.5}`}
           fill={visual.fill}
           stroke={visual.stroke}
-          strokeWidth={1.6}
+          strokeWidth={1.5}
         />
       )}
       {visual.shape === 'square' && (
         <rect
-          x={1.5}
-          y={1.5}
-          width={size - 3}
-          height={size - 3}
+          x={2}
+          y={2}
+          width={size - 4}
+          height={size - 4}
           rx={1}
           fill={visual.fill}
           stroke={visual.stroke}
-          strokeWidth={1.6}
+          strokeWidth={1.5}
         />
       )}
     </svg>
@@ -155,56 +187,87 @@ const MarkerGlyph: React.FC<{ visual: SeriesVisual; size?: number }> = ({ visual
 
 function makeScatterShape(visual: SeriesVisual) {
   return (props: unknown) => {
-    const { cx, cy } = props as { cx?: number; cy?: number };
+    const { cx, cy, payload } = props as {
+      cx?: number;
+      cy?: number;
+      payload?: MispricingPoint;
+    };
     if (typeof cx !== 'number' || typeof cy !== 'number') return null;
-    const r = 5.5;
+    const isCombo = Boolean(payload?.isAttachedCombo);
+    const r = isCombo ? 5.8 : 5.2;
+
+    const halo = isCombo ? (
+      <circle
+        cx={cx}
+        cy={cy}
+        r={r + 3.2}
+        fill="none"
+        stroke="#F59E0B"
+        strokeWidth={1.4}
+        strokeDasharray="2.5 1.5"
+        opacity={0.95}
+      />
+    ) : null;
+
     if (visual.shape === 'diamond') {
       const d = r + 1.2;
       return (
-        <polygon
-          points={`${cx},${cy - d} ${cx + d},${cy} ${cx},${cy + d} ${cx - d},${cy}`}
-          fill={visual.fill}
-          stroke={visual.stroke}
-          strokeWidth={1.8}
-        />
+        <g>
+          {halo}
+          <polygon
+            points={`${cx},${cy - d} ${cx + d},${cy} ${cx},${cy + d} ${cx - d},${cy}`}
+            fill={visual.fill}
+            stroke={visual.stroke}
+            strokeWidth={1.8}
+          />
+        </g>
       );
     }
     if (visual.shape === 'triangle') {
       const d = r + 1.2;
       return (
-        <polygon
-          points={`${cx},${cy - d} ${cx + d},${cy + d * 0.85} ${cx - d},${cy + d * 0.85}`}
-          fill={visual.fill}
-          stroke={visual.stroke}
-          strokeWidth={1.8}
-        />
+        <g>
+          {halo}
+          <polygon
+            points={`${cx},${cy - d} ${cx + d},${cy + d * 0.85} ${cx - d},${cy + d * 0.85}`}
+            fill={visual.fill}
+            stroke={visual.stroke}
+            strokeWidth={1.8}
+          />
+        </g>
       );
     }
     if (visual.shape === 'square') {
       const s = r * 1.75;
       return (
-        <rect
-          x={cx - s / 2}
-          y={cy - s / 2}
-          width={s}
-          height={s}
-          rx={1.5}
-          fill={visual.fill}
-          stroke={visual.stroke}
-          strokeWidth={1.8}
-        />
+        <g>
+          {halo}
+          <rect
+            x={cx - s / 2}
+            y={cy - s / 2}
+            width={s}
+            height={s}
+            rx={1.5}
+            fill={visual.fill}
+            stroke={visual.stroke}
+            strokeWidth={1.8}
+          />
+        </g>
       );
     }
     return (
-      <circle
-        cx={cx}
-        cy={cy}
-        r={r}
-        fill={visual.fill}
-        stroke={visual.stroke}
-        strokeWidth={1.5}
-        fillOpacity={0.92}
-      />
+      <g>
+        {halo}
+        <circle
+          cx={cx}
+          cy={cy}
+          r={r}
+          fill={visual.fill}
+          stroke={visual.stroke}
+          strokeWidth={1.5}
+          fillOpacity={0.92}
+        />
+      </g>
     );
   };
 }
@@ -218,6 +281,7 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
   participants,
   lists,
   listUnits,
+  listAttachments,
   games,
   rules,
   onSelectUnit,
@@ -225,6 +289,14 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
   const [yMetric, setYMetric] = useState<'usage' | 'winDelta'>('usage');
   const [scopeAllFactions, setScopeAllFactions] = useState<boolean>(activeFactionId === 'ALL');
   const [selectedGroups, setSelectedGroups] = useState<string[]>([]);
+  const [abilityMode, setAbilityMode] = useState<AbilityMode>('passive');
+  const [comboMode, setComboMode] = useState<ComboMode>('both');
+
+  // 4-Factor X-Axis Kombi weights (matching RankingView defaults)
+  const [offenseWeight, setOffenseWeight] = useState<number>(0.4);
+  const [defenseWeight, setDefenseWeight] = useState<number>(0.35);
+  const [moveWeight, setMoveWeight] = useState<number>(0.15);
+  const [ocWeight, setOcWeight] = useState<number>(0.1);
 
   // Follow top-bar faction switch automatically and reset multi-select filters
   useEffect(() => {
@@ -233,6 +305,38 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
   }, [activeFactionId]);
 
   const isSpaceMarinesChapterView = !scopeAllFactions && activeFactionId === 'SM';
+
+  const weightNorm = useMemo(() => {
+    const rawSum = offenseWeight + defenseWeight + moveWeight + ocWeight;
+    if (rawSum <= 0) return { off: 1, def: 0, move: 0, oc: 0 };
+    return {
+      off: offenseWeight / rawSum,
+      def: defenseWeight / rawSum,
+      move: moveWeight / rawSum,
+      oc: ocWeight / rawSum,
+    };
+  }, [offenseWeight, defenseWeight, moveWeight, ocWeight]);
+
+  const isPureOffenseX =
+    weightNorm.def === 0 && weightNorm.move === 0 && weightNorm.oc === 0 && weightNorm.off > 0;
+
+  const computeXScore = (pt: MispricingPoint): number => {
+    if (isPureOffenseX) {
+      return pt.efficiency * 100;
+    }
+    const { off: wOff, def: wDef, move: wMove, oc: wOc } = weightNorm;
+    if ((wOff > 0 && pt.efficiency <= 0) || (wDef > 0 && pt.durabilityPerPt <= 0)) {
+      return 0;
+    }
+    const moveVal = Math.max(1, pt.move) / 6;
+    const ocVal = Math.max(0.2, pt.ocPer100Pts);
+    const combined =
+      (wOff > 0 ? Math.pow(pt.efficiency, wOff) : 1) *
+      (wDef > 0 ? Math.pow(pt.durabilityPerPt, wDef) : 1) *
+      (wMove > 0 ? Math.pow(moveVal, wMove) : 1) *
+      (wOc > 0 ? Math.pow(ocVal, wOc) : 1);
+    return combined * 100;
+  };
 
   // Available selectable groups (Space Marines chapters OR all factions)
   const availableGroups = useMemo(() => {
@@ -308,11 +412,16 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
           excludeMirrors: true,
         },
         rules,
-        isSpaceMarinesChapterView && selectedGroups.length > 0
-          ? { allowedSubFactions: selectedGroups }
-          : scopeAllFactions && selectedGroups.length > 0
-          ? { allowedFactionIds: selectedGroups }
-          : undefined
+        {
+          ...(isSpaceMarinesChapterView && selectedGroups.length > 0
+            ? { allowedSubFactions: selectedGroups }
+            : scopeAllFactions && selectedGroups.length > 0
+            ? { allowedFactionIds: selectedGroups }
+            : {}),
+          abilityMode,
+          comboMode,
+        },
+        listAttachments
       ),
     [
       datasheets,
@@ -321,14 +430,25 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
       participants,
       lists,
       listUnits,
+      listAttachments,
       games,
       scopeAllFactions,
       activeFactionId,
       rules,
       isSpaceMarinesChapterView,
       selectedGroups,
+      abilityMode,
+      comboMode,
     ]
   );
+
+  const xScoreById = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const pt of analysis.points) {
+      map.set(pt.pointId, computeXScore(pt));
+    }
+    return map;
+  }, [analysis.points, weightNorm, isPureOffenseX]);
 
   const seriesList = useMemo(() => {
     const map = new Map<
@@ -355,7 +475,7 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
         };
         entry.data.push({
           ...pt,
-          xVal: Number((pt.efficiency * 100).toFixed(1)),
+          xVal: Number((xScoreById.get(pt.pointId) ?? 0).toFixed(1)),
           yVal:
             yMetric === 'usage'
               ? Number((pt.usageRate * 100).toFixed(1))
@@ -385,7 +505,7 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
       };
       entry.data.push({
         ...pt,
-        xVal: Number((pt.efficiency * 100).toFixed(1)),
+        xVal: Number((xScoreById.get(pt.pointId) ?? 0).toFixed(1)),
         yVal:
           yMetric === 'usage'
             ? Number((pt.usageRate * 100).toFixed(1))
@@ -395,14 +515,14 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
     }
 
     return Array.from(map.values()).filter((s) => s.data.length > 0);
-  }, [analysis.points, availableGroups, factions, isSpaceMarinesChapterView, yMetric]);
+  }, [analysis.points, availableGroups, factions, isSpaceMarinesChapterView, yMetric, xScoreById]);
 
   const avgX = useMemo(() => {
     if (analysis.points.length === 0) return 0;
-    return (
-      (analysis.points.reduce((s, p) => s + p.efficiency, 0) / analysis.points.length) * 100
-    );
-  }, [analysis.points]);
+    let sum = 0;
+    for (const pt of analysis.points) sum += xScoreById.get(pt.pointId) ?? 0;
+    return sum / analysis.points.length;
+  }, [analysis.points, xScoreById]);
 
   const avgY = useMemo(() => {
     if (analysis.points.length === 0) return 0;
@@ -412,33 +532,48 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
     );
   }, [analysis.points, yMetric]);
 
+  const openPointDetail = (pt: MispricingPoint) => {
+    onSelectUnit(pt.datasheetId, pt.unitSize, undefined, undefined, pt.leaderId);
+  };
+
   return (
     <div className="space-y-5">
       {/* Controls & Regression Summary */}
-      <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg p-4 space-y-3.5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <h2 className="text-sm font-semibold text-[#E6EDF5]">
-              Mispricing: Rechnerische Effizienz vs. Turnier-Realität
+              Mispricing: Rechnerisches Profil (inkl. Abilities &amp; Leader) vs. Turnier-Realität
             </h2>
             <p className="text-xs text-[#8C9DB5] mt-0.5">
-              Lineare Regression{' '}
+              Regression{' '}
               <span className="font-mono text-[#CBD5E1]">
-                usage ~ effizienz + haltbarkeit + oc + move
+                usage ~ effizienz + haltbarkeit + oc/100 + move
               </span>{' '}
               · R² ={' '}
               <span className="font-mono text-amber-300">{analysis.rSquared.toFixed(3)}</span> ·{' '}
-              {analysis.points.length} Einheiten · Ø Effizienz{' '}
-              <span className="font-mono text-[#CBD5E1]">{avgX.toFixed(1)} %</span>
+              {analysis.soloCount} Solo
+              {analysis.comboCount > 0 && (
+                <>
+                  {' '}
+                  + <span className="text-amber-300 font-medium">{analysis.comboCount} Leader-Kombis</span>
+                </>
+              )}{' '}
+              · Ø {isPureOffenseX ? 'Effizienz' : 'Profil-Score'}{' '}
+              <span className="font-mono text-[#CBD5E1]">
+                {avgX.toFixed(1)}
+                {isPureOffenseX ? ' %' : ''}
+              </span>
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Y-Axis Toggle */}
             <div className="inline-flex bg-[#0B111B] p-1 rounded-md border border-[#1F2A3C]">
               <button
                 type="button"
                 onClick={() => setYMetric('usage')}
-                className={`px-3 py-1.5 text-xs font-medium rounded cursor-pointer ${
+                className={`px-2.5 py-1.5 text-xs font-medium rounded cursor-pointer ${
                   yMetric === 'usage' ? 'bg-amber-500 text-[#0B111B] font-semibold' : 'text-[#94A3B8]'
                 }`}
               >
@@ -447,7 +582,7 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
               <button
                 type="button"
                 onClick={() => setYMetric('winDelta')}
-                className={`px-3 py-1.5 text-xs font-medium rounded cursor-pointer ${
+                className={`px-2.5 py-1.5 text-xs font-medium rounded cursor-pointer ${
                   yMetric === 'winDelta'
                     ? 'bg-amber-500 text-[#0B111B] font-semibold'
                     : 'text-[#94A3B8]'
@@ -457,6 +592,7 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
               </button>
             </div>
 
+            {/* Scope Toggle */}
             <div className="inline-flex bg-[#0B111B] p-1 rounded-md border border-[#1F2A3C]">
               <button
                 type="button"
@@ -464,7 +600,7 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
                   setScopeAllFactions(true);
                   setSelectedGroups([]);
                 }}
-                className={`px-3 py-1.5 text-xs font-medium rounded cursor-pointer ${
+                className={`px-2.5 py-1.5 text-xs font-medium rounded cursor-pointer ${
                   scopeAllFactions ? 'bg-[#1F2A3C] text-[#E6EDF5]' : 'text-[#8C9DB5]'
                 }`}
               >
@@ -477,7 +613,7 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
                   setScopeAllFactions(false);
                   setSelectedGroups([]);
                 }}
-                className={`px-3 py-1.5 text-xs font-medium rounded cursor-pointer disabled:opacity-40 ${
+                className={`px-2.5 py-1.5 text-xs font-medium rounded cursor-pointer disabled:opacity-40 ${
                   !scopeAllFactions ? 'bg-[#1F2A3C] text-[#E6EDF5]' : 'text-[#8C9DB5]'
                 }`}
               >
@@ -487,11 +623,197 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
           </div>
         </div>
 
+        {/* Abilities & Attached Leader Combos Row */}
+        <div className="pt-3 border-t border-[#1F2A3C] flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            {/* Abilities Mode */}
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-[#8C9DB5] font-medium">Abilities:</span>
+              <div className="inline-flex bg-[#0B111B] p-0.5 rounded-md border border-[#1F2A3C]">
+                {(
+                  [
+                    { id: 'off', label: 'Aus' },
+                    { id: 'passive', label: 'Passiv' },
+                    { id: 'all', label: 'Alle' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setAbilityMode(opt.id)}
+                    className={`px-2.5 py-1 text-xs font-medium rounded cursor-pointer ${
+                      abilityMode === opt.id
+                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                        : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Attached Leader Combos Mode */}
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-[#8C9DB5] font-medium">Einheiten:</span>
+              <div className="inline-flex bg-[#0B111B] p-0.5 rounded-md border border-[#1F2A3C]">
+                {(
+                  [
+                    { id: 'both', label: 'Solo + Echte Leader-Kombis' },
+                    { id: 'solo', label: 'Nur Solo' },
+                    { id: 'combos', label: 'Nur Leader-Kombis' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setComboMode(opt.id)}
+                    className={`px-2.5 py-1 text-xs font-medium rounded cursor-pointer ${
+                      comboMode === opt.id
+                        ? 'bg-amber-500/20 text-amber-200 border border-amber-500/40'
+                        : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {comboMode !== 'solo' && (
+            <div className="flex items-center gap-1.5 text-[11px] text-[#8C9DB5]">
+              <MarkerGlyph
+                visual={{ fill: '#3B82F6', stroke: '#93C5FD', shape: 'circle' }}
+                size={13}
+                isCombo
+              />
+              <span>Goldener Ring = echte Turnier-Kombi (Bodyguard + Leader aus Listen)</span>
+            </div>
+          )}
+        </div>
+
+        {/* 4-Factor X-Axis Kombi Sliders (same weights as RankingView) */}
+        <div className="pt-3 border-t border-[#1F2A3C] space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] text-[#8C9DB5] font-medium mr-1">
+                X-Achse Gewichtung:
+              </span>
+              {X_PRESETS.map((p) => {
+                const isActive =
+                  Math.abs(weightNorm.off - p.off) < 0.02 &&
+                  Math.abs(weightNorm.def - p.def) < 0.02 &&
+                  Math.abs(weightNorm.move - p.move) < 0.02 &&
+                  Math.abs(weightNorm.oc - p.oc) < 0.02;
+                return (
+                  <button
+                    key={p.label}
+                    type="button"
+                    onClick={() => {
+                      setOffenseWeight(p.off);
+                      setDefenseWeight(p.def);
+                      setMoveWeight(p.move);
+                      setOcWeight(p.oc);
+                    }}
+                    className={`px-2 py-0.5 text-[11px] rounded border transition-colors cursor-pointer ${
+                      isActive
+                        ? 'bg-amber-500/20 border-amber-500/60 text-amber-200 font-medium'
+                        : 'bg-[#0B111B] border-[#1F2A3C] text-[#94A3B8] hover:text-[#E6EDF5]'
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                );
+              })}
+            </div>
+            <span className="text-[11px] text-[#6E8099]">
+              Steuert die X-Achse · Regression (Erwartet/Residuum) nutzt immer objektiv alle 4 Werte
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-[#0B111B]/70 border border-[#1A2434] rounded-md px-3 py-2.5">
+            <label className="space-y-1">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-amber-300 font-medium">Schaden</span>
+                <span className="font-mono text-[#E6EDF5] tabular-nums">
+                  {Math.round(weightNorm.off * 100)} %
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={5}
+                value={Math.round(offenseWeight * 100)}
+                onChange={(e) => setOffenseWeight(Number(e.target.value) / 100)}
+                className="w-full accent-amber-500 cursor-pointer h-1.5"
+              />
+            </label>
+
+            <label className="space-y-1">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-sky-300 font-medium">Haltbarkeit</span>
+                <span className="font-mono text-[#E6EDF5] tabular-nums">
+                  {Math.round(weightNorm.def * 100)} %
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={5}
+                value={Math.round(defenseWeight * 100)}
+                onChange={(e) => setDefenseWeight(Number(e.target.value) / 100)}
+                className="w-full accent-sky-400 cursor-pointer h-1.5"
+              />
+            </label>
+
+            <label className="space-y-1">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-emerald-300 font-medium">Bewegung (M)</span>
+                <span className="font-mono text-[#E6EDF5] tabular-nums">
+                  {Math.round(weightNorm.move * 100)} %
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={5}
+                value={Math.round(moveWeight * 100)}
+                onChange={(e) => setMoveWeight(Number(e.target.value) / 100)}
+                className="w-full accent-emerald-400 cursor-pointer h-1.5"
+              />
+            </label>
+
+            <label className="space-y-1">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-violet-300 font-medium">OC / 100 Pkt</span>
+                <span className="font-mono text-[#E6EDF5] tabular-nums">
+                  {Math.round(weightNorm.oc * 100)} %
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={5}
+                value={Math.round(ocWeight * 100)}
+                onChange={(e) => setOcWeight(Number(e.target.value) / 100)}
+                className="w-full accent-violet-400 cursor-pointer h-1.5"
+              />
+            </label>
+          </div>
+        </div>
+
         {/* Multi-Select Chapter / Faction Filter & Color Legend */}
         {availableGroups.length > 1 && (
           <div className="pt-3 border-t border-[#1F2A3C] flex flex-wrap items-center gap-1.5">
             <span className="text-[11px] text-[#8C9DB5] mr-1">
-              {isSpaceMarinesChapterView ? 'Orden filtern (Mehrfachauswahl):' : 'Fraktionen filtern:'}
+              {isSpaceMarinesChapterView
+                ? 'Orden filtern (Mehrfachauswahl):'
+                : 'Fraktionen filtern:'}
             </span>
             <button
               type="button"
@@ -535,7 +857,9 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
       <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg p-4">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3 text-xs text-[#8C9DB5]">
           <span>
-            X-Achse: Meta-gewichtete Offensiv-Effizienz (% getötete Punkte pro eigenem Punkt · gestrichelte Linie = Schnitt {avgX.toFixed(1)} %)
+            {isPureOffenseX
+              ? `X-Achse: Meta-gewichtete Offensiv-Effizienz (% getötete Punkte pro eigenem Punkt · Schnitt ${avgX.toFixed(1)} %)`
+              : `X-Achse: Profil-Kombi-Score (${Math.round(weightNorm.off * 100)}% Schaden · ${Math.round(weightNorm.def * 100)}% Haltb. · ${Math.round(weightNorm.move * 100)}% M · ${Math.round(weightNorm.oc * 100)}% OC · Schnitt ${avgX.toFixed(1)})`}
           </span>
           <span>
             Unten rechts = potenzielle Sleeper · Oben links = Utility / Meta-Überschätzung
@@ -549,12 +873,12 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
               <XAxis
                 type="number"
                 dataKey="xVal"
-                name="Effizienz"
-                unit="%"
+                name={isPureOffenseX ? 'Effizienz' : 'Profil-Score'}
+                unit={isPureOffenseX ? '%' : ''}
                 stroke="#8C9DB5"
                 tick={{ fontSize: 11 }}
                 label={{
-                  value: 'Meta-Effizienz (%)',
+                  value: isPureOffenseX ? 'Meta-Effizienz (%)' : 'Profil-Kombi-Score',
                   position: 'insideBottom',
                   offset: -12,
                   fill: '#8C9DB5',
@@ -576,18 +900,46 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
                 cursor={{ strokeDasharray: '3 3', stroke: '#475569' }}
                 content={({ active, payload }) => {
                   if (!active || !payload || !payload.length) return null;
-                  const pt = payload[0].payload as MispricingPoint;
+                  const pt = payload[0].payload as MispricingPoint & { xVal: number };
                   const factionLabel =
                     pt.factionId === 'SM' && pt.subFaction
                       ? `${pt.factionName} · ${pt.subFaction}`
                       : pt.factionName;
                   return (
-                    <div className="bg-[#0E1522] border border-[#253347] rounded-md p-3 text-xs space-y-1 shadow-xl">
-                      <div className="font-semibold text-[#E6EDF5]">{pt.name}</div>
-                      <div className="text-[#8C9DB5]">
-                        {factionLabel} · {pt.pts} Pkt · M{pt.move}&quot; · OC {pt.oc}
+                    <div className="bg-[#0E1522] border border-[#253347] rounded-md p-3 text-xs space-y-1.5 shadow-xl max-w-xs">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="font-semibold text-[#E6EDF5] leading-snug">{pt.name}</div>
+                        {pt.isAttachedCombo && (
+                          <span className="shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                            Leader-Kombi
+                          </span>
+                        )}
                       </div>
+                      <div className="text-[#8C9DB5]">
+                        {factionLabel} · {pt.pts} Pkt · M{pt.move}&quot; · OC {pt.totalOc} (
+                        {pt.ocPer100Pts.toFixed(1)}/100)
+                      </div>
+                      {pt.abilityBadges.length > 0 && (
+                        <div className="flex flex-wrap gap-1 pt-0.5">
+                          {pt.abilityBadges.slice(0, 4).map((b, idx) => (
+                            <span
+                              key={idx}
+                              className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300"
+                            >
+                              {b}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                       <div className="font-mono tabular-nums pt-1 border-t border-[#1F2A3C] space-y-0.5">
+                        {!isPureOffenseX && (
+                          <div>
+                            Profil-Score:{' '}
+                            <span className="text-amber-200 font-semibold">
+                              {pt.xVal.toFixed(1)}
+                            </span>
+                          </div>
+                        )}
                         <div>
                           Effizienz:{' '}
                           <span className="text-amber-300">
@@ -596,21 +948,24 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
                         </div>
                         <div>
                           Haltbarkeit/Pkt:{' '}
-                          <span className="text-[#CBD5E1]">{pt.durabilityPerPt.toFixed(2)}×</span>
+                          <span className="text-sky-300">{pt.durabilityPerPt.toFixed(2)}×</span>
                         </div>
                         <div>
                           Usage:{' '}
                           <span className="text-[#E6EDF5]">
                             {(pt.usageRate * 100).toFixed(1)} %
                           </span>{' '}
-                          (Erwartet {(pt.predictedUsage * 100).toFixed(1)} %)
+                          <span className="text-[#6E8099]">
+                            ({pt.listsCount} Listen · Erw. {(pt.predictedUsage * 100).toFixed(1)} %)
+                          </span>
                         </div>
                         <div>
                           Win-Delta:{' '}
                           <span className={pt.winDelta >= 0 ? 'text-emerald-400' : 'text-red-400'}>
                             {pt.winDelta >= 0 ? '+' : ''}
                             {(pt.winDelta * 100).toFixed(1)} pp
-                          </span>
+                          </span>{' '}
+                          <span className="text-[#6E8099]">({pt.games} Spiele)</span>
                         </div>
                         <div>
                           Residuum:{' '}
@@ -632,9 +987,9 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
                   fill={s.visual.fill}
                   shape={makeScatterShape(s.visual)}
                   onClick={(point: unknown) => {
-                    const p = point as { datasheetId?: string; payload?: MispricingPoint };
-                    const id = p?.payload?.datasheetId ?? p?.datasheetId;
-                    if (id) onSelectUnit(id);
+                    const p = point as { payload?: MispricingPoint } & Partial<MispricingPoint>;
+                    const target = p?.payload ?? (p?.datasheetId ? (p as MispricingPoint) : null);
+                    if (target) openPointDetail(target);
                   }}
                   style={{ cursor: 'pointer' }}
                 />
@@ -653,52 +1008,67 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
               Top 10 Negative Residuen (Von der Meta übersehen / Sleeper)
             </h3>
             <p className="text-xs text-[#8C9DB5] mt-0.5">
-              Starke Profilwerte (Schaden, Haltbarkeit, OC, Bewegung), aber deutlich seltener gespielt als erwartet
+              Starke Profilwerte (inkl. aktiver Abilities), aber deutlich seltener gespielt als erwartet
             </p>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-[#1F2A3C] bg-[#0E1522] text-xs font-medium text-[#8C9DB5]">
-                  <th className="py-2 px-3">Einheit</th>
-                  <th className="py-2 px-2 text-right">Effizienz</th>
+                  <th className="py-2 px-3">Einheit / Kombi</th>
+                  <th className="py-2 px-2 text-right">
+                    {isPureOffenseX ? 'Effizienz' : 'Profil-Score'}
+                  </th>
                   <th className="py-2 px-2 text-right">Usage</th>
                   <th className="py-2 px-2 text-right">Erwartet</th>
                   <th className="py-2 px-3 text-right">Residuum</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#1A2434] text-xs">
-                {analysis.topSleepers.map((pt) => (
-                  <tr
-                    key={pt.datasheetId}
-                    onClick={() => onSelectUnit(pt.datasheetId)}
-                    className="h-9 hover:bg-[#162033] cursor-pointer"
-                  >
-                    <td className="py-2 px-3">
-                      <span className="inline-flex items-center gap-1.5">
-                        {isSpaceMarinesChapterView && (
-                          <MarkerGlyph visual={getChapterVisual(pt.subFaction)} size={10} />
-                        )}
-                        <span className="font-medium text-[#E6EDF5]">{pt.name}</span>
-                        <span className="text-[#6E8099]">
-                          {pt.factionId === 'SM' ? pt.subFaction : pt.factionId}
+                {analysis.topSleepers.map((pt) => {
+                  const score = xScoreById.get(pt.pointId) ?? 0;
+                  return (
+                    <tr
+                      key={pt.pointId}
+                      onClick={() => openPointDetail(pt)}
+                      className="h-9 hover:bg-[#162033] cursor-pointer"
+                    >
+                      <td className="py-2 px-3">
+                        <span className="inline-flex items-center gap-1.5 flex-wrap">
+                          {isSpaceMarinesChapterView && (
+                            <MarkerGlyph
+                              visual={getChapterVisual(pt.subFaction)}
+                              size={11}
+                              isCombo={pt.isAttachedCombo}
+                            />
+                          )}
+                          <span className="font-medium text-[#E6EDF5]">{pt.name}</span>
+                          {pt.isAttachedCombo && (
+                            <span className="text-[10px] px-1 py-0.2 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                              Kombi
+                            </span>
+                          )}
+                          <span className="text-[#6E8099]">
+                            {pt.factionId === 'SM' ? pt.subFaction : pt.factionId}
+                          </span>
                         </span>
-                      </span>
-                    </td>
-                    <td className="py-2 px-2 text-right font-mono tabular-nums text-amber-300">
-                      {(pt.efficiency * 100).toFixed(1)} %
-                    </td>
-                    <td className="py-2 px-2 text-right font-mono tabular-nums text-[#CBD5E1]">
-                      {(pt.usageRate * 100).toFixed(1)} %
-                    </td>
-                    <td className="py-2 px-2 text-right font-mono tabular-nums text-[#8C9DB5]">
-                      {(pt.predictedUsage * 100).toFixed(1)} %
-                    </td>
-                    <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-emerald-400">
-                      {(pt.residual * 100).toFixed(1)} pp
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono tabular-nums text-amber-300">
+                        {score.toFixed(1)}
+                        {isPureOffenseX ? ' %' : ''}
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono tabular-nums text-[#CBD5E1]">
+                        {(pt.usageRate * 100).toFixed(1)} %
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono tabular-nums text-[#8C9DB5]">
+                        {(pt.predictedUsage * 100).toFixed(1)} %
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-emerald-400">
+                        {(pt.residual * 100).toFixed(1)} pp
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -711,52 +1081,67 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
               Top 10 Positive Residuen (Stark über Profilwert gespielt)
             </h3>
             <p className="text-xs text-[#8C9DB5] mt-0.5">
-              Wird deutlich häufiger gespielt, als reine Profilwerte erklären – meist wegen Sonderregeln (Scoring, Transporter, Infiltrate)
+              Deutlich häufiger gespielt als Profilwerte erklären – meist wegen Utility, Synergien oder Turnier-Tech
             </p>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-[#1F2A3C] bg-[#0E1522] text-xs font-medium text-[#8C9DB5]">
-                  <th className="py-2 px-3">Einheit</th>
-                  <th className="py-2 px-2 text-right">Effizienz</th>
+                  <th className="py-2 px-3">Einheit / Kombi</th>
+                  <th className="py-2 px-2 text-right">
+                    {isPureOffenseX ? 'Effizienz' : 'Profil-Score'}
+                  </th>
                   <th className="py-2 px-2 text-right">Usage</th>
                   <th className="py-2 px-2 text-right">Erwartet</th>
                   <th className="py-2 px-3 text-right">Residuum</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#1A2434] text-xs">
-                {analysis.topOvervalued.map((pt) => (
-                  <tr
-                    key={pt.datasheetId}
-                    onClick={() => onSelectUnit(pt.datasheetId)}
-                    className="h-9 hover:bg-[#162033] cursor-pointer"
-                  >
-                    <td className="py-2 px-3">
-                      <span className="inline-flex items-center gap-1.5">
-                        {isSpaceMarinesChapterView && (
-                          <MarkerGlyph visual={getChapterVisual(pt.subFaction)} size={10} />
-                        )}
-                        <span className="font-medium text-[#E6EDF5]">{pt.name}</span>
-                        <span className="text-[#6E8099]">
-                          {pt.factionId === 'SM' ? pt.subFaction : pt.factionId}
+                {analysis.topOvervalued.map((pt) => {
+                  const score = xScoreById.get(pt.pointId) ?? 0;
+                  return (
+                    <tr
+                      key={pt.pointId}
+                      onClick={() => openPointDetail(pt)}
+                      className="h-9 hover:bg-[#162033] cursor-pointer"
+                    >
+                      <td className="py-2 px-3">
+                        <span className="inline-flex items-center gap-1.5 flex-wrap">
+                          {isSpaceMarinesChapterView && (
+                            <MarkerGlyph
+                              visual={getChapterVisual(pt.subFaction)}
+                              size={11}
+                              isCombo={pt.isAttachedCombo}
+                            />
+                          )}
+                          <span className="font-medium text-[#E6EDF5]">{pt.name}</span>
+                          {pt.isAttachedCombo && (
+                            <span className="text-[10px] px-1 py-0.2 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                              Kombi
+                            </span>
+                          )}
+                          <span className="text-[#6E8099]">
+                            {pt.factionId === 'SM' ? pt.subFaction : pt.factionId}
+                          </span>
                         </span>
-                      </span>
-                    </td>
-                    <td className="py-2 px-2 text-right font-mono tabular-nums text-[#CBD5E1]">
-                      {(pt.efficiency * 100).toFixed(1)} %
-                    </td>
-                    <td className="py-2 px-2 text-right font-mono tabular-nums text-[#E6EDF5]">
-                      {(pt.usageRate * 100).toFixed(1)} %
-                    </td>
-                    <td className="py-2 px-2 text-right font-mono tabular-nums text-[#8C9DB5]">
-                      {(pt.predictedUsage * 100).toFixed(1)} %
-                    </td>
-                    <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-amber-300">
-                      +{(pt.residual * 100).toFixed(1)} pp
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono tabular-nums text-[#CBD5E1]">
+                        {score.toFixed(1)}
+                        {isPureOffenseX ? ' %' : ''}
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono tabular-nums text-[#E6EDF5]">
+                        {(pt.usageRate * 100).toFixed(1)} %
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono tabular-nums text-[#8C9DB5]">
+                        {(pt.predictedUsage * 100).toFixed(1)} %
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-amber-300">
+                        +{(pt.residual * 100).toFixed(1)} pp
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

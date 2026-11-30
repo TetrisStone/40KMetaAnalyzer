@@ -13,6 +13,7 @@ import {
   DefenseOverride,
   Detachment,
   Faction,
+  ListAttachment,
   ListUnit,
   NameAlias,
   ParseIssue,
@@ -346,6 +347,13 @@ function initSchema(db: Database.Database): void {
       match_score REAL NOT NULL DEFAULT 100
     );
 
+    CREATE TABLE IF NOT EXISTS list_attachments (
+      list_id TEXT NOT NULL,
+      bodyguard_id TEXT NOT NULL,
+      leader_id TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'leader'
+    );
+
     CREATE TABLE IF NOT EXISTS games (
       event_id TEXT NOT NULL,
       round INTEGER NOT NULL,
@@ -376,6 +384,7 @@ function initSchema(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_kw_snap ON keywords(snapshot, datasheet_id);
     CREATE INDEX IF NOT EXISTS idx_lists_event ON lists(event_id, faction_id);
     CREATE INDEX IF NOT EXISTS idx_lu_list ON list_units(list_id);
+    CREATE INDEX IF NOT EXISTS idx_la_list ON list_attachments(list_id);
     CREATE INDEX IF NOT EXISTS idx_games_event ON games(event_id, player_hash);
     CREATE INDEX IF NOT EXISTS idx_leaders_snap ON datasheet_leaders(snapshot, attached_id);
   `);
@@ -474,6 +483,9 @@ export function purgeDemoTournaments(db: Database.Database = getDb()): number {
     db.prepare(
       `DELETE FROM list_units WHERE list_id IN (SELECT id FROM lists WHERE event_id = ?)`
     ).run(ev.id);
+    db.prepare(
+      `DELETE FROM list_attachments WHERE list_id IN (SELECT id FROM lists WHERE event_id = ?)`
+    ).run(ev.id);
     db.prepare(`DELETE FROM lists WHERE event_id = ?`).run(ev.id);
     db.prepare(`DELETE FROM participants WHERE event_id = ?`).run(ev.id);
     db.prepare(`DELETE FROM games WHERE event_id = ?`).run(ev.id);
@@ -492,6 +504,214 @@ export function clearAllDemoData(): { removedSnapshots: number; removedEvents: n
   });
   tx();
   return { removedSnapshots, removedEvents };
+}
+
+interface AttachmentLookup {
+  resolve: (rawName: string, factionId: string) => { id: string; faction_id: string } | null;
+}
+
+function buildAttachmentLookup(db: Database.Database, snapshot: string): AttachmentLookup {
+  const dsList = db
+    .prepare(`SELECT id, name, faction_id FROM datasheets WHERE snapshot = ?`)
+    .all(snapshot) as Array<{ id: string; name: string; faction_id: string }>;
+  const dsByFactionLower = new Map<string, { id: string; faction_id: string }>();
+  const dsByAnyLower = new Map<string, { id: string; faction_id: string }>();
+  const dsById = new Map<string, { id: string; faction_id: string }>();
+  for (const d of dsList) {
+    dsById.set(d.id, { id: d.id, faction_id: d.faction_id });
+    const low = d.name.toLowerCase();
+    const fk = `${d.faction_id}|${low}`;
+    if (!dsByFactionLower.has(fk)) dsByFactionLower.set(fk, { id: d.id, faction_id: d.faction_id });
+    if (!dsByAnyLower.has(low)) dsByAnyLower.set(low, { id: d.id, faction_id: d.faction_id });
+  }
+  const aliases = db
+    .prepare(`SELECT raw_name, datasheet_id FROM name_aliases WHERE datasheet_id IS NOT NULL`)
+    .all() as Array<{ raw_name: string; datasheet_id: string }>;
+  const aliasMap = new Map(aliases.map((a) => [a.raw_name.toLowerCase(), a.datasheet_id]));
+
+  return {
+    resolve(rawName: string, factionId: string) {
+      const clean = rawName
+        .replace(/\s*\(\d+\s*(?:pts?|points?|punkte)\)\s*$/i, '')
+        .replace(/^\d+x?\s+/i, '')
+        .trim()
+        .toLowerCase();
+      if (!clean) return null;
+      const direct = dsByFactionLower.get(`${factionId}|${clean}`);
+      if (direct) return direct;
+      const alId = aliasMap.get(clean);
+      if (alId && dsById.has(alId)) return dsById.get(alId)!;
+      return dsByAnyLower.get(clean) ?? null;
+    },
+  };
+}
+
+/**
+ * Parses 11th-Edition Attached Unit blocks from raw tournament army list text
+ * (EN "Attached Unit N", DE "Angeschlossene Einheit N", and ListForge "Leader + Bodyguard (pts)").
+ */
+export function extractListAttachments(
+  listId: string,
+  rawText: string,
+  factionId: string,
+  lookup: AttachmentLookup
+): ListAttachment[] {
+  if (!rawText || rawText.length < 40) return [];
+  const lines = rawText.replace(/\u00a0/g, ' ').split(/\r?\n/);
+  const unitLineRe =
+    /^(?:[•*\-]\s*)?(\d+x?\s+)?([A-Za-z0-9ÄÖÜäöüß’'‘\-–&,.\s]+?)\s*(?:\(|\[)\d+\s*(?:pts?|points?|punkte)(?:\)|\])/i;
+
+  const results: ListAttachment[] = [];
+  let inGroup = false;
+  let currentGroup: Array<{ id: string; role: 'leader' | 'support' | 'bodyguard' | '' }> = [];
+  let lastUnit: { id: string; role: 'leader' | 'support' | 'bodyguard' | '' } | null = null;
+
+  const flushGroup = () => {
+    if (currentGroup.length >= 2) {
+      const bgs = currentGroup.filter((x) => x.role === 'bodyguard');
+      const lds = currentGroup.filter((x) => x.role === 'leader' || x.role === 'support');
+      for (const bg of bgs) {
+        for (const ld of lds) {
+          if (bg.id !== ld.id) {
+            results.push({
+              list_id: listId,
+              bodyguard_id: bg.id,
+              leader_id: ld.id,
+              role: ld.role === 'support' ? 'support' : 'leader',
+            });
+          }
+        }
+      }
+    }
+    currentGroup = [];
+    lastUnit = null;
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    if (/^(?:attached\s+unit|angeschlossene\s+einheit)\s+\d+/i.test(line)) {
+      flushGroup();
+      inGroup = true;
+      continue;
+    }
+
+    const upper = line.replace(/[^A-ZÄÖÜ\s]/g, '').trim();
+    if (
+      upper === 'CHARACTER' ||
+      upper === 'CHARACTERS' ||
+      upper === 'CHARAKTERMODELLE' ||
+      upper === 'BATTLELINE' ||
+      upper === 'LINIENTRUPPEN' ||
+      upper === 'DEDICATED TRANSPORTS' ||
+      upper === 'ANGESCHLOSSENE TRANSPORTFAHRZEUGE' ||
+      upper === 'OTHER DATASHEETS' ||
+      upper === 'ANDERE DATENBLÄTTER' ||
+      upper === 'EPIC HEROES' ||
+      upper === 'ALLIED UNITS' ||
+      upper === 'FORTIFICATIONS'
+    ) {
+      flushGroup();
+      inGroup = false;
+      continue;
+    }
+
+    // Compact ListForge '+' format: "Commander Farsight + Crisis Sunforge Battlesuits (195 pts)"
+    if (line.includes(' + ') && /\(\d+\s*(?:pts?|points?|punkte)\)/i.test(line)) {
+      const stripped = line.replace(/\s*\(\d+\s*(?:pts?|points?|punkte)\).*$/i, '').trim();
+      const parts = stripped.split(/\s+\+\s+/);
+      if (parts.length >= 2) {
+        const resolved = parts
+          .map((p) => lookup.resolve(p, factionId))
+          .filter((x): x is { id: string; faction_id: string } => Boolean(x));
+        if (resolved.length >= 2) {
+          const bg = resolved[resolved.length - 1];
+          for (let i = 0; i < resolved.length - 1; i++) {
+            if (resolved[i].id !== bg.id) {
+              results.push({
+                list_id: listId,
+                bodyguard_id: bg.id,
+                leader_id: resolved[i].id,
+                role: i === 0 ? 'leader' : 'support',
+              });
+            }
+          }
+        }
+      }
+      continue;
+    }
+
+    if (!inGroup) continue;
+
+    const roleMatch = line.match(/(?:attached\s+as|angeschlossen\s+als)\s*:\s*(.+)/i);
+    if (roleMatch && lastUnit) {
+      const rTxt = roleMatch[1].toLowerCase();
+      if (rTxt.includes('bodyguard') || rTxt.includes('leibwächter')) lastUnit.role = 'bodyguard';
+      else if (rTxt.includes('support') || rTxt.includes('unterstützung')) lastUnit.role = 'support';
+      else if (rTxt.includes('leader') || rTxt.includes('anführer')) lastUnit.role = 'leader';
+      continue;
+    }
+
+    if (!/^\s{2,}/.test(rawLine) && !/^[•◦▪▫\-*]\s/.test(line)) {
+      const m = line.match(unitLineRe);
+      if (m) {
+        const ds = lookup.resolve(m[2], factionId);
+        if (ds) {
+          lastUnit = { id: ds.id, role: '' };
+          currentGroup.push(lastUnit);
+        }
+      }
+    }
+  }
+  flushGroup();
+
+  return results;
+}
+
+export function syncListAttachmentsForLists(
+  listItems: Array<{ id: string; rawText: string; factionId: string }>,
+  snapshot: string,
+  db: Database.Database = getDb()
+): number {
+  if (listItems.length === 0 || !snapshot) return 0;
+  const lookup = buildAttachmentLookup(db, snapshot);
+  const delStmt = db.prepare(`DELETE FROM list_attachments WHERE list_id = ?`);
+  const insStmt = db.prepare(
+    `INSERT INTO list_attachments (list_id, bodyguard_id, leader_id, role) VALUES (?, ?, ?, ?)`
+  );
+  let inserted = 0;
+  const tx = db.transaction(() => {
+    for (const item of listItems) {
+      delStmt.run(item.id);
+      const pairs = extractListAttachments(item.id, item.rawText, item.factionId, lookup);
+      for (const p of pairs) {
+        insStmt.run(p.list_id, p.bodyguard_id, p.leader_id, p.role);
+        inserted += 1;
+      }
+    }
+  });
+  tx();
+  return inserted;
+}
+
+export function backfillListAttachmentsIfEmpty(
+  snapshot: string,
+  db: Database.Database = getDb()
+): number {
+  if (!snapshot) return 0;
+  const existing = (db.prepare(`SELECT COUNT(*) AS c FROM list_attachments`).get() as { c: number })
+    .c;
+  if (existing > 0) return existing;
+  const rows = db
+    .prepare(`SELECT id, raw_text, faction_id FROM lists WHERE length(raw_text) > 50`)
+    .all() as Array<{ id: string; raw_text: string; faction_id: string }>;
+  if (rows.length === 0) return 0;
+  return syncListAttachmentsForLists(
+    rows.map((r) => ({ id: r.id, rawText: r.raw_text, factionId: r.faction_id })),
+    snapshot,
+    db
+  );
 }
 
 export function getBootstrapPayload(requestedSnapshot?: string): BootstrapPayload {
@@ -870,6 +1090,25 @@ export function getBootstrapPayload(requestedSnapshot?: string): BootstrapPayloa
       is_warlord: Boolean(lu.is_warlord),
     }));
 
+  if (activeSnapshot && lists.length > 0) {
+    backfillListAttachmentsIfEmpty(activeSnapshot, db);
+  }
+
+  const listAttachmentsRaw = db.prepare(`SELECT * FROM list_attachments`).all() as Array<{
+    list_id: string;
+    bodyguard_id: string;
+    leader_id: string;
+    role: string;
+  }>;
+  const listAttachments: ListAttachment[] = listAttachmentsRaw
+    .filter((la) => activeListIds.has(la.list_id))
+    .map((la) => ({
+      list_id: la.list_id,
+      bodyguard_id: la.bodyguard_id,
+      leader_id: la.leader_id,
+      role: la.role === 'support' ? 'support' : 'leader',
+    }));
+
   const games = (db.prepare(`SELECT * FROM games`).all() as TournamentGame[]).filter((g) =>
     activeEventIds.has(g.event_id)
   );
@@ -935,6 +1174,7 @@ export function getBootstrapPayload(requestedSnapshot?: string): BootstrapPayloa
     participants,
     lists,
     listUnits,
+    listAttachments,
     games,
     pointChanges,
     metaStatus: {

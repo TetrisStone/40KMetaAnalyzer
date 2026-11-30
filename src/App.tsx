@@ -509,6 +509,7 @@ export default function App() {
                   participants={data.participants}
                   lists={data.lists}
                   listUnits={data.listUnits}
+                  listAttachments={data.listAttachments ?? []}
                   games={data.games}
                   rules={rules}
                   onSelectUnit={handleSelectUnit}

@@ -2,6 +2,7 @@ import { DEFAULT_11TH_RULES, FORCE_DISPOSITIONS, ForceDisposition, RulesConfig }
 import {
   ArmyList,
   DatasheetFull,
+  ListAttachment,
   ListUnit,
   TargetArchetype,
   TournamentEvent,
@@ -9,9 +10,11 @@ import {
   TournamentParticipant,
 } from '../types/domain';
 import {
+  AbilityMode,
   buildWeightedTargets,
   computeFactionRankings,
   computeMetaArchetypeWeights,
+  getDatasheetSubFaction,
 } from './mathhammer';
 import { DEFAULT_CTX, EMPTY_MODS } from '../engine/crunch';
 
@@ -80,21 +83,30 @@ export interface WeeklyTrendPoint {
 }
 
 export interface MispricingPoint {
+  pointId: string; // datasheetId for solo, `${datasheetId}+${leaderId}` for attached combo
   datasheetId: string;
   name: string;
   factionId: string;
   factionName: string;
   subFaction: string;
+  unitSize: number;
   pts: number;
   efficiency: number;
   durabilityPerPt: number;
   oc: number;
+  totalOc: number;
+  ocPer100Pts: number;
   move: number;
   usageRate: number;
   winDelta: number;
   games: number;
+  listsCount: number;
   predictedUsage: number;
   residual: number; // actualUsage - predictedUsage
+  isAttachedCombo: boolean;
+  leaderId: string | null;
+  leaderName: string | null;
+  abilityBadges: string[];
 }
 
 export interface MetaAnalysisResult {
@@ -665,8 +677,9 @@ function solveLinearSystem(A: number[][], b: number[]): number[] {
 
 /**
  * Computes Mispricing scatter & OLS regression:
- * usage ~ intercept + b1*efficiency + b2*durability + b3*oc + b4*move
- * Returns all units with actual vs predicted usage and residuals.
+ * usage ~ intercept + b1*efficiency + b2*durability + b3*ocPer100Pts + b4*move
+ * Supports AbilityMode ('off' | 'passive' | 'all') and real 11th-Ed Attached Leader Combos
+ * parsed from tournament army lists (`listAttachments`).
  */
 export function computeMispricingAnalysis(
   datasheets: DatasheetFull[],
@@ -681,14 +694,23 @@ export function computeMispricingAnalysis(
   options?: {
     allowedSubFactions?: string[];
     allowedFactionIds?: string[];
-  }
+    abilityMode?: AbilityMode;
+    comboMode?: 'both' | 'solo' | 'combos';
+    minAttachedLists?: number;
+  },
+  listAttachments: ListAttachment[] = []
 ): {
   points: MispricingPoint[];
   topOvervalued: MispricingPoint[];
   topSleepers: MispricingPoint[];
   rSquared: number;
   coefficients: { intercept: number; efficiency: number; durability: number; oc: number; move: number };
+  comboCount: number;
+  soloCount: number;
 } {
+  const abilityMode: AbilityMode = options?.abilityMode ?? 'passive';
+  const comboMode: 'both' | 'solo' | 'combos' = options?.comboMode ?? 'both';
+
   // Compute meta-weighted offensive efficiency & durability across all datasheets
   const metaWeights = computeMetaArchetypeWeights(archetypes, datasheets, listUnits);
   const weightedTargets = buildWeightedTargets(
@@ -698,19 +720,12 @@ export function computeMispricingAnalysis(
     metaWeights
   );
 
+  const dsById = new Map(datasheets.map((d) => [d.id, d]));
+
   const scopedDatasheets =
     filter.factionId === 'ALL'
       ? datasheets
       : datasheets.filter((d) => d.faction_id === filter.factionId);
-
-  const mathRows = computeFactionRankings(
-    scopedDatasheets,
-    weightedTargets,
-    'both',
-    EMPTY_MODS,
-    DEFAULT_CTX,
-    rules
-  );
 
   const meta = computeMetaAnalytics(
     events,
@@ -724,17 +739,6 @@ export function computeMispricingAnalysis(
   );
   const metaByDs = new Map(meta.unitRows.map((u) => [u.datasheetId, u]));
 
-  // Deduplicate to 1 primary point per datasheetId (highest-efficiency standard size),
-  // because tournament usage is tracked per datasheet rather than per squad size.
-  const bestRowByDs = new Map<string, (typeof mathRows)[number]>();
-  for (const r of mathRows) {
-    if (!r.hasKnownLoadout) continue;
-    const prev = bestRowByDs.get(r.datasheetId);
-    if (!prev || r.efficiency > prev.efficiency) {
-      bestRowByDs.set(r.datasheetId, r);
-    }
-  }
-
   const allowedSubSet =
     options?.allowedSubFactions && options.allowedSubFactions.length > 0
       ? new Set(options.allowedSubFactions)
@@ -744,38 +748,310 @@ export function computeMispricingAnalysis(
       ? new Set(options.allowedFactionIds)
       : null;
 
-  const rawPoints = Array.from(bestRowByDs.values())
-    .filter((r) => {
-      if (allowedFacSet && !allowedFacSet.has(r.factionId)) return false;
-      if (allowedSubSet && !allowedSubSet.has(r.subFaction)) return false;
-      return true;
-    })
-    .map((r) => {
+  type RawPoint = Omit<MispricingPoint, 'predictedUsage' | 'residual'>;
+  const rawPoints: RawPoint[] = [];
+
+  // 1. Solo datasheets (1 primary row per datasheetId, highest-efficiency standard size)
+  if (comboMode !== 'combos') {
+    const mathRows = computeFactionRankings(
+      scopedDatasheets,
+      weightedTargets,
+      'both',
+      EMPTY_MODS,
+      DEFAULT_CTX,
+      rules,
+      'all',
+      'min',
+      false,
+      abilityMode,
+      datasheets
+    );
+
+    const bestRowByDs = new Map<string, (typeof mathRows)[number]>();
+    for (const r of mathRows) {
+      if (!r.hasKnownLoadout || r.leaderId) continue;
+      const prev = bestRowByDs.get(r.datasheetId);
+      if (!prev || r.efficiency > prev.efficiency) {
+        bestRowByDs.set(r.datasheetId, r);
+      }
+    }
+
+    for (const r of bestRowByDs.values()) {
+      if (allowedFacSet && !allowedFacSet.has(r.factionId)) continue;
+      if (allowedSubSet && !allowedSubSet.has(r.subFaction)) continue;
       const mRow = metaByDs.get(r.datasheetId);
-      return {
+      const totalOc = r.oc * r.unitSize;
+      const ocPer100Pts = (totalOc / Math.max(1, r.pts)) * 100;
+      rawPoints.push({
+        pointId: r.datasheetId,
         datasheetId: r.datasheetId,
         name: r.name,
         factionId: r.factionId,
         factionName: r.factionName,
         subFaction: r.subFaction,
+        unitSize: r.unitSize,
         pts: r.pts,
         efficiency: r.efficiency,
         durabilityPerPt: r.durabilityPerPt,
         oc: r.oc,
+        totalOc,
+        ocPer100Pts,
         move: r.m,
         usageRate: mRow?.usageRate ?? 0,
         winDelta: mRow?.winDelta ?? 0,
         games: mRow?.games ?? 0,
-      };
+        listsCount: mRow?.listsWithUnit ?? 0,
+        isAttachedCombo: false,
+        leaderId: null,
+        leaderName: null,
+        abilityBadges: r.activeAbilityBadges ?? [],
+      });
+    }
+  }
+
+  // 2. Real tournament Attached Leader Combos (from `listAttachments`)
+  if (comboMode !== 'solo' && listAttachments.length > 0) {
+    // Replicate exact event/list/game scope from computeMetaAnalytics
+    const validEvents = events.filter((ev) => {
+      if (filter.startDate && ev.start_date < filter.startDate) return false;
+      if (filter.endDate && ev.start_date > filter.endDate) return false;
+      if (ev.players < filter.minPlayers) return false;
+      if (ev.rounds < filter.minRounds) return false;
+      if (ev.list_coverage < filter.minListCoverage) return false;
+      if (filter.country && filter.country !== 'ALL' && ev.country !== filter.country) return false;
+      return true;
+    });
+    const validEventIds = new Set(validEvents.map((e) => e.id));
+
+    const partMap = new Map<string, TournamentParticipant>();
+    for (const p of participants) {
+      if (validEventIds.has(p.event_id)) {
+        partMap.set(`${p.event_id}:${p.player_hash}`, p);
+      }
+    }
+
+    const listByPlayerKey = new Map<string, ArmyList>();
+    for (const l of lists) {
+      if (validEventIds.has(l.event_id)) {
+        listByPlayerKey.set(`${l.event_id}:${l.player_hash}`, l);
+      }
+    }
+
+    const scopedLists = lists.filter((l) => {
+      if (!validEventIds.has(l.event_id)) return false;
+      if (filter.factionId !== 'ALL' && l.faction_id !== filter.factionId) return false;
+      const part = partMap.get(`${l.event_id}:${l.player_hash}`);
+      if (filter.subFaction && filter.subFaction !== 'ALL') {
+        const listSub = l.sub_faction || part?.sub_faction || '';
+        if (listSub !== filter.subFaction) return false;
+      }
+      if (filter.onlyUndefeated && (!part || part.losses > 0)) return false;
+      if (filter.onlyTopCut && (!part || !part.top_cut)) return false;
+      return true;
     });
 
-  // Fit OLS: y = usageRate, X = [1, efficiency, durabilityPerPt, oc, move]
+    const scopedListMap = new Map(scopedLists.map((l) => [l.id, l]));
+    const scopedPlayerKeys = new Set(scopedLists.map((l) => `${l.event_id}:${l.player_hash}`));
+
+    const listsCountByFaction = new Map<string, number>();
+    for (const l of scopedLists) {
+      listsCountByFaction.set(l.faction_id, (listsCountByFaction.get(l.faction_id) ?? 0) + 1);
+    }
+
+    // Index scoped games per list & faction baseline win rates
+    const gamesByListId = new Map<string, TournamentGame[]>();
+    const factionWinStats = new Map<string, { w: number; g: number }>();
+    for (const g of games) {
+      if (!validEventIds.has(g.event_id)) continue;
+      const pKey = `${g.event_id}:${g.player_hash}`;
+      if (!scopedPlayerKeys.has(pKey)) continue;
+      if (filter.excludeMirrors) {
+        const pSelf = partMap.get(pKey);
+        const pOpp = partMap.get(`${g.event_id}:${g.opp_hash}`);
+        if (pSelf && pOpp && pSelf.faction_id === pOpp.faction_id) continue;
+      }
+      const list = listByPlayerKey.get(pKey);
+      if (!list) continue;
+      let arr = gamesByListId.get(list.id);
+      if (!arr) {
+        arr = [];
+        gamesByListId.set(list.id, arr);
+      }
+      arr.push(g);
+
+      const sc = g.result === 'WIN' ? 1 : g.result === 'DRAW' ? 0.5 : 0;
+      const fStat = factionWinStats.get(list.faction_id) ?? { w: 0, g: 0 };
+      fStat.w += sc;
+      fStat.g += 1;
+      factionWinStats.set(list.faction_id, fStat);
+    }
+
+    // Aggregate unique lists per (bodyguard_id, leader_id) pair
+    const pairLists = new Map<
+      string,
+      { bodyguardId: string; leaderId: string; factionId: string; listIds: Set<string> }
+    >();
+
+    for (const att of listAttachments) {
+      const list = scopedListMap.get(att.list_id);
+      if (!list) continue;
+      const bg = dsById.get(att.bodyguard_id);
+      const ld = dsById.get(att.leader_id);
+      if (!bg || !ld) continue;
+      // Keep pairs strictly within the list's own faction
+      if (bg.faction_id !== list.faction_id || ld.faction_id !== list.faction_id) continue;
+      if (filter.factionId !== 'ALL' && bg.faction_id !== filter.factionId) continue;
+
+      const pairKey = `${bg.id}+${ld.id}`;
+      let entry = pairLists.get(pairKey);
+      if (!entry) {
+        entry = {
+          bodyguardId: bg.id,
+          leaderId: ld.id,
+          factionId: bg.faction_id,
+          listIds: new Set<string>(),
+        };
+        pairLists.set(pairKey, entry);
+      }
+      entry.listIds.add(list.id);
+    }
+
+    const minAttached =
+      options?.minAttachedLists ?? (scopedLists.length < 40 ? 2 : 3);
+
+    const selectedLeadersByUnit: Record<string, string[]> = {};
+    const comboBodyguardIds = new Set<string>();
+    const qualifyingPairs = new Map<
+      string,
+      { bodyguardId: string; leaderId: string; factionId: string; listIds: Set<string> }
+    >();
+
+    for (const [pairKey, entry] of pairLists.entries()) {
+      if (entry.listIds.size < minAttached) continue;
+      const bg = dsById.get(entry.bodyguardId);
+      const ld = dsById.get(entry.leaderId);
+      if (!bg || !ld) continue;
+
+      // Chapter inheritance: if neutral SM squad is led by chapter-specific leader, inherit chapter
+      const bgSub = getDatasheetSubFaction(bg);
+      const ldSub = getDatasheetSubFaction(ld);
+      const comboSub =
+        bg.faction_id === 'SM' && bgSub === 'Adeptus Astartes' && ldSub !== 'Adeptus Astartes'
+          ? ldSub
+          : bgSub;
+
+      if (allowedFacSet && !allowedFacSet.has(bg.faction_id)) continue;
+      if (allowedSubSet && !allowedSubSet.has(comboSub)) continue;
+
+      qualifyingPairs.set(pairKey, entry);
+      comboBodyguardIds.add(entry.bodyguardId);
+      if (!selectedLeadersByUnit[entry.bodyguardId]) {
+        selectedLeadersByUnit[entry.bodyguardId] = [];
+      }
+      if (!selectedLeadersByUnit[entry.bodyguardId].includes(entry.leaderId)) {
+        selectedLeadersByUnit[entry.bodyguardId].push(entry.leaderId);
+      }
+    }
+
+    if (comboBodyguardIds.size > 0) {
+      const comboBodyguards = datasheets.filter((d) => comboBodyguardIds.has(d.id));
+      const comboMathRows = computeFactionRankings(
+        comboBodyguards,
+        weightedTargets,
+        'both',
+        EMPTY_MODS,
+        DEFAULT_CTX,
+        rules,
+        'all',
+        'min',
+        false,
+        abilityMode,
+        datasheets,
+        selectedLeadersByUnit,
+        false
+      );
+
+      // Deduplicate to 1 best row per (bodyguardId, leaderId)
+      const bestComboRow = new Map<string, (typeof comboMathRows)[number]>();
+      for (const r of comboMathRows) {
+        if (!r.leaderId || !r.hasKnownLoadout) continue;
+        const pairKey = `${r.datasheetId}+${r.leaderId}`;
+        if (!qualifyingPairs.has(pairKey)) continue;
+        const prev = bestComboRow.get(pairKey);
+        if (!prev || r.efficiency > prev.efficiency) {
+          bestComboRow.set(pairKey, r);
+        }
+      }
+
+      const k = Math.max(1, rules.SHRINKAGE_K);
+
+      for (const [pairKey, r] of bestComboRow.entries()) {
+        const entry = qualifyingPairs.get(pairKey);
+        if (!entry || !r.leaderId) continue;
+
+        const totalFactionLists = Math.max(1, listsCountByFaction.get(entry.factionId) ?? 1);
+        const usageRate = Math.min(1, entry.listIds.size / totalFactionLists);
+
+        let wins = 0;
+        let pairGames = 0;
+        for (const listId of entry.listIds) {
+          const lg = gamesByListId.get(listId) ?? [];
+          for (const g of lg) {
+            wins += g.result === 'WIN' ? 1 : g.result === 'DRAW' ? 0.5 : 0;
+            pairGames += 1;
+          }
+        }
+
+        const fStat = factionWinStats.get(entry.factionId);
+        const p0 = fStat && fStat.g > 0 ? fStat.w / fStat.g : meta.factionBaseWinRate;
+        const shrunkWr = (wins + k * p0) / (pairGames + k);
+        const winDelta = shrunkWr - p0;
+
+        const ldDs = dsById.get(r.leaderId);
+        const ldSub = ldDs ? getDatasheetSubFaction(ldDs) : 'Adeptus Astartes';
+        const comboSub =
+          r.factionId === 'SM' && r.subFaction === 'Adeptus Astartes' && ldSub !== 'Adeptus Astartes'
+            ? ldSub
+            : r.subFaction;
+
+        const totalOc = r.oc * r.unitSize + 1;
+        const ocPer100Pts = (totalOc / Math.max(1, r.pts)) * 100;
+
+        rawPoints.push({
+          pointId: pairKey,
+          datasheetId: r.datasheetId,
+          name: `${r.name} + ${r.leaderName}`,
+          factionId: r.factionId,
+          factionName: r.factionName,
+          subFaction: comboSub,
+          unitSize: r.unitSize,
+          pts: r.pts,
+          efficiency: r.efficiency,
+          durabilityPerPt: r.durabilityPerPt,
+          oc: r.oc,
+          totalOc,
+          ocPer100Pts,
+          move: r.m,
+          usageRate,
+          winDelta,
+          games: pairGames,
+          listsCount: entry.listIds.size,
+          isAttachedCombo: true,
+          leaderId: r.leaderId,
+          leaderName: r.leaderName,
+          abilityBadges: r.activeAbilityBadges ?? [],
+        });
+      }
+    }
+  }
+
+  // Fit OLS: y = usageRate, X = [1, efficiency, durabilityPerPt, ocPer100Pts, move]
   const p = 5;
   const XtX: number[][] = Array.from({ length: p }, () => new Array(p).fill(0));
   const Xty: number[] = new Array(p).fill(0);
 
   for (const pt of rawPoints) {
-    const x = [1, pt.efficiency, pt.durabilityPerPt, pt.oc, pt.move];
+    const x = [1, pt.efficiency, pt.durabilityPerPt, pt.ocPer100Pts, pt.move];
     const y = pt.usageRate;
     for (let i = 0; i < p; i++) {
       Xty[i] += x[i] * y;
@@ -801,7 +1077,7 @@ export function computeMispricingAnalysis(
       beta[0] +
       beta[1] * pt.efficiency +
       beta[2] * pt.durabilityPerPt +
-      beta[3] * pt.oc +
+      beta[3] * pt.ocPer100Pts +
       beta[4] * pt.move;
     const clampedPred = Math.max(0, Math.min(1, pred));
     const residual = pt.usageRate - clampedPred;
@@ -826,6 +1102,9 @@ export function computeMispricingAnalysis(
     .sort((a, b) => a.residual - b.residual)
     .slice(0, 10);
 
+  const comboCount = points.filter((pt) => pt.isAttachedCombo).length;
+  const soloCount = points.length - comboCount;
+
   return {
     points,
     topOvervalued,
@@ -838,5 +1117,7 @@ export function computeMispricingAnalysis(
       oc: beta[3],
       move: beta[4],
     },
+    comboCount,
+    soloCount,
   };
 }
