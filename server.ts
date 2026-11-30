@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { clearAllDemoData, getBootstrapPayload, getDb, RAW_HERALD_DIR, RAW_WAHA_DIR } from './src/server/db';
@@ -480,9 +481,17 @@ async function startServer() {
   // VITE / STATIC SERVING
   // =========================================================================
 
+  const httpServer = http.createServer(app);
+
   if (process.env.NODE_ENV !== 'production') {
+    const disableHmr = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: { server: httpServer },
+        hmr: !disableHmr,
+        watch: disableHmr ? null : {},
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -495,7 +504,7 @@ async function startServer() {
   }
 
   const PORT = 3000;
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`40k Meta- & Mathhammer-Analyzer running on http://0.0.0.0:${PORT}`);
   });
 }

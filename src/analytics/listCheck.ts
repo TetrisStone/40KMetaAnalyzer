@@ -23,6 +23,8 @@ import {
   resolveUnitLoadout,
 } from './mathhammer';
 
+export type ListCheckPhaseMode = 'both' | 'ranged' | 'melee';
+
 export interface DraftListEntry {
   uid: string;
   datasheetId: string;
@@ -32,22 +34,36 @@ export interface DraftListEntry {
   leaderId?: string | null;
 }
 
+export interface KillPackageItem {
+  uid: string;
+  name: string;
+  count: number; // how many squads of this entry are committed
+  committedPts: number;
+  damageWounds: number;
+  modelsKilled: number;
+}
+
 export interface ListArchetypeOutputRow {
   archetype: TargetArchetype;
   metaWeight: number;
+  targetTotalPts: number; // arch.pts_per_model * arch.models
+  targetTotalWounds: number; // arch.w * arch.models
+  // Optimal 1-Turn Kill-Package (how much of YOUR list must commit to kill 1 target unit cleanly)
+  killableInOneTurn: boolean;
+  killPackagePts: number; // YOUR points committed to kill 1 target unit
+  killPackageSquads: number; // number of your squads needed
+  killTradeRatio: number; // killPackagePts / targetTotalPts (lower is better; <= 1.6x = strong)
+  killPackageWounds: number;
+  killPackageModels: number;
+  killPackageItems: KillPackageItem[];
+  // Total army theoretical capacity across ALL squads (clearly separated from Kill-Package)
   rangedPtsKilled: number;
   meleePtsKilled: number;
   totalPtsKilled: number;
   expectedModelsKilled: number;
-  expectedUnitsWiped: number; // totalPtsKilled / (arch.pts_per_model * arch.models)
-  topContributors: Array<{
-    uid: string;
-    name: string;
-    ptsKilled: number;
-    rangedPts: number;
-    meleePts: number;
-  }>;
+  expectedUnitsWiped: number; // totalPtsKilled / targetTotalPts
   coverageStatus: 'strong' | 'solid' | 'gap';
+  coverageLabel: string;
 }
 
 export interface ListDefenseBucketRow {
@@ -88,8 +104,8 @@ export interface EvaluatedListUnitRow {
   metaMeleePts: number;
   metaTotalPts: number;
   metaEfficiency: number; // metaTotalPts / totalPts
-  vsTeqPts: number; // vs T6/W3/2+ 4++
-  vsT12Pts: number; // vs T12/W16/2+ Land Raider (fallback superheavy_t12)
+  vsTeqModels: number; // models killed vs T6/W3/2+ 4++ (across quantity)
+  vsT12Wounds: number; // wounds dealt vs T12/W16/2+ Land Raider (across quantity)
   durabilityPtsToKill: number; // total across quantity
   durabilityPerPt: number;
   defArchetypeId: string;
@@ -106,12 +122,12 @@ export interface ListCheckEvaluation {
   totalWounds: number;
   totalOC: number;
   avgMoveIn: number;
-  utilityUnitsCount: number; // units <= 100 pts or with Scout/Infiltrators/Deep Strike/Lone Operative
+  utilityUnitsCount: number;
   utilityPts: number;
   metaRangedPtsPerTurn: number;
   metaMeleePtsPerTurn: number;
   metaTotalPtsPerTurn: number;
-  metaEfficiencyPct: number; // metaTotalPtsPerTurn / totalPts
+  metaEfficiencyPct: number;
   totalDurabilityEhp: number;
   avgDurabilityPerPt: number;
   archetypeOutputs: ListArchetypeOutputRow[];
@@ -184,7 +200,8 @@ function resolveEntryWeaponsAndPts(
   const baseLoadout = resolveUnitLoadout(ds, 'both', unitSize);
   const variants = generateLoadoutVariants(ds, 'both', baseLoadout.unitSize, true);
   const chosen =
-    (variantLabel ? variants.find((v) => v.variantLabel === variantLabel) : undefined) ?? variants[0];
+    (variantLabel ? variants.find((v) => v.variantLabel === variantLabel) : undefined) ??
+    variants[0];
   if (chosen) {
     return {
       weapons: chosen.weapons,
@@ -201,10 +218,134 @@ function resolveEntryWeaponsAndPts(
   };
 }
 
+interface SquadEvalSample {
+  uid: string;
+  name: string;
+  pts: number;
+  rangedDmg: number;
+  meleeDmg: number;
+  rangedModels: number;
+  meleeModels: number;
+  rangedPtsKilled: number;
+  meleePtsKilled: number;
+}
+
+/**
+ * Computes the minimal/optimal subset of squads from the player's list required
+ * to kill 1 full target unit in a single turn (avoiding clapback).
+ * - For single-model targets (Tanks/Monsters/Knights): requires cumulative wounds >= target.w
+ * - For multi-model squads (Horde/MEQ/Terminators): requires cumulative modelsKilled >= target.models
+ * Uses efficiency-first greedy selection + cheapest-finisher optimization so you never overcommit
+ * a 250-pt tank to finish the last 1.5 wounds when a 65-pt squad finishes it.
+ */
+function computeOptimalKillPackage(
+  squads: SquadEvalSample[],
+  arch: TargetArchetype,
+  phaseMode: ListCheckPhaseMode
+): {
+  killableInOneTurn: boolean;
+  committedPts: number;
+  squadsCount: number;
+  tradeRatio: number;
+  totalWounds: number;
+  totalModels: number;
+  items: KillPackageItem[];
+} {
+  const isSingleModel = arch.models <= 1;
+  const requiredGoal = isSingleModel ? arch.w : arch.models;
+  const targetTotalPts = Math.max(1, arch.pts_per_model * arch.models);
+
+  const candidates = squads
+    .map((s) => {
+      const dmg =
+        phaseMode === 'ranged'
+          ? s.rangedDmg
+          : phaseMode === 'melee'
+          ? s.meleeDmg
+          : s.rangedDmg + s.meleeDmg;
+      const models =
+        phaseMode === 'ranged'
+          ? s.rangedModels
+          : phaseMode === 'melee'
+          ? s.meleeModels
+          : s.rangedModels + s.meleeModels;
+      const progress = isSingleModel ? dmg : models;
+      return {
+        ...s,
+        dmg,
+        models,
+        progress,
+        efficiency: progress / Math.max(1, s.pts),
+      };
+    })
+    .filter((c) => c.progress > 0.05)
+    .sort((a, b) => b.efficiency - a.efficiency);
+
+  const remaining = [...candidates];
+  const picked: typeof candidates = [];
+  let cumProgress = 0;
+
+  while (remaining.length > 0 && cumProgress < requiredGoal - 1e-6) {
+    const gap = requiredGoal - cumProgress;
+    // Check if any remaining squad can finish the remaining gap on its own; if so, pick the CHEAPEST finisher!
+    const finishers = remaining.filter((c) => c.progress >= gap - 1e-6);
+    if (finishers.length > 0) {
+      finishers.sort((a, b) => a.pts - b.pts || b.progress - a.progress);
+      const chosen = finishers[0];
+      picked.push(chosen);
+      cumProgress += chosen.progress;
+      const idx = remaining.indexOf(chosen);
+      if (idx >= 0) remaining.splice(idx, 1);
+      break;
+    }
+
+    // Otherwise take the most points-efficient contributor next
+    const next = remaining.shift()!;
+    picked.push(next);
+    cumProgress += next.progress;
+  }
+
+  const killableInOneTurn = cumProgress >= requiredGoal - 1e-6;
+  const committedPts = picked.reduce((s, p) => s + p.pts, 0);
+  const totalWounds = picked.reduce((s, p) => s + p.dmg, 0);
+  const totalModels = picked.reduce((s, p) => s + p.models, 0);
+
+  // Merge duplicate copies of the same entry cleanly for display (e.g. "2× Thunderstrike")
+  const merged = new Map<string, KillPackageItem>();
+  for (const p of picked) {
+    const prev = merged.get(p.uid);
+    if (prev) {
+      prev.count += 1;
+      prev.committedPts += p.pts;
+      prev.damageWounds += p.dmg;
+      prev.modelsKilled += p.models;
+    } else {
+      merged.set(p.uid, {
+        uid: p.uid,
+        name: p.name,
+        count: 1,
+        committedPts: p.pts,
+        damageWounds: p.dmg,
+        modelsKilled: p.models,
+      });
+    }
+  }
+
+  return {
+    killableInOneTurn,
+    committedPts,
+    squadsCount: picked.length,
+    tradeRatio: committedPts / targetTotalPts,
+    totalWounds,
+    totalModels,
+    items: Array.from(merged.values()),
+  };
+}
+
 /**
  * Evaluates a user-built army list across all target archetypes (ranged & melee),
- * computes meta-weighted offense & durability, defensive profile distribution,
- * and checks the 5 competitive list-building pillars.
+ * computes exact 1-turn Kill-Packages (how many points & squads you must commit for 1 kill),
+ * meta-weighted offense & durability, defensive profile distribution, and 5-pillar diagnostics.
  */
 export function evaluateArmyList(
   entries: DraftListEntry[],
@@ -215,7 +356,8 @@ export function evaluateArmyList(
   mods: Modifiers,
   ctx: CombatContext,
   rules: RulesConfig,
-  ptsLimit = 2000
+  ptsLimit = 2000,
+  phaseMode: ListCheckPhaseMode = 'both'
 ): ListCheckEvaluation {
   const dsMap = new Map(allDatasheets.map((d) => [d.id, d]));
   const metaWeights = computeMetaArchetypeWeights(archetypes, allDatasheets, listUnits);
@@ -230,23 +372,14 @@ export function evaluateArmyList(
     archetypes.find((a) => a.t >= 12) ??
     archetypes[archetypes.length - 1];
 
+  const archSquadSamples = new Map<string, SquadEvalSample[]>();
   const archAccum = new Map<
     string,
-    {
-      rangedPts: number;
-      meleePts: number;
-      modelsKilled: number;
-      contributors: Array<{
-        uid: string;
-        name: string;
-        ptsKilled: number;
-        rangedPts: number;
-        meleePts: number;
-      }>;
-    }
+    { rangedPts: number; meleePts: number; modelsKilled: number }
   >();
   for (const a of archetypes) {
-    archAccum.set(a.id, { rangedPts: 0, meleePts: 0, modelsKilled: 0, contributors: [] });
+    archSquadSamples.set(a.id, []);
+    archAccum.set(a.id, { rangedPts: 0, meleePts: 0, modelsKilled: 0 });
   }
 
   const defBucketAccum = new Map<string, { pts: number; count: number; units: string[] }>();
@@ -285,7 +418,7 @@ export function evaluateArmyList(
     let leaderPts = 0;
     let leaderRanged: WeaponProfile[] = [];
     let leaderMelee: WeaponProfile[] = [];
-    let leaderEffects = leaderDs ? getActiveAbilityEffects(leaderDs, abilityMode) : [];
+    const leaderEffects = leaderDs ? getActiveAbilityEffects(leaderDs, abilityMode) : [];
     if (leaderDs) {
       const ldLoadout = resolveUnitLoadout(leaderDs, 'both');
       leaderPts = ldLoadout.pts;
@@ -333,7 +466,9 @@ export function evaluateArmyList(
     let unitMetaRanged = 0;
     let unitMetaMelee = 0;
     let vsTeqPts = 0;
+    let vsTeqModels = 0;
     let vsT12Pts = 0;
+    let vsT12Wounds = 0;
     let vsHordePts = 0;
 
     const displayName = leaderDs ? `${ds.name} + ${leaderDs.name}` : ds.name;
@@ -343,28 +478,60 @@ export function evaluateArmyList(
       const w = metaWeights[arch.id] ?? 1 / Math.max(1, archetypes.length);
       const rRes = rangedEval[i].result;
       const mRes = meleeEval[i].result;
+
       const rPts = rRes.expectedPtsKilled * qty;
       const mPts = mRes.expectedPtsKilled * qty;
-      const totPts = rPts + mPts;
+      const totPts =
+        phaseMode === 'ranged' ? rPts : phaseMode === 'melee' ? mPts : rPts + mPts;
 
       unitMetaRanged += rPts * w;
       unitMetaMelee += mPts * w;
 
-      if (arch.id === teqArch?.id) vsTeqPts = totPts;
-      if (arch.id === t12Arch?.id) vsT12Pts = totPts;
-      if (arch.id === 'horde_t3' || arch.id === 'skirmish_t3') vsHordePts = Math.max(vsHordePts, totPts);
+      if (arch.id === teqArch?.id) {
+        vsTeqPts = totPts;
+        vsTeqModels =
+          (phaseMode === 'ranged'
+            ? rRes.expectedModelsKilled
+            : phaseMode === 'melee'
+            ? mRes.expectedModelsKilled
+            : rRes.expectedModelsKilled + mRes.expectedModelsKilled) * qty;
+      }
+      if (arch.id === t12Arch?.id) {
+        vsT12Pts = totPts;
+        vsT12Wounds =
+          (phaseMode === 'ranged'
+            ? rRes.expectedDamage
+            : phaseMode === 'melee'
+            ? mRes.expectedDamage
+            : rRes.expectedDamage + mRes.expectedDamage) * qty;
+      }
+      if (arch.id === 'horde_t3' || arch.id === 'skirmish_t3') {
+        vsHordePts = Math.max(vsHordePts, totPts);
+      }
 
       const acc = archAccum.get(arch.id)!;
       acc.rangedPts += rPts;
       acc.meleePts += mPts;
-      acc.modelsKilled += (rRes.expectedModelsKilled + mRes.expectedModelsKilled) * qty;
-      if (totPts >= 12) {
-        acc.contributors.push({
+      acc.modelsKilled +=
+        (phaseMode === 'ranged'
+          ? rRes.expectedModelsKilled
+          : phaseMode === 'melee'
+          ? mRes.expectedModelsKilled
+          : rRes.expectedModelsKilled + mRes.expectedModelsKilled) * qty;
+
+      // Expand individual squad activations so the Kill-Package solver picks 1, 2, or 3 squads accurately
+      const sampleList = archSquadSamples.get(arch.id)!;
+      for (let q = 0; q < qty; q++) {
+        sampleList.push({
           uid: entry.uid,
-          name: qty > 1 ? `${qty}× ${displayName}` : displayName,
-          ptsKilled: totPts,
-          rangedPts: rPts,
-          meleePts: mPts,
+          name: displayName,
+          pts: singleEntryPts,
+          rangedDmg: rRes.expectedDamage,
+          meleeDmg: mRes.expectedDamage,
+          rangedModels: rRes.expectedModelsKilled,
+          meleeModels: mRes.expectedModelsKilled,
+          rangedPtsKilled: rRes.expectedPtsKilled,
+          meleePtsKilled: mRes.expectedPtsKilled,
         });
       }
     }
@@ -387,7 +554,6 @@ export function evaluateArmyList(
 
     const entryDurEhp = dur.ptsToKill * qty;
 
-    // Models, Wounds, OC, Move
     const mProfile = ds.models[0];
     const ldProfile = leaderDs?.models[0];
     const unitModelsCount = resolvedSize + (leaderDs ? 1 : 0);
@@ -415,10 +581,14 @@ export function evaluateArmyList(
       utilityPts += entryTotalPts;
     }
 
-    const unitMetaTotal = unitMetaRanged + unitMetaMelee;
+    const unitMetaTotal =
+      phaseMode === 'ranged'
+        ? unitMetaRanged
+        : phaseMode === 'melee'
+        ? unitMetaMelee
+        : unitMetaRanged + unitMetaMelee;
     const eff = entryTotalPts > 0 ? unitMetaTotal / entryTotalPts : 0;
 
-    // Determine clear primary role label
     let primaryRole = 'Allrounder';
     if (vsT12Pts >= entryTotalPts * 0.48 && vsT12Pts >= vsTeqPts * 1.1) {
       primaryRole = 'Anti-T12 / Panzer';
@@ -452,8 +622,8 @@ export function evaluateArmyList(
       metaMeleePts: unitMetaMelee,
       metaTotalPts: unitMetaTotal,
       metaEfficiency: eff,
-      vsTeqPts,
-      vsT12Pts,
+      vsTeqModels,
+      vsT12Wounds,
       durabilityPtsToKill: entryDurEhp,
       durabilityPerPt: dur.durabilityPerPt,
       defArchetypeId: defArchId,
@@ -472,38 +642,69 @@ export function evaluateArmyList(
     totalDurabilityEhp += entryDurEhp;
   }
 
-  const metaTotalPtsPerTurn = metaRangedPtsPerTurn + metaMeleePtsPerTurn;
-  const scaleFactor = totalPts > 0 ? Math.max(0.5, totalPts / ptsLimit) : 1;
+  const metaTotalPtsPerTurn =
+    phaseMode === 'ranged'
+      ? metaRangedPtsPerTurn
+      : phaseMode === 'melee'
+      ? metaMeleePtsPerTurn
+      : metaRangedPtsPerTurn + metaMeleePtsPerTurn;
 
-  // Build archetype output rows
+  // Build archetype output rows with REAL 1-Turn Kill-Packages
   const archetypeOutputs: ListArchetypeOutputRow[] = archetypes.map((arch) => {
     const acc = archAccum.get(arch.id)!;
-    const totalOut = acc.rangedPts + acc.meleePts;
-    const unitPts = Math.max(1, arch.pts_per_model * arch.models);
-    const unitsWiped = totalOut / unitPts;
+    const samples = archSquadSamples.get(arch.id)!;
+    const targetTotalPts = Math.max(1, arch.pts_per_model * arch.models);
+    const targetTotalWounds = arch.w * arch.models;
 
-    // Thresholds scaled to list size (for a 2000-pt list, killing >= 650 pts vs an archetype is strong, 400..650 solid, < 400 gap)
-    const strongThr = 620 * scaleFactor;
-    const solidThr = 380 * scaleFactor;
-    const coverageStatus: 'strong' | 'solid' | 'gap' =
-      totalOut >= strongThr ? 'strong' : totalOut >= solidThr ? 'solid' : 'gap';
+    const kp = computeOptimalKillPackage(samples, arch, phaseMode);
+
+    const totalOut =
+      phaseMode === 'ranged'
+        ? acc.rangedPts
+        : phaseMode === 'melee'
+        ? acc.meleePts
+        : acc.rangedPts + acc.meleePts;
+    const unitsWiped = totalOut / targetTotalPts;
+
+    // Honest tabletop coverage rating based on actual Kill-Package trade ratio & squad commitment
+    let coverageStatus: 'strong' | 'solid' | 'gap';
+    let coverageLabel: string;
+    if (!kp.killableInOneTurn) {
+      coverageStatus = 'gap';
+      coverageLabel = 'Nicht killbar';
+    } else if (kp.tradeRatio <= 1.65 && kp.squadsCount <= 3) {
+      coverageStatus = 'strong';
+      coverageLabel = 'Stark';
+    } else if (kp.tradeRatio <= 2.4 && kp.squadsCount <= 5) {
+      coverageStatus = 'solid';
+      coverageLabel = 'Solide';
+    } else {
+      coverageStatus = 'gap';
+      coverageLabel = 'Zu teuer';
+    }
 
     return {
       archetype: arch,
       metaWeight: metaWeights[arch.id] ?? 0,
+      targetTotalPts,
+      targetTotalWounds,
+      killableInOneTurn: kp.killableInOneTurn,
+      killPackagePts: kp.committedPts,
+      killPackageSquads: kp.squadsCount,
+      killTradeRatio: kp.tradeRatio,
+      killPackageWounds: kp.totalWounds,
+      killPackageModels: kp.totalModels,
+      killPackageItems: kp.items,
       rangedPtsKilled: acc.rangedPts,
       meleePtsKilled: acc.meleePts,
       totalPtsKilled: totalOut,
       expectedModelsKilled: acc.modelsKilled,
       expectedUnitsWiped: unitsWiped,
-      topContributors: acc.contributors
-        .sort((a, b) => b.ptsKilled - a.ptsKilled)
-        .slice(0, 3),
       coverageStatus,
+      coverageLabel,
     };
   });
 
-  // Build own defensive profile distribution
   const defenseBuckets: ListDefenseBucketRow[] = archetypes
     .map((arch) => {
       const b = defBucketAccum.get(arch.id)!;
@@ -519,21 +720,73 @@ export function evaluateArmyList(
     .filter((b) => b.ownPts > 0)
     .sort((a, b) => b.ownPts - a.ownPts);
 
-  // Build 5-Pillar Diagnostics (grounded strictly in real measured metrics)
+  // Build 5-Pillar Diagnostics grounded in REAL Kill-Package trade ratios!
   const hordeRow = archetypeOutputs.find((r) => r.archetype.id === 'horde_t3');
-  const skirmishRow = archetypeOutputs.find((r) => r.archetype.id === 'skirmish_t3');
-  const hordeOut = Math.max(hordeRow?.totalPtsKilled ?? 0, skirmishRow?.totalPtsKilled ?? 0);
-
   const teqRow = archetypeOutputs.find((r) => r.archetype.id === teqArch?.id);
-  const teqOut = teqRow?.totalPtsKilled ?? 0;
-  const teqKills = teqRow?.expectedModelsKilled ?? 0;
-
   const t12Row = archetypeOutputs.find((r) => r.archetype.id === t12Arch?.id);
   const knightRow = archetypeOutputs.find((r) => r.archetype.id === 'superheavy_t12');
-  const t12Out = t12Row?.totalPtsKilled ?? knightRow?.totalPtsKilled ?? 0;
-  const t12Units = t12Row?.expectedUnitsWiped ?? knightRow?.expectedUnitsWiped ?? 0;
-
   const avgDur = totalPts > 0 ? totalDurabilityEhp / totalPts : 0;
+
+  const formatPillarFromRow = (
+    row: ListArchetypeOutputRow | undefined,
+    fallbackName: string
+  ): { status: 'covered' | 'tight' | 'missing'; statusLabel: string; metric: string; detail: string } => {
+    if (!row || entries.length === 0) {
+      return {
+        status: 'missing',
+        statusLabel: 'Lücke',
+        metric: '—',
+        detail: `Noch keine Einheiten in der Liste gegen ${fallbackName}.`,
+      };
+    }
+    if (!row.killableInOneTurn) {
+      const isSingle = row.archetype.models <= 1;
+      const done = isSingle
+        ? `${row.killPackageWounds.toFixed(1)} / ${row.targetTotalWounds} W`
+        : `${row.killPackageModels.toFixed(1)} / ${row.archetype.models} Mod.`;
+      return {
+        status: 'missing',
+        statusLabel: 'Lücke',
+        metric: `Kein 1-Rd.-Kill (${done})`,
+        detail: `Selbst deine ganze Liste schafft in 1 Runde keinen vollen Kill gegen ${row.archetype.label}.`,
+      };
+    }
+    const status =
+      row.coverageStatus === 'strong'
+        ? 'covered'
+        : row.coverageStatus === 'solid'
+        ? 'tight'
+        : 'missing';
+    const statusLabel =
+      row.coverageStatus === 'strong'
+        ? 'Abgedeckt'
+        : row.coverageStatus === 'solid'
+        ? 'Machbar'
+        : 'Teuer / Lücke';
+    const pkgSummary = row.killPackageItems
+      .slice(0, 3)
+      .map((it) => (it.count > 1 ? `${it.count}× ${it.name}` : it.name))
+      .join(' + ');
+    return {
+      status,
+      statusLabel,
+      metric: `${row.killPackagePts} Pkt (${row.killPackageSquads} Einh. · ${row.killTradeRatio.toFixed(2)}×)`,
+      detail: `1 Kill (${row.targetTotalPts} Pkt Ziel) benötigt: ${pkgSummary}${
+        row.killPackageItems.length > 3 ? ' + …' : ''
+      }.`,
+    };
+  };
+
+  const hordeCheck = formatPillarFromRow(hordeRow, 'T3 Horde');
+  const teqCheck = formatPillarFromRow(teqRow, 'T6 Elite Terminator');
+  // For Anti-Heavy / T12 pillar, take the stricter of T12 Land Raider & T12 Knight
+  const t12CheckRow =
+    t12Row && knightRow
+      ? !t12Row.killableInOneTurn || (knightRow.killableInOneTurn && t12Row.killTradeRatio >= knightRow.killTradeRatio)
+        ? t12Row
+        : knightRow
+      : t12Row ?? knightRow;
+  const t12Check = formatPillarFromRow(t12CheckRow, 'T12 Land Raider / Knight');
 
   const pillars: ListPillarCheck[] = [
     {
@@ -559,38 +812,27 @@ export function evaluateArmyList(
     },
     {
       id: 'anti_horde',
-      title: 'Anti-Horde / Skirmisher (T3 / W1)',
-      status: hordeOut >= 650 * scaleFactor ? 'covered' : hordeOut >= 420 * scaleFactor ? 'tight' : 'missing',
-      statusLabel:
-        hordeOut >= 650 * scaleFactor ? 'Abgedeckt' : hordeOut >= 420 * scaleFactor ? 'Knapp' : 'Lücke',
-      metricValue: `${Math.round(hordeOut)} Pkt / Runde`,
-      detail: `Erwarteter Output gegen T3/W1-Masse (FK ${Math.round(
-        Math.max(hordeRow?.rangedPtsKilled ?? 0, skirmishRow?.rangedPtsKilled ?? 0)
-      )} / NK ${Math.round(
-        Math.max(hordeRow?.meleePtsKilled ?? 0, skirmishRow?.meleePtsKilled ?? 0)
-      )} Pkt).`,
+      title: 'Anti-Horde (10× T3 / W1 / 5+)',
+      status: hordeCheck.status,
+      statusLabel: hordeCheck.statusLabel,
+      metricValue: hordeCheck.metric,
+      detail: hordeCheck.detail,
     },
     {
       id: 'anti_teq',
-      title: 'Anti-Terminator / Elite (T6 / W3 / 2+ 4++)',
-      status: teqOut >= 460 * scaleFactor ? 'covered' : teqOut >= 280 * scaleFactor ? 'tight' : 'missing',
-      statusLabel:
-        teqOut >= 460 * scaleFactor ? 'Abgedeckt' : teqOut >= 280 * scaleFactor ? 'Knapp' : 'Lücke',
-      metricValue: `${Math.round(teqOut)} Pkt (${teqKills.toFixed(1)} Modelle)`,
-      detail: `Stärkstes Defensiv-Segment im Meta (~18 % Anteil). FK ${Math.round(
-        teqRow?.rangedPtsKilled ?? 0
-      )} / NK ${Math.round(teqRow?.meleePtsKilled ?? 0)} Pkt Output.`,
+      title: 'Anti-Terminator (5× T6 / W3 / 2+ 4++)',
+      status: teqCheck.status,
+      statusLabel: teqCheck.statusLabel,
+      metricValue: teqCheck.metric,
+      detail: teqCheck.detail,
     },
     {
       id: 'anti_t12',
-      title: 'Anti-Heavy / T12 (Land Raider & Knights)',
-      status: t12Out >= 480 * scaleFactor ? 'covered' : t12Out >= 300 * scaleFactor ? 'tight' : 'missing',
-      statusLabel:
-        t12Out >= 480 * scaleFactor ? 'Abgedeckt' : t12Out >= 300 * scaleFactor ? 'Knapp' : 'Lücke',
-      metricValue: `${Math.round(t12Out)} Pkt (${t12Units.toFixed(1)}× T12/Rd)`,
-      detail: `Wichtig gegen T12 Land Raider, Tyrannofex & Knights. FK ${Math.round(
-        t12Row?.rangedPtsKilled ?? 0
-      )} / NK ${Math.round(t12Row?.meleePtsKilled ?? 0)} Pkt Output.`,
+      title: `Anti-Heavy (${t12CheckRow?.archetype.id === 'superheavy_t12' ? 'Knight T12 W22' : 'Land Raider T12 W16 2+'})`,
+      status: t12Check.status,
+      statusLabel: t12Check.statusLabel,
+      metricValue: t12Check.metric,
+      detail: t12Check.detail,
     },
     {
       id: 'primary',
@@ -653,7 +895,6 @@ export function buildTournamentTemplates(
   const dsMap = new Map(datasheets.map((d) => [d.id, d]));
   const evMap = new Map(events.map((e) => [e.id, e]));
 
-  // Group games by event+player
   const gamesByKey = new Map<string, TournamentGame[]>();
   for (const g of games) {
     const key = `${g.event_id}:${g.player_hash}`;
@@ -665,7 +906,6 @@ export function buildTournamentTemplates(
     arr.push(g);
   }
 
-  // Group list_units and list_attachments by list_id
   const unitsByList = new Map<string, ListUnit[]>();
   for (const lu of listUnits) {
     let arr = unitsByList.get(lu.list_id);
@@ -727,7 +967,6 @@ export function buildTournamentTemplates(
     const wr = (wins + draws * 0.5) / lg.length;
     if (wr < 0.6) continue;
 
-    // Reconstruct DraftListEntry[] consuming attached leaders cleanly
     const rawUnits = lus
       .map((lu) => ({
         ds: dsMap.get(lu.datasheet_id),
@@ -740,7 +979,6 @@ export function buildTournamentTemplates(
     const entries: DraftListEntry[] = [];
     let uidSeq = 1;
 
-    // 1. Pair attached leaders with bodyguards first
     for (const att of atts) {
       const bg = rawUnits.find((x) => !x.used && x.ds.id === att.bodyguard_id);
       const ld = rawUnits.find((x) => !x.used && x.ds.id === att.leader_id);
@@ -758,7 +996,6 @@ export function buildTournamentTemplates(
       }
     }
 
-    // 2. Group remaining standalone units by (datasheetId, unitSize)
     const grouped = new Map<string, DraftListEntry>();
     for (const item of rawUnits) {
       if (item.used) continue;

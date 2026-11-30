@@ -13,7 +13,8 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
-  Legend,
+  Cell,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -40,6 +41,7 @@ import {
   buildTournamentTemplates,
   DraftListEntry,
   evaluateArmyList,
+  ListCheckPhaseMode,
 } from '../analytics/listCheck';
 
 interface ListCheckViewProps {
@@ -107,6 +109,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
   const [entries, setEntries] = useState<DraftListEntry[]>(() => loadSavedList(activeFactionId));
   const [ptsLimit, setPtsLimit] = useState<number>(2000);
   const [abilityMode, setAbilityMode] = useState<AbilityMode>('passive');
+  const [phaseMode, setPhaseMode] = useState<ListCheckPhaseMode>('both');
   const [search, setSearch] = useState<string>('');
   const [detailTab, setDetailTab] = useState<'archetypes' | 'defense' | 'units'>('archetypes');
   const [selectedChapter, setSelectedChapter] = useState<string>(() => {
@@ -118,20 +121,17 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
   });
   const [copiedList, setCopiedList] = useState(false);
 
-  // Sync draft list when active faction changes
   useEffect(() => {
     setEntries(loadSavedList(activeFactionId));
     setSearch('');
   }, [activeFactionId]);
 
-  // Persist draft list to localStorage
   useEffect(() => {
     saveDraftList(activeFactionId, entries);
   }, [activeFactionId, entries]);
 
   const dsMap = useMemo(() => new Map(allDatasheets.map((d) => [d.id, d])), [allDatasheets]);
 
-  // Available Space Marines chapters
   const smChapters = useMemo(() => {
     if (activeFactionId !== 'SM') return [];
     const set = new Set<string>();
@@ -148,7 +148,6 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
     return ['Adeptus Astartes', selectedChapter];
   }, [activeFactionId, selectedChapter]);
 
-  // Filtered catalog datasheets for adding to the list
   const catalogDatasheets = useMemo(() => {
     const q = search.trim().toLowerCase();
     return factionDatasheets
@@ -164,7 +163,6 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [factionDatasheets, allowedSubFactions, search]);
 
-  // Real top-performing tournament lists as one-click templates
   const templates = useMemo(
     () =>
       buildTournamentTemplates(
@@ -189,7 +187,6 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
     ]
   );
 
-  // Full mathematical evaluation of the current list
   const evaluation = useMemo(
     () =>
       evaluateArmyList(
@@ -201,16 +198,27 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
         mods,
         ctx,
         rules,
-        ptsLimit
+        ptsLimit,
+        phaseMode
       ),
-    [entries, allDatasheets, archetypes, listUnits, abilityMode, mods, ctx, rules, ptsLimit]
+    [
+      entries,
+      allDatasheets,
+      archetypes,
+      listUnits,
+      abilityMode,
+      mods,
+      ctx,
+      rules,
+      ptsLimit,
+      phaseMode,
+    ]
   );
 
   const handleAddUnit = (ds: DatasheetFull) => {
     const validCosts = [...ds.costs].filter((c) => c.pts > 0).sort((a, b) => a.models - b.models);
     const defaultSize = validCosts[0]?.models ?? ds.costs[0]?.models ?? 1;
     setEntries((prev) => {
-      // If an identical standalone entry (same datasheet, size, no leader, no custom variant) exists, increment qty
       const existingIdx = prev.findIndex(
         (e) =>
           e.datasheetId === ds.id &&
@@ -220,7 +228,10 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
       );
       if (existingIdx >= 0) {
         const next = [...prev];
-        next[existingIdx] = { ...next[existingIdx], quantity: Math.min(6, next[existingIdx].quantity + 1) };
+        next[existingIdx] = {
+          ...next[existingIdx],
+          quantity: Math.min(6, next[existingIdx].quantity + 1),
+        };
         return next;
       }
       return [
@@ -252,19 +263,20 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
 
   const handleCopyListSummary = async () => {
     if (evaluation.unitRows.length === 0) return;
+    const phaseLabel =
+      phaseMode === 'ranged'
+        ? 'Nur Fernkampf'
+        : phaseMode === 'melee'
+        ? 'Nur Nahkampf'
+        : 'FK + NK';
     const lines: string[] = [];
     lines.push(
       `# 40k Listen-Check: ${factionName}${
         activeFactionId === 'SM' && selectedChapter !== 'ALL' ? ` (${selectedChapter})` : ''
-      } – ${evaluation.totalPts} / ${evaluation.ptsLimit} Pkt`
+      } – ${evaluation.totalPts} / ${evaluation.ptsLimit} Pkt (${phaseLabel})`
     );
     lines.push(
-      `Aktivierungen: ${evaluation.activations} · Modelle: ${evaluation.totalModels} · Wunden: ${evaluation.totalWounds} · OC: ${evaluation.totalOC} · Ø Bewegung: ${evaluation.avgMoveIn.toFixed(1)}"`
-    );
-    lines.push(
-      `Meta-Output/Runde: ${Math.round(evaluation.metaTotalPtsPerTurn)} Pkt (FK ${Math.round(
-        evaluation.metaRangedPtsPerTurn
-      )} / NK ${Math.round(evaluation.metaMeleePtsPerTurn)}) · Haltbarkeit/Pkt: ${evaluation.avgDurabilityPerPt.toFixed(2)}×`
+      `Aktivierungen: ${evaluation.activations} · Modelle: ${evaluation.totalModels} · Wunden: ${evaluation.totalWounds} · OC: ${evaluation.totalOC} · Ø Bewegung: ${evaluation.avgMoveIn.toFixed(1)}" · Haltbarkeit/Pkt: ${evaluation.avgDurabilityPerPt.toFixed(2)}×`
     );
     lines.push('');
     lines.push('## Einheiten');
@@ -277,13 +289,18 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
       );
     }
     lines.push('');
-    lines.push('## Output gegen Meta-Archetypen (Pkt / Runde)');
+    lines.push('## Optimaler Einsatz für 1 Ziel-Kill (1 Runde)');
     for (const a of evaluation.archetypeOutputs) {
-      lines.push(
-        `- ${a.archetype.label}: ${Math.round(a.totalPtsKilled)} Pkt (FK ${Math.round(
-          a.rangedPtsKilled
-        )} / NK ${Math.round(a.meleePtsKilled)}) · ${a.expectedUnitsWiped.toFixed(1)} Einheiten`
-      );
+      if (!a.killableInOneTurn) {
+        lines.push(`- ${a.archetype.label}: Nicht in 1 Runde killbar (${a.coverageLabel})`);
+      } else {
+        const pkg = a.killPackageItems
+          .map((it) => `${it.count > 1 ? `${it.count}× ` : ''}${it.name} (${it.committedPts} Pkt)`)
+          .join(' + ');
+        lines.push(
+          `- ${a.archetype.label} (${a.targetTotalPts} Pkt Ziel): ${a.killPackagePts} Pkt Einsatz (${a.killPackageSquads} Einh. · ${a.killTradeRatio.toFixed(2)}× · ${a.coverageLabel}) → ${pkg}`
+        );
+      }
     }
 
     const text = lines.join('\n');
@@ -303,19 +320,30 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
     window.setTimeout(() => setCopiedList(false), 2000);
   };
 
+  // Chart: Trade Ratio (Your Committed Points / Target Points for 1 clean Kill — lower is better!)
   const chartData = useMemo(
     () =>
-      evaluation.archetypeOutputs.map((r) => ({
-        name: r.archetype.label.replace(/\s*\([^)]*\)/g, ''),
-        fullLabel: r.archetype.label,
-        metaPct: Number((r.metaWeight * 100).toFixed(1)),
-        ranged: Math.round(r.rangedPtsKilled),
-        melee: Math.round(r.meleePtsKilled),
-        total: Math.round(r.totalPtsKilled),
-        modelsKilled: Number(r.expectedModelsKilled.toFixed(1)),
-        unitsWiped: Number(r.expectedUnitsWiped.toFixed(2)),
-        topContributors: r.topContributors,
-      })),
+      evaluation.archetypeOutputs.map((r) => {
+        const cappedRatio = r.killableInOneTurn ? Math.min(4.0, Number(r.killTradeRatio.toFixed(2))) : 4.0;
+        return {
+          name: r.archetype.label.replace(/\s*\([^)]*\)/g, ''),
+          fullLabel: r.archetype.label,
+          metaPct: Number((r.metaWeight * 100).toFixed(1)),
+          targetPts: Math.round(r.targetTotalPts),
+          targetWounds: r.targetTotalWounds,
+          targetModels: r.archetype.models,
+          killable: r.killableInOneTurn,
+          committedPts: r.killPackagePts,
+          squads: r.killPackageSquads,
+          tradeRatio: Number(r.killTradeRatio.toFixed(2)),
+          chartRatio: cappedRatio,
+          coverageStatus: r.coverageStatus,
+          coverageLabel: r.coverageLabel,
+          items: r.killPackageItems,
+          woundsDone: Number(r.killPackageWounds.toFixed(1)),
+          modelsDone: Number(r.killPackageModels.toFixed(1)),
+        };
+      }),
     [evaluation.archetypeOutputs]
   );
 
@@ -323,7 +351,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
     <div className="space-y-5">
       {/* Top Action & Control Bar */}
       <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           {/* Points limit selector */}
           <div className="flex items-center gap-1 bg-[#0B111B] border border-[#1F2A3C] rounded-md p-0.5">
             {[1000, 2000, 3000].map((lim) => (
@@ -338,6 +366,30 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                 }`}
               >
                 {lim} Pkt
+              </button>
+            ))}
+          </div>
+
+          {/* Phase mode selector for Kill-Package */}
+          <div className="flex items-center gap-1 bg-[#0B111B] border border-[#1F2A3C] rounded-md p-0.5">
+            {(
+              [
+                ['both', 'FK + NK'],
+                ['ranged', 'Nur Fernkampf'],
+                ['melee', 'Nur Nahkampf'],
+              ] as const
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => setPhaseMode(mode)}
+                className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  phaseMode === mode
+                    ? 'bg-[#1E293B] text-sky-300 border border-sky-500/40'
+                    : 'text-[#94A3B8] hover:text-[#E6EDF5]'
+                }`}
+              >
+                {label}
               </button>
             ))}
           </div>
@@ -386,7 +438,6 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Tournament template loader */}
           {templates.length > 0 && (
             <div className="flex items-center gap-1.5">
               <Download className="w-3.5 h-3.5 text-[#8C9DB5] shrink-0" />
@@ -414,7 +465,11 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
             disabled={entries.length === 0}
             className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[#253347] bg-[#0B111B] text-[#E6EDF5] hover:border-amber-500/60 disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
-            {copiedList ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5 text-amber-400" />}
+            {copiedList ? (
+              <Check className="w-3.5 h-3.5 text-emerald-400" />
+            ) : (
+              <Copy className="w-3.5 h-3.5 text-amber-400" />
+            )}
             <span>{copiedList ? 'Kopiert' : 'Liste kopieren'}</span>
           </button>
 
@@ -434,7 +489,6 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
         {/* LEFT COLUMN (5 cols): Roster Builder & Unit Catalog */}
         <div className="xl:col-span-5 space-y-4">
-          {/* Active Draft List */}
           <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg overflow-hidden">
             <div className="px-4 py-3 border-b border-[#1F2A3C] flex items-center justify-between gap-3">
               <div>
@@ -442,7 +496,8 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                   Armeeliste ({factionName})
                 </h2>
                 <div className="text-xs text-[#8C9DB5] font-mono tabular-nums mt-0.5">
-                  {evaluation.activations} Einheiten · {evaluation.totalModels} Modelle · {evaluation.totalWounds} W · {evaluation.totalOC} OC
+                  {evaluation.activations} Einheiten · {evaluation.totalModels} Modelle ·{' '}
+                  {evaluation.totalWounds} W · {evaluation.totalOC} OC
                 </div>
               </div>
               <div className="text-right font-mono tabular-nums">
@@ -485,7 +540,6 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                     .sort((a, b) => a.models - b.models);
                   const variants = generateLoadoutVariants(ds, 'both', entry.unitSize, true);
 
-                  // Eligible leaders respecting Space Marines chapter filter
                   const eligibleLeaders = ds.leaderIds
                     .map((id) => dsMap.get(id))
                     .filter((ld): ld is DatasheetFull => {
@@ -499,7 +553,10 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                     .sort((a, b) => a.name.localeCompare(b.name));
 
                   return (
-                    <div key={entry.uid} className="px-4 py-2.5 space-y-2 hover:bg-[#151F31] transition-colors">
+                    <div
+                      key={entry.uid}
+                      className="px-4 py-2.5 space-y-2 hover:bg-[#151F31] transition-colors"
+                    >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <button
@@ -525,7 +582,6 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0">
-                          {/* Quantity stepper */}
                           <div className="flex items-center border border-[#253347] rounded bg-[#0B111B]">
                             <button
                               type="button"
@@ -571,7 +627,6 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                         </div>
                       </div>
 
-                      {/* Inline options row: Unit Size, Variant, Attached Leader */}
                       <div className="flex flex-wrap items-center gap-2">
                         {validSizes.length > 1 && (
                           <select
@@ -644,9 +699,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
           <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg overflow-hidden">
             <div className="px-4 py-3 border-b border-[#1F2A3C] space-y-2">
               <div className="flex items-center justify-between">
-                <h3 className="text-xs font-semibold text-[#E6EDF5]">
-                  Einheit hinzufügen
-                </h3>
+                <h3 className="text-xs font-semibold text-[#E6EDF5]">Einheit hinzufügen</h3>
                 <span className="text-[11px] font-mono tabular-nums text-[#6E8099]">
                   {catalogDatasheets.length} verfügbar
                 </span>
@@ -697,7 +750,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
           </div>
         </div>
 
-        {/* RIGHT COLUMN (7 cols): Live Meta Evaluation */}
+        {/* RIGHT COLUMN (7 cols): Live Meta & Kill-Package Evaluation */}
         <div className="xl:col-span-7 space-y-5">
           {/* KPI Strip */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -708,7 +761,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
               </div>
               <div className="text-[11px] font-mono tabular-nums text-[#8C9DB5] mt-0.5">
                 FK {Math.round(evaluation.metaRangedPtsPerTurn)} · NK{' '}
-                {Math.round(evaluation.metaMeleePtsPerTurn)} ({evaluation.metaEfficiencyPct.toFixed(1)} %)
+                {Math.round(evaluation.metaMeleePtsPerTurn)}
               </div>
             </div>
 
@@ -743,12 +796,17 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
             </div>
           </div>
 
-          {/* 5-Pillar Competitive Checklist */}
+          {/* 5-Pillar Competitive Checklist (grounded in real 1-turn Kill-Packages) */}
           <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg overflow-hidden">
-            <div className="px-4 py-3 border-b border-[#1F2A3C] flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-[#E6EDF5]">
-                5-Säulen-Check gegen das aktuelle Turnier-Meta
-              </h3>
+            <div className="px-4 py-3 border-b border-[#1F2A3C] flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-[#E6EDF5]">
+                  5-Säulen-Check (Optimaler 1-Runden-Kill-Einsatz)
+                </h3>
+                <p className="text-[11px] text-[#8C9DB5] mt-0.5">
+                  Bewertet, wie viele Punkte deiner Liste du mindestens committen musst, um 1 gegnerische Ziel-Einheit in 1 Runde sauber rauszunehmen.
+                </p>
+              </div>
               <span className="text-xs font-mono tabular-nums text-[#8C9DB5]">
                 {evaluation.pillars.filter((p) => p.status === 'covered').length} / 5 abgedeckt
               </span>
@@ -759,7 +817,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                   key={p.id}
                   className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2"
                 >
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 text-xs">
                       <span className="font-semibold text-[#E6EDF5]">{p.title}</span>
                       <span className="text-[#54647B]" aria-hidden="true">
@@ -787,16 +845,30 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
             </div>
           </div>
 
-          {/* Primary Chart: Army Output vs All 12 Target Archetypes */}
+          {/* Primary Chart: Required Trade Ratio for 1 Clean Kill across all 12 Archetypes */}
           <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg p-4 space-y-3">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold text-[#E6EDF5]">
-                  Gesamt-Output deiner Liste gegen alle {archetypes.length} Ziel-Archetypen
+                  Benötigter Einsatz für 1 Ziel-Kill (Trade-Faktor: Deine Punkte ÷ Ziel-Punkte)
                 </h3>
                 <p className="text-xs text-[#8C9DB5] mt-0.5">
-                  Erwarteter Schaden in vernichteten Gegner-Punkten pro voller Aktivierung – aufgeschlüsselt nach Fernkampf (FK) und Nahkampf (NK).
+                  Kürzere Balken sind besser: ≤ 1,65× = Stark (sauberer Trade) · ≤ 2,40× = Solide · &gt; 2,40× oder nicht killbar = Zu teuer / Lücke.
                 </p>
+              </div>
+              <div className="flex items-center gap-3 text-[11px] text-[#8C9DB5]">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-emerald-400" />
+                  Stark (≤1,65×)
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-amber-400" />
+                  Solide (≤2,4×)
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-red-400" />
+                  Teuer / Lücke
+                </span>
               </div>
             </div>
 
@@ -811,9 +883,10 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                     <CartesianGrid stroke="#1F2A3C" strokeDasharray="3 3" horizontal={false} />
                     <XAxis
                       type="number"
+                      domain={[0, 4]}
                       stroke="#8C9DB5"
                       tick={{ fontSize: 11 }}
-                      unit=" Pkt"
+                      unit="×"
                     />
                     <YAxis
                       type="category"
@@ -822,41 +895,66 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                       stroke="#CBD5E1"
                       tick={{ fontSize: 11 }}
                     />
+                    <ReferenceLine x={1.65} stroke="#34D399" strokeDasharray="3 3" strokeOpacity={0.5} />
+                    <ReferenceLine x={2.4} stroke="#F87171" strokeDasharray="3 3" strokeOpacity={0.5} />
                     <Tooltip
                       cursor={{ fill: 'rgba(148, 163, 184, 0.08)' }}
                       content={({ active, payload }) => {
                         if (!active || !payload || !payload.length) return null;
                         const d = payload[0].payload as (typeof chartData)[number];
+                        const isSingle = d.targetModels <= 1;
                         return (
                           <div className="bg-[#0E1522] border border-[#253347] rounded-md p-3 text-xs space-y-1.5 shadow-xl max-w-xs">
                             <div className="font-semibold text-[#E6EDF5]">{d.fullLabel}</div>
                             <div className="text-[11px] text-[#8C9DB5]">
-                              Meta-Anteil dieses Ziels: {d.metaPct.toFixed(1)} %
+                              Ziel: {d.targetModels} Mod. · {d.targetWounds} W · {d.targetPts} Pkt (Meta{' '}
+                              {d.metaPct.toFixed(1)} %)
                             </div>
                             <div className="font-mono tabular-nums space-y-0.5 pt-1 border-t border-[#1F2A3C]">
-                              <div>
-                                Gesamt-Output:{' '}
-                                <span className="text-amber-300 font-semibold">{d.total} Pkt</span>
-                              </div>
-                              <div>
-                                Fernkampf: <span className="text-sky-300">{d.ranged} Pkt</span> · Nahkampf:{' '}
-                                <span className="text-amber-300">{d.melee} Pkt</span>
-                              </div>
-                              <div>
-                                Vernichtet:{' '}
-                                <span className="text-[#E6EDF5]">
-                                  {d.unitsWiped.toFixed(1)}× Ziel-Einheit ({d.modelsKilled} Mod.)
-                                </span>
-                              </div>
+                              {d.killable ? (
+                                <>
+                                  <div>
+                                    Dein Einsatz:{' '}
+                                    <span className="text-amber-300 font-semibold">
+                                      {d.committedPts} Pkt ({d.squads} Einheiten)
+                                    </span>
+                                  </div>
+                                  <div>
+                                    Trade-Faktor:{' '}
+                                    <span className="text-[#E6EDF5] font-semibold">
+                                      {d.tradeRatio.toFixed(2)}× Zielwert ({d.coverageLabel})
+                                    </span>
+                                  </div>
+                                </>
+                              ) : (
+                                <div className="text-red-400 font-semibold">
+                                  Nicht in 1 Runde killbar (max.{' '}
+                                  {isSingle
+                                    ? `${d.woundsDone} / ${d.targetWounds} W`
+                                    : `${d.modelsDone} / ${d.targetModels} Mod.`}
+                                  )
+                                </div>
+                              )}
                             </div>
-                            {d.topContributors.length > 0 && (
+                            {d.items.length > 0 && (
                               <div className="pt-1 border-t border-[#1F2A3C] space-y-0.5">
-                                <div className="text-[10px] text-[#8C9DB5]">Top-Beiträger:</div>
-                                {d.topContributors.map((c) => (
-                                  <div key={c.uid} className="text-[11px] text-[#CBD5E1] flex justify-between gap-2">
-                                    <span className="truncate">{c.name}</span>
-                                    <span className="font-mono tabular-nums shrink-0">
-                                      {Math.round(c.ptsKilled)} Pkt
+                                <div className="text-[10px] text-[#8C9DB5]">
+                                  Optimales Kill-Paket:
+                                </div>
+                                {d.items.map((it) => (
+                                  <div
+                                    key={it.uid}
+                                    className="text-[11px] text-[#CBD5E1] flex justify-between gap-2"
+                                  >
+                                    <span className="truncate">
+                                      {it.count > 1 ? `${it.count}× ` : ''}
+                                      {it.name}
+                                    </span>
+                                    <span className="font-mono tabular-nums shrink-0 text-[#94A3B8]">
+                                      {it.committedPts}P →{' '}
+                                      {isSingle
+                                        ? `${it.damageWounds.toFixed(1)} W`
+                                        : `${it.modelsKilled.toFixed(1)} Mod.`}
                                     </span>
                                   </div>
                                 ))}
@@ -866,21 +964,23 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                         );
                       }}
                     />
-                    <Legend wrapperStyle={{ fontSize: 11, color: '#94A3B8' }} />
-                    <Bar dataKey="ranged" stackId="out" name="Fernkampf (Pkt)" fill="#38BDF8" />
-                    <Bar
-                      dataKey="melee"
-                      stackId="out"
-                      name="Nahkampf (Pkt)"
-                      fill="#F59E0B"
-                      radius={[0, 4, 4, 0]}
-                    />
+                    <Bar dataKey="chartRatio" name="Einsatz-Faktor (× Zielwert)" radius={[0, 4, 4, 0]}>
+                      {chartData.map((d) => {
+                        const color =
+                          d.coverageStatus === 'strong'
+                            ? '#34D399'
+                            : d.coverageStatus === 'solid'
+                            ? '#F59E0B'
+                            : '#F87171';
+                        return <Cell key={d.fullLabel} fill={color} />;
+                      })}
+                    </Bar>
                   </BarChart>
                 </ResponsiveContainer>
               </div>
             ) : (
               <div className="py-12 text-center text-xs text-[#6E8099]">
-                Füge links Einheiten hinzu oder lade eine Turnier-Vorlage, um das Output-Profil zu berechnen.
+                Füge links Einheiten hinzu oder lade eine Turnier-Vorlage, um den optimalen Kill-Einsatz zu berechnen.
               </div>
             )}
           </div>
@@ -890,7 +990,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
             <div className="flex items-center gap-1 bg-[#111827] border border-[#1F2A3C] rounded-lg p-1 w-fit">
               {(
                 [
-                  ['archetypes', `12 Ziel-Archetypen`],
+                  ['archetypes', `Kill-Pakete (${archetypes.length} Ziele)`],
                   ['defense', 'Eigene Defensive vs. Meta'],
                   ['units', `Einheiten-Beiträge (${evaluation.unitRows.length})`],
                 ] as const
@@ -912,71 +1012,117 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
 
             {detailTab === 'archetypes' && (
               <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg overflow-hidden">
+                <div className="px-4 py-2.5 border-b border-[#1F2A3C] text-[11px] text-[#8C9DB5]">
+                  Zeigt für jedes Gegner-Ziel genau, <strong className="text-[#CBD5E1]">wie viele Punkte &amp; Einheiten deiner Liste</strong> du im besten Fall einsetzen musst, um 1 vollständige Ziel-Einheit in einer Runde zu zerstören – ohne Gegenschlag zu kassieren.
+                </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
                       <tr className="border-b border-[#1F2A3C] bg-[#0E1522] text-xs font-medium text-[#8C9DB5]">
-                        <th className="py-2.5 px-4">Ziel-Archetyp</th>
-                        <th className="py-2.5 px-3 text-right">Meta</th>
-                        <th className="py-2.5 px-3 text-right">FK / NK (Pkt)</th>
-                        <th className="py-2.5 px-3 text-right">Vernichtet</th>
-                        <th className="py-2.5 px-3 text-right">Deckung</th>
-                        <th className="py-2.5 px-4">Stärkste Einheiten deiner Liste</th>
+                        <th className="py-2.5 px-4">Gegner-Ziel (Profil &amp; Wert)</th>
+                        <th
+                          className="py-2.5 px-3 text-right"
+                          title="Punkte DEINER Liste, die du mindestens committen musst, um 1 Ziel-Einheit in 1 Runde komplett zu zerstören."
+                        >
+                          Dein Einsatz (1 Kill)
+                        </th>
+                        <th className="py-2.5 px-3 text-right">Bewertung</th>
+                        <th className="py-2.5 px-4">
+                          Konkretes Kill-Paket (Deine Einheiten → Schaden am Ziel)
+                        </th>
+                        <th
+                          className="py-2.5 px-3 text-right"
+                          title="Theoretischer Gesamtschaden aller deiner Einheiten zusammen (in zerstörten Ziel-Einheiten pro Runde)."
+                        >
+                          Gesamt-Armee
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#1A2434] text-xs">
-                      {evaluation.archetypeOutputs.map((row) => (
-                        <tr key={row.archetype.id} className="hover:bg-[#162033]">
-                          <td className="py-2 px-4">
-                            <div className="font-medium text-[#E6EDF5]">
-                              {row.archetype.label}
-                            </div>
-                          </td>
-                          <td className="py-2 px-3 text-right font-mono tabular-nums text-[#8C9DB5]">
-                            {(row.metaWeight * 100).toFixed(1)} %
-                          </td>
-                          <td className="py-2 px-3 text-right font-mono tabular-nums whitespace-nowrap">
-                            <span className="font-semibold text-[#E6EDF5]">
-                              {Math.round(row.totalPtsKilled)}
-                            </span>
-                            <div className="text-[10px] text-[#8C9DB5]">
-                              <span className="text-sky-300">{Math.round(row.rangedPtsKilled)}</span>
-                              {' / '}
-                              <span className="text-amber-300">{Math.round(row.meleePtsKilled)}</span>
-                            </div>
-                          </td>
-                          <td className="py-2 px-3 text-right font-mono tabular-nums text-[#CBD5E1] whitespace-nowrap">
-                            {row.expectedUnitsWiped.toFixed(1)}× Einh.
-                            <div className="text-[10px] text-[#6E8099]">
-                              {row.expectedModelsKilled.toFixed(1)} Mod.
-                            </div>
-                          </td>
-                          <td className="py-2 px-3 text-right font-medium whitespace-nowrap">
-                            <span
-                              className={
-                                row.coverageStatus === 'strong'
-                                  ? 'text-emerald-400'
-                                  : row.coverageStatus === 'solid'
-                                  ? 'text-amber-300'
-                                  : 'text-red-400'
-                              }
-                            >
-                              {row.coverageStatus === 'strong'
-                                ? 'Stark'
-                                : row.coverageStatus === 'solid'
-                                ? 'Solide'
-                                : 'Lücke'}
-                            </span>
-                          </td>
-                          <td className="py-2 px-4 text-[11px] text-[#CBD5E1]">
-                            {row.topContributors.length > 0
-                              ? row.topContributors
-                                  .map((c) => `${c.name} (${Math.round(c.ptsKilled)})`)
-                                  .join(', ')
-                              : '—'}
-                          </td>
-                        </tr>
-                      ))}
+                      {evaluation.archetypeOutputs.map((row) => {
+                        const isSingle = row.archetype.models <= 1;
+                        return (
+                          <tr key={row.archetype.id} className="hover:bg-[#162033]">
+                            <td className="py-2.5 px-4">
+                              <div className="font-medium text-[#E6EDF5]">
+                                {row.archetype.label}
+                              </div>
+                              <div className="text-[11px] font-mono tabular-nums text-[#6E8099] mt-0.5">
+                                Ziel: {row.targetTotalWounds} W · {Math.round(row.targetTotalPts)}{' '}
+                                Pkt · Meta {(row.metaWeight * 100).toFixed(1)} %
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                              {row.killableInOneTurn ? (
+                                <>
+                                  <div className="font-semibold text-[#E6EDF5]">
+                                    {row.killPackagePts} Pkt
+                                  </div>
+                                  <div className="text-[10px] text-[#8C9DB5]">
+                                    {row.killPackageSquads} Einh. · {row.killTradeRatio.toFixed(2)}×
+                                    Zielwert
+                                  </div>
+                                </>
+                              ) : (
+                                <>
+                                  <div className="font-semibold text-red-400">Kein Kill</div>
+                                  <div className="text-[10px] text-[#8C9DB5]">
+                                    max.{' '}
+                                    {isSingle
+                                      ? `${row.killPackageWounds.toFixed(1)} / ${row.targetTotalWounds} W`
+                                      : `${row.killPackageModels.toFixed(1)} / ${row.archetype.models} Mod.`}
+                                  </div>
+                                </>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-semibold whitespace-nowrap">
+                              <span
+                                className={
+                                  row.coverageStatus === 'strong'
+                                    ? 'text-emerald-400'
+                                    : row.coverageStatus === 'solid'
+                                    ? 'text-amber-300'
+                                    : 'text-red-400'
+                                }
+                              >
+                                {row.coverageLabel}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-4 text-[11px] text-[#CBD5E1]">
+                              {row.killPackageItems.length > 0 ? (
+                                <div className="space-y-0.5">
+                                  {row.killPackageItems.map((it) => (
+                                    <div key={it.uid} className="leading-snug">
+                                      <span className="text-[#E6EDF5]">
+                                        {it.count > 1 ? `${it.count}× ` : ''}
+                                        {it.name}
+                                      </span>{' '}
+                                      <span className="font-mono text-[#8C9DB5]">
+                                        ({it.committedPts} Pkt →{' '}
+                                        {isSingle
+                                          ? `${it.damageWounds.toFixed(1)} W`
+                                          : `${it.modelsKilled.toFixed(1)} Mod.`}
+                                        )
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : (
+                                <span className="text-[#6E8099]">—</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#8C9DB5] whitespace-nowrap">
+                              <div className="text-[#CBD5E1]">
+                                {row.expectedUnitsWiped.toFixed(1)}× Ziel
+                              </div>
+                              <div className="text-[10px]">
+                                FK {Math.round(row.rangedPtsKilled)} / NK{' '}
+                                {Math.round(row.meleePtsKilled)}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -990,7 +1136,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                     <thead>
                       <tr className="border-b border-[#1F2A3C] bg-[#0E1522] text-xs font-medium text-[#8C9DB5]">
                         <th className="py-2.5 px-4">Dein Defensiv-Profil</th>
-                        <th className="py-2.5 px-3 text-right">Punkte</th>
+                        <th className="py-2.5 px-3 text-right">Deine Punkte</th>
                         <th className="py-2.5 px-3 text-right">Listen-Anteil</th>
                         <th className="py-2.5 px-4">Gegnerisches Offensiv-Meta</th>
                         <th className="py-2.5 px-4">Deine Einheiten</th>
@@ -1041,7 +1187,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                         <th className="py-2.5 px-3 text-right">Pkt</th>
                         <th className="py-2.5 px-3 text-right">Meta-Eff.</th>
                         <th className="py-2.5 px-3 text-right">vs. T6/Term.</th>
-                        <th className="py-2.5 px-3 text-right">vs. T12</th>
+                        <th className="py-2.5 px-3 text-right">vs. T12 Land R.</th>
                         <th className="py-2.5 px-3 text-right">Haltb./Pkt</th>
                       </tr>
                     </thead>
@@ -1088,10 +1234,10 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                               {(u.metaEfficiency * 100).toFixed(1)} %
                             </td>
                             <td className="py-2 px-3 text-right font-mono tabular-nums text-[#CBD5E1]">
-                              {Math.round(u.vsTeqPts)} Pkt
+                              {u.vsTeqModels.toFixed(1)} Mod.
                             </td>
                             <td className="py-2 px-3 text-right font-mono tabular-nums text-[#CBD5E1]">
-                              {Math.round(u.vsT12Pts)} Pkt
+                              {u.vsT12Wounds.toFixed(1)} W
                             </td>
                             <td className="py-2 px-3 text-right font-mono tabular-nums text-emerald-400">
                               {u.durabilityPerPt.toFixed(2)}×
