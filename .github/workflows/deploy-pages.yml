@@ -25,18 +25,19 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
 
       - name: Install dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install
-          fi
+        run: npm install --no-audit --no-fund
 
-      - name: Export static offline snapshot & build PWA
-        run: npm run build:pages
+      - name: Build static offline PWA
+        run: |
+          if [ ! -f public/static-bootstrap.json ]; then
+            npm run export:static
+          fi
+          VITE_BASE_PATH=./ npx vite build
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
