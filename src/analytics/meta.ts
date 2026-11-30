@@ -907,7 +907,7 @@ const OFFENSIVE_PROFILE_DEFS: Array<{
     id: 'anti_meq_t4',
     label: 'Anti-MEQ / Marine',
     spec: 'D2 · S4–7 · AP -1/-2',
-    targetHint: 'T4 / W2 / 3+ MEQ',
+    targetHint: 'T5 / W2 / 3+ Space Marines / MEQ',
   },
   {
     id: 'anti_teq_t6',

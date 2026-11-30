@@ -407,6 +407,13 @@ function initSchema(db: Database.Database): void {
     db.exec(`ALTER TABLE lists ADD COLUMN sub_faction TEXT NOT NULL DEFAULT ''`);
   }
 
+  // 11th Edition (Oct 2026): Space Marines & CSM have T5 / W2 / 3+ (migrate existing DBs from T4)
+  db.prepare(
+    `UPDATE target_archetypes
+     SET t = 5, label = 'T5 / W2 / 3+ Space Marines / MEQ (5 Modelle)'
+     WHERE id = 'meq_t4' AND t = 4`
+  ).run();
+
   // 11th Edition: Terminators have T6 (migrate existing DBs from T5)
   db.prepare(
     `UPDATE target_archetypes
