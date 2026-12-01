@@ -421,6 +421,72 @@ function initSchema(db: Database.Database): void {
      WHERE id = 'teq_t5' AND t = 5`
   ).run();
 
+  // Realistic Horde brick size: 20 models (130 pts) so Blast X and Trade-Ratios evaluate Hordes accurately
+  db.prepare(
+    `UPDATE target_archetypes
+     SET models = 20, label = 'T3 / W1 / 5+ Horde (20 Modelle)'
+     WHERE id = 'horde_t3' AND models = 10`
+  ).run();
+
+  // Fix 40kdc default loadouts that mistakenly picked a "Close Quarters" sub-profile over its "Ranged" profile (e.g. Aggressor Flamestorm Gauntlets with Blast 2)
+  const latestSnapRow = db
+    .prepare(`SELECT snapshot FROM snapshots_meta ORDER BY imported_at DESC LIMIT 1`)
+    .get() as { snapshot: string } | undefined;
+  if (latestSnapRow?.snapshot) {
+    const cqLoadouts = db
+      .prepare(
+        `SELECT ul.datasheet_id, ul.unit_size, ul.weapon_line, ul.weapon_line_in_wargear, w.name
+         FROM unit_loadouts ul
+         JOIN weapons w
+           ON w.snapshot = ?
+          AND w.datasheet_id = ul.datasheet_id
+          AND w.line = ul.weapon_line
+          AND w.line_in_wargear = ul.weapon_line_in_wargear
+         WHERE ul.source = '40kdc'
+           AND w.melee = 0
+           AND LOWER(w.name) LIKE '% - close%quarters%'`
+      )
+      .all(latestSnapRow.snapshot) as Array<{
+      datasheet_id: string;
+      unit_size: number;
+      weapon_line: string;
+      weapon_line_in_wargear: string;
+      name: string;
+    }>;
+
+    const findRangedAlt = db.prepare(
+      `SELECT line, line_in_wargear FROM weapons
+       WHERE snapshot = ?
+         AND datasheet_id = ?
+         AND melee = 0
+         AND LOWER(name) = LOWER(?)
+       LIMIT 1`
+    );
+    const updLoadout = db.prepare(
+      `UPDATE unit_loadouts
+       SET weapon_line = ?, weapon_line_in_wargear = ?
+       WHERE datasheet_id = ? AND unit_size = ? AND weapon_line = ? AND weapon_line_in_wargear = ? AND source = '40kdc'`
+    );
+    for (const row of cqLoadouts) {
+      const base = row.name.replace(/\s[-–—]\s*close[\s-]*quarters.*$/i, '').trim();
+      const ranged = findRangedAlt.get(
+        latestSnapRow.snapshot,
+        row.datasheet_id,
+        `${base} - Ranged`
+      ) as { line: string; line_in_wargear: string } | undefined;
+      if (ranged) {
+        updLoadout.run(
+          ranged.line,
+          ranged.line_in_wargear,
+          row.datasheet_id,
+          row.unit_size,
+          row.weapon_line,
+          row.weapon_line_in_wargear
+        );
+      }
+    }
+  }
+
   // 11th Edition: Dedicated T12 / W16 / 2+ archetype so Land Raiders & T12 Heavy Tanks aren't grouped into T11
   const archCount = (db.prepare(`SELECT COUNT(*) AS c FROM target_archetypes`).get() as { c: number }).c;
   if (archCount > 0) {

@@ -1,6 +1,13 @@
 import { CombatContext, Modifiers, WeaponProfile } from '../engine/crunch';
 import { RulesConfig } from '../engine/rules';
 import {
+  getUnitBuffChips,
+  mergeUnitBuffsIntoCtx,
+  mergeUnitBuffsIntoMods,
+  UnitBuffs,
+  unitBuffsToAbilityEffects,
+} from '../engine/unitBuffs';
+import {
   ArmyList,
   DatasheetFull,
   ListAttachment,
@@ -32,6 +39,7 @@ export interface DraftListEntry {
   quantity: number;
   variantLabel?: string;
   leaderId?: string | null;
+  buffs?: UnitBuffs;
 }
 
 export interface KillPackageItem {
@@ -111,6 +119,7 @@ export interface EvaluatedListUnitRow {
   defArchetypeId: string;
   primaryRole: string;
   hasUtilityKeyword: boolean;
+  activeBuffChips: string[];
 }
 
 export interface ListCheckEvaluation {
@@ -228,6 +237,9 @@ interface SquadEvalSample {
   rangedModels: number;
   meleeModels: number;
   combinedModels: number;
+  rangedWipe: number;
+  meleeWipe: number;
+  combinedWipe: number;
   rangedPtsKilled: number;
   meleePtsKilled: number;
 }
@@ -255,6 +267,9 @@ function computeOptimalKillPackage(
 } {
   const isSingleModel = arch.models <= 1;
   const requiredGoal = isSingleModel ? arch.w : arch.models;
+  // Markov E[min(M, kills)] has an asymptotic tail slightly below M even at 98%+ wipe (e.g. 19.97 / 20).
+  // Use a 2% tail tolerance so a 98%+ wipe never forces a second full squad for 0.03 phantom leftover models.
+  const effectiveGoal = requiredGoal * 0.98;
   const targetTotalPts = Math.max(1, arch.pts_per_model * arch.models);
 
   const candidates = squads
@@ -271,11 +286,18 @@ function computeOptimalKillPackage(
           : phaseMode === 'melee'
           ? s.meleeModels
           : s.combinedModels;
+      const wipeProb =
+        phaseMode === 'ranged'
+          ? s.rangedWipe
+          : phaseMode === 'melee'
+          ? s.meleeWipe
+          : s.combinedWipe;
       const progress = isSingleModel ? dmg : models;
       return {
         ...s,
         dmg,
         models,
+        wipeProb,
         progress,
         efficiency: progress / Math.max(1, s.pts),
       };
@@ -286,16 +308,22 @@ function computeOptimalKillPackage(
   const remaining = [...candidates];
   const picked: typeof candidates = [];
   let cumProgress = 0;
+  let singleSquadCleanWipe = false;
 
-  while (remaining.length > 0 && cumProgress < requiredGoal - 1e-6) {
-    const gap = requiredGoal - cumProgress;
+  while (remaining.length > 0 && cumProgress < effectiveGoal - 1e-6) {
+    const gap = effectiveGoal - cumProgress;
     // Check if any remaining squad can finish the remaining gap on its own; if so, pick the CHEAPEST finisher!
-    const finishers = remaining.filter((c) => c.progress >= gap - 1e-6);
+    const finishers = remaining.filter(
+      (c) => c.progress >= gap - 1e-6 || (picked.length === 0 && c.wipeProb >= 0.9)
+    );
     if (finishers.length > 0) {
       finishers.sort((a, b) => a.pts - b.pts || b.progress - a.progress);
       const chosen = finishers[0];
       picked.push(chosen);
       cumProgress += chosen.progress;
+      if (picked.length === 1 && chosen.wipeProb >= 0.9) {
+        singleSquadCleanWipe = true;
+      }
       const idx = remaining.indexOf(chosen);
       if (idx >= 0) remaining.splice(idx, 1);
       break;
@@ -307,7 +335,7 @@ function computeOptimalKillPackage(
     cumProgress += next.progress;
   }
 
-  const killableInOneTurn = cumProgress >= requiredGoal - 1e-6;
+  const killableInOneTurn = singleSquadCleanWipe || cumProgress >= effectiveGoal - 1e-6;
   const committedPts = picked.reduce((s, p) => s + p.pts, 0);
   const totalWounds = picked.reduce((s, p) => s + p.dmg, 0);
   const totalModels = picked.reduce((s, p) => s + p.models, 0);
@@ -415,13 +443,22 @@ export function evaluateArmyList(
     );
     const rangedWeapons = weapons.filter((w) => !w.melee);
     const meleeWeapons = weapons.filter((w) => w.melee);
-    const bgEffects = getActiveAbilityEffects(ds, abilityMode);
+    const entryMods = mergeUnitBuffsIntoMods(mods, entry.buffs);
+    const entryCtx = mergeUnitBuffsIntoCtx(ctx, entry.buffs);
+    const entryBuffEffects = unitBuffsToAbilityEffects(entry.buffs);
+    const baseBgEffects = getActiveAbilityEffects(ds, abilityMode);
+    const bgEffects =
+      entryBuffEffects.length > 0 ? [...baseBgEffects, ...entryBuffEffects] : baseBgEffects;
 
     const leaderDs = entry.leaderId ? dsMap.get(entry.leaderId) ?? null : null;
     let leaderPts = 0;
     let leaderRanged: WeaponProfile[] = [];
     let leaderMelee: WeaponProfile[] = [];
-    const leaderEffects = leaderDs ? getActiveAbilityEffects(leaderDs, abilityMode) : [];
+    const baseLeaderEffects = leaderDs ? getActiveAbilityEffects(leaderDs, abilityMode) : [];
+    const leaderEffects =
+      leaderDs && entryBuffEffects.length > 0
+        ? [...baseLeaderEffects, ...entryBuffEffects]
+        : baseLeaderEffects;
     if (leaderDs) {
       const ldLoadout = resolveUnitLoadout(leaderDs, 'both');
       leaderPts = ldLoadout.pts;
@@ -436,8 +473,8 @@ export function evaluateArmyList(
       ds,
       archetypes,
       'ranged',
-      mods,
-      ctx,
+      entryMods,
+      entryCtx,
       rules,
       rangedWeapons,
       false,
@@ -453,8 +490,8 @@ export function evaluateArmyList(
       ds,
       archetypes,
       'melee',
-      mods,
-      ctx,
+      entryMods,
+      entryCtx,
       rules,
       meleeWeapons,
       false,
@@ -474,8 +511,8 @@ export function evaluateArmyList(
             ds,
             archetypes,
             'both',
-            mods,
-            ctx,
+            entryMods,
+            entryCtx,
             rules,
             weapons,
             false,
@@ -569,13 +606,16 @@ export function evaluateArmyList(
           rangedModels: rRes.expectedModelsKilled,
           meleeModels: mRes.expectedModelsKilled,
           combinedModels: cRes.expectedModelsKilled,
+          rangedWipe: rRes.wipeProbability,
+          meleeWipe: mRes.wipeProbability,
+          combinedWipe: cRes.wipeProbability,
           rangedPtsKilled: rRes.expectedPtsKilled,
           meleePtsKilled: mRes.expectedPtsKilled,
         });
       }
     }
 
-    // Durability (weighted across all reference meta attackers)
+    // Durability (weighted across all reference meta attackers; unit's own defensive buffs live in bgEffects/leaderEffects)
     const dur = leaderDs
       ? computeAttachedUnitDurability(
           ds,
@@ -668,6 +708,7 @@ export function evaluateArmyList(
       defArchetypeId: defArchId,
       primaryRole,
       hasUtilityKeyword: isUtility,
+      activeBuffChips: getUnitBuffChips(entry.buffs),
     });
 
     totalPts += entryTotalPts;
@@ -852,7 +893,7 @@ export function evaluateArmyList(
     },
     {
       id: 'anti_horde',
-      title: 'Anti-Horde (10× T3 / W1 / 5+)',
+      title: 'Anti-Horde (20× T3 / W1 / 5+)',
       status: hordeCheck.status,
       statusLabel: hordeCheck.statusLabel,
       metricValue: hordeCheck.metric,

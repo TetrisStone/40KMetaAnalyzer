@@ -14,9 +14,11 @@ import {
   Sparkles,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
 import { CombatContext, DEFAULT_CTX, EMPTY_MODS, Modifiers, WeaponProfile } from '../engine/crunch';
 import { RulesConfig } from '../engine/rules';
+import { countUnitBuffs, UnitBuffs } from '../engine/unitBuffs';
 import {
   AbilityMode,
   buildWeightedTargets,
@@ -37,6 +39,7 @@ import { DatasheetFull, ListUnit, LoadoutSource, TargetArchetype } from '../type
 import { AddToListPayload } from '../lib/draftListStore';
 import { getActiveModifierChips, ModifierPanel } from './ModifierPanel';
 import { SlideOverDrawer } from './SlideOverDrawer';
+import { UnitBuffModal } from './UnitBuffModal';
 
 export type RankingDirection = 'offense' | 'defense' | 'combined';
 
@@ -51,6 +54,7 @@ export interface RankingViewState {
   abilityMode: AbilityMode; // 'off' | 'passive' | 'all'
   expandAllLeaders: boolean; // faction-wide all legal Unit × Leader combinations
   selectedLeadersByUnit: Record<string, string[]>; // inline per-unit multi-select leaders
+  unitBuffsByRow: Record<string, UnitBuffs>; // inline per-unit offensive & defensive buffs
   weaponMode: WeaponModeFilter;
   unitSizeMode: UnitSizeMode;
   refAttackerId: string;
@@ -78,6 +82,7 @@ export const DEFAULT_RANKING_VIEW_STATE: RankingViewState = {
   abilityMode: 'passive',
   expandAllLeaders: false,
   selectedLeadersByUnit: {},
+  unitBuffsByRow: {},
   weaponMode: 'both',
   unitSizeMode: 'min',
   refAttackerId: 'all',
@@ -179,6 +184,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
     abilityMode,
     expandAllLeaders,
     selectedLeadersByUnit,
+    unitBuffsByRow: rawUnitBuffsByRow,
     weaponMode,
     unitSizeMode,
     refAttackerId,
@@ -192,6 +198,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
     searchQuery,
     showManualSliders,
   } = viewState;
+  const unitBuffsByRow = rawUnitBuffsByRow ?? {};
 
   const isAllFactions = activeFactionId === 'ALL';
   const isSpaceMarines = activeFactionId === 'SM';
@@ -203,7 +210,23 @@ export const RankingView: React.FC<RankingViewProps> = ({
   const [showReadingGuide, setShowReadingGuide] = useState(false);
   const [leaderPickerUnitId, setLeaderPickerUnitId] = useState<string | null>(null);
   const [leaderPickerQuery, setLeaderPickerQuery] = useState('');
+  const [buffPickerRowId, setBuffPickerRowId] = useState<string | null>(null);
   const [justAddedRowId, setJustAddedRowId] = useState<string | null>(null);
+
+  const buffedUnitsCount = useMemo(
+    () => Object.values(unitBuffsByRow).filter((b) => countUnitBuffs(b) > 0).length,
+    [unitBuffsByRow]
+  );
+
+  const handleUpdateRowBuffs = (rowId: string, next: UnitBuffs | undefined) => {
+    const copy = { ...unitBuffsByRow };
+    if (next && countUnitBuffs(next) > 0) {
+      copy[rowId] = next;
+    } else {
+      delete copy[rowId];
+    }
+    onChangeViewState({ unitBuffsByRow: copy });
+  };
 
   const dsById = useMemo(
     () => new Map(allDatasheets.map((d) => [d.id, d])),
@@ -290,7 +313,8 @@ export const RankingView: React.FC<RankingViewProps> = ({
         abilityMode,
         allDatasheets,
         selectedLeadersByUnit,
-        effectiveExpandAllLeaders
+        effectiveExpandAllLeaders,
+        unitBuffsByRow
       ),
     [
       factionDatasheets,
@@ -306,11 +330,13 @@ export const RankingView: React.FC<RankingViewProps> = ({
       allDatasheets,
       selectedLeadersByUnit,
       effectiveExpandAllLeaders,
+      unitBuffsByRow,
     ]
   );
 
   const hasActiveMods = useMemo(
     () =>
+      buffedUnitsCount > 0 ||
       mods.bs_mods.length > 0 ||
       mods.hit_mods.length > 0 ||
       mods.wound_mods.length > 0 ||
@@ -332,7 +358,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
       ctx.plunging_fire ||
       ctx.indirect_spotted ||
       ctx.target_inv_active,
-    [mods, ctx]
+    [buffedUnitsCount, mods, ctx]
   );
 
   const availableSubFactions = useMemo(() => {
@@ -853,6 +879,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
       variantLabel: row.variantLabel || undefined,
       leaderId: row.leaderId ?? null,
       displayName: row.leaderName ? `${row.name} + ${row.leaderName}` : row.name,
+      buffs: unitBuffsByRow[row.rowId],
     });
     setJustAddedRowId(row.rowId);
     window.setTimeout(() => {
@@ -1097,6 +1124,18 @@ export const RankingView: React.FC<RankingViewProps> = ({
                 {chip}
               </button>
             ))}
+            {buffedUnitsCount > 0 && (
+              <button
+                type="button"
+                onClick={() => onChangeViewState({ unitBuffsByRow: {} })}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200 hover:bg-amber-500/30 cursor-pointer"
+                title="Alle individuellen Einheiten-Buffs zurücksetzen"
+              >
+                <Zap className="w-2.5 h-2.5 text-amber-300" />
+                {buffedUnitsCount} Einheit{buffedUnitsCount > 1 ? 'en' : ''} gebufft
+                <X className="w-3 h-3" />
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -2250,8 +2289,24 @@ export const RankingView: React.FC<RankingViewProps> = ({
                             );
                           })()}
                       </div>
-                      {row.activeAbilityBadges.length > 0 && (
+                      {(row.activeAbilityBadges.length > 0 ||
+                        (row.activeUnitBuffChips && row.activeUnitBuffChips.length > 0)) && (
                         <div className="flex flex-wrap gap-1 mt-1">
+                          {(row.activeUnitBuffChips ?? []).map((chip) => (
+                            <button
+                              key={`ub-${chip}`}
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setBuffPickerRowId(row.rowId);
+                              }}
+                              title="Individuellen Einheiten-Buff bearbeiten"
+                              className="inline-flex items-center gap-0.5 text-[10px] font-mono px-1.5 py-0.2 rounded bg-cyan-500/15 border border-cyan-400/45 text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+                            >
+                              <Zap className="w-2.5 h-2.5 text-amber-300" />
+                              {chip}
+                            </button>
+                          ))}
                           {row.activeAbilityBadges.slice(0, 2).map((b, i) => (
                             <span
                               key={i}
@@ -2464,6 +2519,27 @@ export const RankingView: React.FC<RankingViewProps> = ({
 
                     <td className="py-2 px-2 text-right whitespace-nowrap">
                       <div className="inline-flex items-center justify-end gap-1.5">
+                        {(() => {
+                          const rowBuffCount = row.activeUnitBuffChips?.length ?? 0;
+                          return (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setBuffPickerRowId(row.rowId);
+                              }}
+                              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border transition-colors cursor-pointer ${
+                                rowBuffCount > 0
+                                  ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+                                  : 'bg-[#0A0F1A] border-[#253347] text-[#8C9DB5] hover:border-amber-500/50 hover:text-amber-200'
+                              }`}
+                              title="Individuelle Buffs (Oath, +1 AP, AoC, FNP usw.) nur für diese Einheit setzen"
+                            >
+                              <Zap className="w-3 h-3" />
+                              {rowBuffCount > 0 ? rowBuffCount : 'Buff'}
+                            </button>
+                          );
+                        })()}
                         {onAddToList && (
                           <button
                             type="button"
@@ -2648,6 +2724,14 @@ export const RankingView: React.FC<RankingViewProps> = ({
                     <span className="text-emerald-300/90">M{row.m}&quot;</span>
                     <span>·</span>
                     <span className="text-violet-300/90">{getTotalOc(row)} OC</span>
+                    {(row.activeUnitBuffChips ?? []).slice(0, 2).map((chip) => (
+                      <span
+                        key={`mub-${chip}`}
+                        className="font-mono text-[10px] px-1.5 py-0.2 rounded bg-cyan-500/15 border border-cyan-400/45 text-cyan-200"
+                      >
+                        ⚡ {chip}
+                      </span>
+                    ))}
                     {row.activeAbilityBadges.slice(0, 1).map((b, i) => (
                       <span
                         key={i}
@@ -2659,6 +2743,24 @@ export const RankingView: React.FC<RankingViewProps> = ({
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setBuffPickerRowId(row.rowId);
+                      }}
+                      className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded-md border cursor-pointer ${
+                        (row.activeUnitBuffChips?.length ?? 0) > 0
+                          ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+                          : 'bg-[#0A0F1A] border-[#253347] text-[#8C9DB5]'
+                      }`}
+                    >
+                      <Zap className="w-3 h-3" />
+                      {(row.activeUnitBuffChips?.length ?? 0) > 0
+                        ? row.activeUnitBuffChips!.length
+                        : 'Buff'}
+                    </button>
+
                     {!row.leaderId && row.variantId === 'base' && visibleAvailableIds.length > 0 && (
                       <button
                         type="button"
@@ -2866,6 +2968,28 @@ export const RankingView: React.FC<RankingViewProps> = ({
               </div>
             </div>
           </div>
+        );
+      })()}
+
+      {/* Per-Unit Buffs Modal */}
+      {buffPickerRowId && (() => {
+        const targetRow = rows.find((r) => r.rowId === buffPickerRowId);
+        if (!targetRow) return null;
+        const subtitleParts = [
+          `${targetRow.unitSize} Mod.`,
+          `${targetRow.pts} Pkt`,
+          targetRow.variantLabel || null,
+          targetRow.leaderName ? `+ ${targetRow.leaderName}` : null,
+        ].filter(Boolean);
+        return (
+          <UnitBuffModal
+            open={true}
+            unitName={targetRow.name}
+            unitSubtitle={subtitleParts.join(' · ')}
+            buffs={unitBuffsByRow[targetRow.rowId]}
+            onChange={(next) => handleUpdateRowBuffs(targetRow.rowId, next)}
+            onClose={() => setBuffPickerRowId(null)}
+          />
         );
       })()}
     </div>

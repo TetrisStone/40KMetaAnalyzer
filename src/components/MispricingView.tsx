@@ -1,8 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { usePersistedState } from '../lib/viewStateStore';
 import {
   CartesianGrid,
   ReferenceLine,
-  ResponsiveContainer,
   Scatter,
   ScatterChart,
   Tooltip,
@@ -16,6 +16,7 @@ import { RulesConfig } from '../engine/rules';
 import { computeMispricingAnalysis, MispricingPoint } from '../analytics/meta';
 import { AbilityMode, getDatasheetSubFaction } from '../analytics/mathhammer';
 import { AddToListPayload } from '../lib/draftListStore';
+import { ChartContainer } from './ChartContainer';
 import { CollapsibleSection } from './CollapsibleSection';
 import {
   ArmyList,
@@ -291,7 +292,10 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
   onSelectUnit,
   onAddToList,
 }) => {
-  const [yMetric, setYMetric] = useState<'usage' | 'winDelta'>('usage');
+  const [yMetric, setYMetric] = usePersistedState<'usage' | 'winDelta'>(
+    'mispricing.yMetric',
+    'usage'
+  );
   const [justAddedPointId, setJustAddedPointId] = useState<string | null>(null);
 
   const handleQuickAddPoint = (e: React.MouseEvent, pt: MispricingPoint) => {
@@ -308,22 +312,40 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
       setJustAddedPointId((prev) => (prev === pt.pointId ? null : prev));
     }, 1200);
   };
-  const [scopeAllFactions, setScopeAllFactions] = useState<boolean>(activeFactionId === 'ALL');
-  const [selectedGroups, setSelectedGroups] = useState<string[]>([]);
-  const [abilityMode, setAbilityMode] = useState<AbilityMode>('passive');
-  const [comboMode, setComboMode] = useState<ComboMode>('both');
+  const [scopeAllFactions, setScopeAllFactions] = usePersistedState<boolean>(
+    'mispricing.scopeAllFactions',
+    activeFactionId === 'ALL'
+  );
+  const [selectedGroups, setSelectedGroups] = usePersistedState<string[]>(
+    'mispricing.selectedGroups',
+    []
+  );
+  const [abilityMode, setAbilityMode] = usePersistedState<AbilityMode>(
+    'mispricing.abilityMode',
+    'passive'
+  );
+  const [comboMode, setComboMode] = usePersistedState<ComboMode>('mispricing.comboMode', 'both');
 
   // 4-Factor X-Axis Kombi weights (matching RankingView defaults)
-  const [offenseWeight, setOffenseWeight] = useState<number>(0.4);
-  const [defenseWeight, setDefenseWeight] = useState<number>(0.35);
-  const [moveWeight, setMoveWeight] = useState<number>(0.15);
-  const [ocWeight, setOcWeight] = useState<number>(0.1);
+  const [offenseWeight, setOffenseWeight] = usePersistedState<number>(
+    'mispricing.offenseWeight',
+    0.4
+  );
+  const [defenseWeight, setDefenseWeight] = usePersistedState<number>(
+    'mispricing.defenseWeight',
+    0.35
+  );
+  const [moveWeight, setMoveWeight] = usePersistedState<number>('mispricing.moveWeight', 0.15);
+  const [ocWeight, setOcWeight] = usePersistedState<number>('mispricing.ocWeight', 0.1);
 
-  // Follow top-bar faction switch automatically and reset multi-select filters
+  // Follow top-bar faction switch automatically ONLY when faction actually changes (not on mount)
+  const prevFactionRef = useRef<string>(activeFactionId);
   useEffect(() => {
+    if (prevFactionRef.current === activeFactionId) return;
+    prevFactionRef.current = activeFactionId;
     setScopeAllFactions(activeFactionId === 'ALL');
     setSelectedGroups([]);
-  }, [activeFactionId]);
+  }, [activeFactionId, setScopeAllFactions, setSelectedGroups]);
 
   const isSpaceMarinesChapterView = !scopeAllFactions && activeFactionId === 'SM';
 
@@ -902,8 +924,7 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
           </span>
         </div>
 
-        <div className="h-96">
-          <ResponsiveContainer width="100%" height="100%">
+        <ChartContainer className="h-96 w-full">
             <ScatterChart margin={{ top: 16, right: 24, bottom: 24, left: 8 }}>
               <CartesianGrid stroke="#1F2A3C" strokeDasharray="3 3" />
               <XAxis
@@ -1031,8 +1052,7 @@ export const MispricingView: React.FC<MispricingViewProps> = ({
                 />
               ))}
             </ScatterChart>
-          </ResponsiveContainer>
-        </div>
+        </ChartContainer>
       </div>
 
       {/* Top 10 Negative & Positive Residuals Tables */}

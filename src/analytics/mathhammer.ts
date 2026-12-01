@@ -13,6 +13,15 @@ import {
 import { constDist, distStats, parseDiceExpr, shiftDist } from '../engine/dice';
 import { DEFAULT_11TH_RULES, RulesConfig } from '../engine/rules';
 import {
+  getUnitBuffChips,
+  hasAnyUnitBuff,
+  hasDefensiveUnitBuff,
+  mergeUnitBuffsIntoCtx,
+  mergeUnitBuffsIntoMods,
+  UnitBuffs,
+  unitBuffsToAbilityEffects,
+} from '../engine/unitBuffs';
+import {
   AbilityEffect,
   DatasheetAbility,
   DatasheetFull,
@@ -71,6 +80,7 @@ export interface UnitRankingRow {
   leaderOc: number;
   availableLeaderIds: string[];
   activeAbilityBadges: string[];
+  activeUnitBuffChips?: string[];
   name: string;
   factionId: string;
   factionName: string;
@@ -1390,7 +1400,8 @@ export function computeFactionRankings(
   abilityMode: AbilityMode = 'passive',
   allDatasheetsForLookup?: DatasheetFull[],
   selectedLeadersByUnit?: Record<string, string[]>,
-  expandAllLeaders = false
+  expandAllLeaders = false,
+  unitBuffsByRow?: Record<string, UnitBuffs>
 ): UnitRankingRow[] {
   const rows: UnitRankingRow[] = [];
   const lookupList = allDatasheetsForLookup ?? datasheets;
@@ -1506,11 +1517,25 @@ export function computeFactionRankings(
         const hasKnownLoadout = loadout.source !== 'unknown';
 
         if (savedLeader) {
+          const savedRowId = `${ds.id}:${loadout.unitSize}:${loadout.variantId}:L:${savedLeader.id}`;
+          const savedRowBuffs = unitBuffsByRow?.[savedRowId];
+          const savedRowMods = mergeUnitBuffsIntoMods(mods, savedRowBuffs);
+          const savedRowCtx = mergeUnitBuffsIntoCtx(ctx, savedRowBuffs);
+          const savedRowBuffEffects = unitBuffsToAbilityEffects(savedRowBuffs);
+
           const lData = getLeaderData(savedLeader);
           const leaderUnitEffects = lData.effects.filter((e) => e.scope === 'unit');
           const bgUnitEffects = dsEffects.filter((e) => e.scope === 'unit');
           const bgCombinedEffects = [...dsEffects, ...leaderUnitEffects];
           const lCombinedEffects = [...lData.effects, ...bgUnitEffects];
+          const bgModEffects =
+            savedRowBuffEffects.length > 0
+              ? [...bgCombinedEffects, ...savedRowBuffEffects]
+              : bgCombinedEffects;
+          const lModEffects =
+            savedRowBuffEffects.length > 0
+              ? [...lCombinedEffects, ...savedRowBuffEffects]
+              : lCombinedEffects;
 
           let modDamage = 0;
           let modKills = 0;
@@ -1525,12 +1550,12 @@ export function computeFactionRankings(
                 loadout.weapons.length > 0 || lData.loadout.weapons.length > 0
                   ? crunchAttachedWithAbilityEffects(
                       loadout.weapons,
-                      bgCombinedEffects,
+                      bgModEffects,
                       lData.loadout.weapons,
-                      lCombinedEffects,
+                      lModEffects,
                       wt.target,
-                      mods,
-                      ctx,
+                      savedRowMods,
+                      savedRowCtx,
                       rules
                     )
                   : null;
@@ -1570,8 +1595,8 @@ export function computeFactionRankings(
             refAttackerId,
             loadout.unitSize,
             safePts,
-            dsEffects,
-            lData.effects
+            savedRowBuffEffects.length > 0 ? [...dsEffects, ...savedRowBuffEffects] : dsEffects,
+            savedRowBuffEffects.length > 0 ? [...lData.effects, ...savedRowBuffEffects] : lData.effects
           );
           const durBase = computeAttachedUnitDurability(
             ds,
@@ -1591,7 +1616,7 @@ export function computeFactionRankings(
           );
 
           rows.push({
-            rowId: `${ds.id}:${loadout.unitSize}:${loadout.variantId}:L:${savedLeader.id}`,
+            rowId: savedRowId,
             datasheetId: ds.id,
             variantId: loadout.variantId,
             variantLabel: loadout.variantLabel,
@@ -1602,6 +1627,7 @@ export function computeFactionRankings(
             leaderOc: savedLeader.models[0]?.oc ?? 1,
             availableLeaderIds,
             activeAbilityBadges: badges,
+            activeUnitBuffChips: getUnitBuffChips(savedRowBuffs),
             name: ds.name,
             factionId: ds.faction_id,
             factionName: ds.faction_name,
@@ -1654,6 +1680,15 @@ export function computeFactionRankings(
         }
 
         // Standard / Auto-variant / Custom-solo row
+        const soloRowId = `${ds.id}:${loadout.unitSize}:${loadout.variantId}`;
+        const soloRowBuffs = unitBuffsByRow?.[soloRowId];
+        const soloHasRowBuff = hasAnyUnitBuff(soloRowBuffs);
+        const soloRowMods = mergeUnitBuffsIntoMods(mods, soloRowBuffs);
+        const soloRowCtx = mergeUnitBuffsIntoCtx(ctx, soloRowBuffs);
+        const soloRowBuffEffects = unitBuffsToAbilityEffects(soloRowBuffs);
+        const soloRowModEffects =
+          soloRowBuffEffects.length > 0 ? [...dsEffects, ...soloRowBuffEffects] : dsEffects;
+
         let modDamage = 0;
         let modKills = 0;
         let modPtsKilled = 0;
@@ -1666,7 +1701,14 @@ export function computeFactionRankings(
 
         if (hasKnownLoadout && loadout.weapons.length > 0 && weightedTargets.length > 0) {
           for (const wt of weightedTargets) {
-            const resMod = crunchWithAbilityEffects(loadout.weapons, wt.target, mods, ctx, rules, dsEffects);
+            const resMod = crunchWithAbilityEffects(
+              loadout.weapons,
+              wt.target,
+              soloRowMods,
+              soloRowCtx,
+              rules,
+              soloRowModEffects
+            );
             const resBase = crunchWithAbilityEffects(
               loadout.weapons,
               wt.target,
@@ -1675,7 +1717,7 @@ export function computeFactionRankings(
               rules,
               dsEffects
             );
-            soloModResults.push(resMod);
+            soloModResults.push(soloHasRowBuff ? null : resMod);
             soloBaseResults.push(resBase);
 
             modDamage += wt.weight * resMod.expectedDamage;
@@ -1692,7 +1734,20 @@ export function computeFactionRankings(
         const effMod = modPtsKilled / safePts;
         const effBase = basePtsKilled / safePts;
 
-        const durPtsMod = baseDurMod.ptsToKill;
+        const soloDurMod = hasDefensiveUnitBuff(soloRowBuffs)
+          ? computeUnitDurability(
+              ds,
+              mods,
+              ctx,
+              rules,
+              refAttackerId,
+              loadout.unitSize,
+              undefined,
+              soloRowModEffects
+            )
+          : baseDurMod;
+
+        const durPtsMod = soloDurMod.ptsToKill;
         const durPtsBase = baseDurBase.ptsToKill;
         const durPerPtMod = durPtsMod / safePts;
         const durPerPtBase = durPtsBase / safePts;
@@ -1700,7 +1755,7 @@ export function computeFactionRankings(
         const badges = Array.from(new Set(dsEffects.map((e) => e.summary).filter(Boolean)));
 
         rows.push({
-          rowId: `${ds.id}:${loadout.unitSize}:${loadout.variantId}`,
+          rowId: soloRowId,
           datasheetId: ds.id,
           variantId: loadout.variantId,
           variantLabel: loadout.variantLabel,
@@ -1711,6 +1766,7 @@ export function computeFactionRankings(
           leaderOc: 0,
           availableLeaderIds,
           activeAbilityBadges: badges,
+          activeUnitBuffChips: getUnitBuffChips(soloRowBuffs),
           name: ds.name,
           factionId: ds.faction_id,
           factionName: ds.faction_name,
@@ -1765,10 +1821,25 @@ export function computeFactionRankings(
           for (const lid of leadersToExpandIds) {
             const leader = dsById.get(lid);
             if (!leader) continue;
+            const leaderRowId = `${ds.id}:${loadout.unitSize}:base:L:${leader.id}`;
+            const lRowBuffs = unitBuffsByRow?.[leaderRowId];
+            const lRowHasBuff = hasAnyUnitBuff(lRowBuffs);
+            const lRowMods = mergeUnitBuffsIntoMods(mods, lRowBuffs);
+            const lRowCtx = mergeUnitBuffsIntoCtx(ctx, lRowBuffs);
+            const lRowBuffEffects = unitBuffsToAbilityEffects(lRowBuffs);
+
             const lData = getLeaderData(leader);
             const leaderUnitEffects = lData.effects.filter((e) => e.scope === 'unit');
             const bgCombinedEffects = [...dsEffects, ...leaderUnitEffects];
             const lCombinedEffects = [...lData.effects, ...bgUnitEffects];
+            const bgModCombined =
+              lRowBuffEffects.length > 0
+                ? [...bgCombinedEffects, ...lRowBuffEffects]
+                : bgCombinedEffects;
+            const lModCombined =
+              lRowBuffEffects.length > 0
+                ? [...lCombinedEffects, ...lRowBuffEffects]
+                : lCombinedEffects;
 
             let lModDamage = 0;
             let lModKills = 0;
@@ -1778,7 +1849,7 @@ export function computeFactionRankings(
             let lBasePtsKilled = 0;
 
             if (hasKnownLoadout && weightedTargets.length > 0) {
-              // Fast path: if leader has NO unit-scoped offensive buffs, reuse already-computed base bodyguard offense!
+              // Fast path: if leader has NO unit-scoped offensive buffs and neither row has custom unit buffs, reuse base bodyguard offense!
               const leaderHasUnitOffBuff = leaderUnitEffects.some(
                 (e) =>
                   e.hitMod ||
@@ -1803,16 +1874,16 @@ export function computeFactionRankings(
                 let combMod: CrunchResult | null = null;
                 let combBase: CrunchResult | null = null;
 
-                if (leaderHasUnitOffBuff) {
+                if (leaderHasUnitOffBuff || lRowHasBuff || soloHasRowBuff) {
                   if (loadout.weapons.length > 0 || lData.loadout.weapons.length > 0) {
                     combMod = crunchAttachedWithAbilityEffects(
                       loadout.weapons,
-                      bgCombinedEffects,
+                      bgModCombined,
                       lData.loadout.weapons,
-                      lCombinedEffects,
+                      lModCombined,
                       wt.target,
-                      mods,
-                      ctx,
+                      lRowMods,
+                      lRowCtx,
                       rules
                     );
                     combBase = crunchAttachedWithAbilityEffects(
@@ -1878,7 +1949,7 @@ export function computeFactionRankings(
             const totalPts = loadout.pts + lData.loadout.pts;
             const safeComboPts = Math.max(1, totalPts);
 
-            // Fast path for durability: if leader has no unit-scoped defensive buffs, simply sum cached bodyguard + leader durability!
+            // Fast path for durability: if leader has no unit-scoped defensive buffs and row has no defensive unit buffs, sum cached bodyguard + leader durability!
             const leaderHasUnitDefBuff = leaderUnitEffects.some(
               (e) =>
                 e.defBsMod ||
@@ -1894,7 +1965,34 @@ export function computeFactionRankings(
 
             let comboDurPtsMod: number;
             let comboDurPtsBase: number;
-            if (leaderHasUnitDefBuff) {
+            if (hasDefensiveUnitBuff(lRowBuffs)) {
+              const attachedMod = computeAttachedUnitDurability(
+                ds,
+                leader,
+                mods,
+                ctx,
+                rules,
+                refAttackerId,
+                loadout.unitSize,
+                safeComboPts,
+                lRowBuffEffects.length > 0 ? [...dsEffects, ...lRowBuffEffects] : dsEffects,
+                lRowBuffEffects.length > 0 ? [...lData.effects, ...lRowBuffEffects] : lData.effects
+              );
+              const attachedBase = computeAttachedUnitDurability(
+                ds,
+                leader,
+                EMPTY_MODS,
+                DEFAULT_CTX,
+                rules,
+                refAttackerId,
+                loadout.unitSize,
+                safeComboPts,
+                dsEffects,
+                lData.effects
+              );
+              comboDurPtsMod = attachedMod.ptsToKill;
+              comboDurPtsBase = attachedBase.ptsToKill;
+            } else if (leaderHasUnitDefBuff) {
               const bgBoostedMod = computeUnitDurability(
                 ds,
                 mods,
@@ -1932,7 +2030,7 @@ export function computeFactionRankings(
             );
 
             rows.push({
-              rowId: `${ds.id}:${loadout.unitSize}:base:L:${leader.id}`,
+              rowId: leaderRowId,
               datasheetId: ds.id,
               variantId: `leader_${leader.id}`,
               variantLabel: `+ ${leader.name}`,
@@ -1943,6 +2041,7 @@ export function computeFactionRankings(
               leaderOc: leader.models[0]?.oc ?? 1,
               availableLeaderIds,
               activeAbilityBadges: comboBadges,
+              activeUnitBuffChips: getUnitBuffChips(lRowBuffs),
               name: ds.name,
               factionId: ds.faction_id,
               factionName: ds.faction_name,

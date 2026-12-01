@@ -920,11 +920,22 @@ export function rebuildWahapediaFromRaw(
 
             if (matches.length === 0) continue;
 
-            // Keep at most one profile per melee/ranged type for multi-profile weapons (prefer sub === '1')
+            // Keep at most one profile per melee/ranged type for multi-profile weapons
+            // Prefer "Ranged" over "Close Quarters" (Close Quarters omits Blast!), otherwise prefer sub === '1'
             const chosenByMode = new Map<number, typeof matches[number]>();
+            const isCloseQuartersProfile = (norm: string) => /-\s*close[\s-]*quarters/.test(norm);
+            const isRangedProfile = (norm: string) => /-\s*ranged$/.test(norm);
             for (const w of matches) {
               const existing = chosenByMode.get(w.melee);
-              if (!existing || (existing.sub !== '1' && w.sub === '1')) {
+              if (!existing) {
+                chosenByMode.set(w.melee, w);
+              } else if (isCloseQuartersProfile(existing.norm) && !isCloseQuartersProfile(w.norm)) {
+                chosenByMode.set(w.melee, w);
+              } else if (
+                !isCloseQuartersProfile(w.norm) &&
+                ((isRangedProfile(w.norm) && !isRangedProfile(existing.norm)) ||
+                  (!isRangedProfile(existing.norm) && existing.sub !== '1' && w.sub === '1'))
+              ) {
                 chosenByMode.set(w.melee, w);
               }
             }

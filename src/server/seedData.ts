@@ -47,7 +47,7 @@ interface SeedUnit {
 }
 
 const TARGET_ARCHETYPES = [
-  { id: 'horde_t3', label: 'T3 / W1 / 5+ Horde (10 Modelle)', t: 3, sv: 5, inv: null, w: 1, fnp: null, dr: 0, models: 10, kws: ['Infantry'], ppm: 6.5, wm: 11 },
+  { id: 'horde_t3', label: 'T3 / W1 / 5+ Horde (20 Modelle)', t: 3, sv: 5, inv: null, w: 1, fnp: null, dr: 0, models: 20, kws: ['Infantry'], ppm: 6.5, wm: 11 },
   { id: 'skirmish_t3', label: 'T3 / W1 / 4+ Skirmisher (10 Modelle)', t: 3, sv: 4, inv: null, w: 1, fnp: null, dr: 0, models: 10, kws: ['Infantry'], ppm: 9.0, wm: 8 },
   { id: 'meq_t4', label: 'T5 / W2 / 3+ Space Marines / MEQ (5 Modelle)', t: 5, sv: 3, inv: null, w: 2, fnp: null, dr: 0, models: 5, kws: ['Infantry'], ppm: 16.0, wm: 15 },
   { id: 'teq_t5', label: 'T6 / W3 / 2+ 4++ Elite Terminator (5 Modelle)', t: 6, sv: 2, inv: 4, w: 3, fnp: null, dr: 0, models: 5, kws: ['Infantry'], ppm: 36.0, wm: 13 },

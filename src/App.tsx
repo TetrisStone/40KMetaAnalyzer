@@ -42,6 +42,7 @@ import {
   loadSavedList,
   saveDraftList,
 } from './lib/draftListStore';
+import { usePersistedState } from './lib/viewStateStore';
 
 type NavTab = 'ranking' | 'unit' | 'meta' | 'mispricing' | 'listcheck' | 'datacare' | 'sources';
 
@@ -75,12 +76,19 @@ export default function App() {
   const [isStaticMode, setIsStaticMode] = useState(false);
   const [copiedReport, setCopiedReport] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<NavTab>('ranking');
+  const [activeTab, setActiveTab] = usePersistedState<NavTab>(
+    'app.activeTab',
+    'ranking',
+    (loaded, fb) => (NAV_ITEMS.some((n) => n.id === loaded) ? loaded : fb)
+  );
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const [selectedSnapshot, setSelectedSnapshot] = useState<string>('');
-  const [activeFactionId, setActiveFactionId] = useState<string>('SM');
-  const [selectedUnitId, setSelectedUnitId] = useState<string>('');
+  const [activeFactionId, setActiveFactionId] = usePersistedState<string>(
+    'app.activeFactionId',
+    'SM'
+  );
+  const [selectedUnitId, setSelectedUnitId] = usePersistedState<string>('app.selectedUnitId', '');
   const [selectedUnitSize, setSelectedUnitSize] = useState<number | undefined>(undefined);
   const [selectedUnitWeapons, setSelectedUnitWeapons] = useState<WeaponProfile[] | undefined>(
     undefined
@@ -90,17 +98,20 @@ export default function App() {
   );
   const [selectedUnitLeaderId, setSelectedUnitLeaderId] = useState<string | null>(null);
 
-  const [mods, setMods] = useState<Modifiers>({ ...EMPTY_MODS });
-  const [ctx, setCtx] = useState<CombatContext>({ ...DEFAULT_CTX });
-  const [rules, setRules] = useState<RulesConfig>({ ...DEFAULT_11TH_RULES });
-  const [rankingViewState, setRankingViewState] = useState<RankingViewState>(
+  const [mods, setMods] = usePersistedState<Modifiers>('app.mods', () => ({ ...EMPTY_MODS }));
+  const [ctx, setCtx] = usePersistedState<CombatContext>('app.ctx', () => ({ ...DEFAULT_CTX }));
+  const [rules, setRules] = usePersistedState<RulesConfig>('app.rules', () => ({
+    ...DEFAULT_11TH_RULES,
+  }));
+  const [rankingViewState, setRankingViewState] = usePersistedState<RankingViewState>(
+    'ranking.viewState',
     DEFAULT_RANKING_VIEW_STATE
   );
 
   const [draftState, setDraftState] = useState<{ factionId: string; entries: DraftListEntry[] }>(
     () => ({
-      factionId: 'SM',
-      entries: loadSavedList('SM'),
+      factionId: activeFactionId,
+      entries: loadSavedList(activeFactionId),
     })
   );
   const [listToast, setListToast] = useState<{ label: string; totalPts: number } | null>(null);
@@ -201,8 +212,9 @@ export default function App() {
       setData(payload);
       setSelectedSnapshot(payload.activeSnapshot);
 
-      // Ensure activeFactionId exists in loaded snapshot
+      // Ensure activeFactionId exists in loaded snapshot (keep 'ALL' valid)
       if (
+        activeFactionId !== 'ALL' &&
         payload.factions.length > 0 &&
         !payload.factions.some((f: { id: string }) => f.id === activeFactionId)
       ) {

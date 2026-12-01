@@ -1,14 +1,15 @@
 import React, { useMemo, useState, useEffect } from 'react';
+import { usePersistedState } from '../lib/viewStateStore';
 import {
   Bar,
   BarChart,
   CartesianGrid,
   Cell,
-  ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
+import { ChartContainer } from './ChartContainer';
 import {
   ArrowDown,
   ArrowLeft,
@@ -96,11 +97,25 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
   isStaticMode = false,
   onAddToList,
 }) => {
-  const [weaponMode, setWeaponMode] = useState<WeaponModeFilter>('both');
+  const [weaponMode, setWeaponMode] = usePersistedState<WeaponModeFilter>(
+    'unitdetail.weaponMode',
+    'both'
+  );
   const [justAdded, setJustAdded] = useState(false);
-  const [targetType, setTargetType] = useState<'archetype' | 'datasheet'>('archetype');
-  const [selectedArchId, setSelectedArchId] = useState<string>(archetypes[2]?.id ?? archetypes[0]?.id ?? '');
-  const [selectedTargetDsId, setSelectedTargetDsId] = useState<string>(allDatasheets[0]?.id ?? '');
+  const [targetType, setTargetType] = usePersistedState<'archetype' | 'datasheet'>(
+    'unitdetail.targetType',
+    'archetype'
+  );
+  const [selectedArchId, setSelectedArchId] = usePersistedState<string>(
+    'unitdetail.selectedArchId',
+    () => archetypes[2]?.id ?? archetypes[0]?.id ?? '',
+    (loaded, fb) => (archetypes.some((a) => a.id === loaded) ? loaded : fb)
+  );
+  const [selectedTargetDsId, setSelectedTargetDsId] = usePersistedState<string>(
+    'unitdetail.selectedTargetDsId',
+    () => allDatasheets[0]?.id ?? '',
+    (loaded, fb) => (allDatasheets.some((d) => d.id === loaded) ? loaded : fb)
+  );
 
   const validCosts = useMemo(
     () => [...datasheet.costs].filter((c) => c.pts > 0).sort((a, b) => a.models - b.models),
@@ -1511,8 +1526,7 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
             <h3 className="text-sm font-semibold text-[#E6EDF5] mb-3">
               Angriffskette: Attacken → Treffer → Wunden → Nicht gerettet → Schaden → Kills
             </h3>
-            <div className="h-48">
-              <ResponsiveContainer width="100%" height="100%">
+            <ChartContainer className="h-48 w-full">
                 <BarChart data={funnelData} margin={{ top: 8, right: 16, left: 0, bottom: 4 }}>
                   <CartesianGrid stroke="#1F2A3C" strokeDasharray="3 3" vertical={false} />
                   <XAxis dataKey="step" stroke="#8C9DB5" tick={{ fontSize: 11 }} />
@@ -1531,8 +1545,7 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
                     ))}
                   </Bar>
                 </BarChart>
-              </ResponsiveContainer>
-            </div>
+            </ChartContainer>
           </div>
 
           {/* Kill Distribution P(models_killed = k) */}
@@ -1540,8 +1553,7 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
             <h3 className="text-sm font-semibold text-[#E6EDF5] mb-3">
               Exakte Verteilung der getöteten Modelle P(Kills = k)
             </h3>
-            <div className="h-48">
-              <ResponsiveContainer width="100%" height="100%">
+            <ChartContainer className="h-48 w-full">
                 <BarChart data={killDistData} margin={{ top: 8, right: 16, left: 0, bottom: 4 }}>
                   <CartesianGrid stroke="#1F2A3C" strokeDasharray="3 3" vertical={false} />
                   <XAxis dataKey="kills" stroke="#8C9DB5" tick={{ fontSize: 11 }} />
@@ -1560,8 +1572,7 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
                   />
                   <Bar dataKey="probPct" fill="#F59E0B" radius={[4, 4, 0, 0]} />
                 </BarChart>
-              </ResponsiveContainer>
-            </div>
+            </ChartContainer>
           </div>
         </div>
       </div>

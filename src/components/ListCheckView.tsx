@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowRight,
   Check,
   ChevronDown,
   Copy,
@@ -10,6 +11,8 @@ import {
   SlidersHorizontal,
   Trash2,
   UserPlus,
+  X,
+  Zap,
 } from 'lucide-react';
 import {
   Bar,
@@ -17,7 +20,6 @@ import {
   CartesianGrid,
   Cell,
   ReferenceLine,
-  ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
@@ -45,7 +47,19 @@ import {
   evaluateArmyList,
   ListCheckPhaseMode,
 } from '../analytics/listCheck';
+import {
+  ADVISOR_ROLES,
+  AdvisorRoleId,
+  buildCatalogAdvisorIndex,
+  getRoleRecommendations,
+  mapPillarToAdvisorRole,
+} from '../analytics/listAdvisor';
+import { usePersistedState } from '../lib/viewStateStore';
+import { matchUnitSearch } from '../lib/unitSearch';
+import { countUnitBuffs, getUnitBuffChips } from '../engine/unitBuffs';
+import { ChartContainer } from './ChartContainer';
 import { CollapsibleSection } from './CollapsibleSection';
+import { UnitBuffModal } from './UnitBuffModal';
 
 interface ListCheckViewProps {
   activeFactionId: string;
@@ -93,27 +107,65 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
   onSelectUnit,
 }) => {
   const setEntries = onChangeEntries;
-  const [ptsLimit, setPtsLimit] = useState<number>(2000);
-  const [abilityMode, setAbilityMode] = useState<AbilityMode>('passive');
-  const [phaseMode, setPhaseMode] = useState<ListCheckPhaseMode>('both');
-  const [showOptionsBar, setShowOptionsBar] = useState(false);
-  const [mobileView, setMobileView] = useState<'builder' | 'analysis'>('builder');
-  const [search, setSearch] = useState<string>('');
+  const [ptsLimit, setPtsLimit] = usePersistedState<number>('listcheck.ptsLimit', 2000);
+  const [abilityMode, setAbilityMode] = usePersistedState<AbilityMode>(
+    'listcheck.abilityMode',
+    'passive'
+  );
+  const [phaseMode, setPhaseMode] = usePersistedState<ListCheckPhaseMode>(
+    'listcheck.phaseMode',
+    'both'
+  );
+  const [showOptionsBar, setShowOptionsBar] = usePersistedState<boolean>(
+    'listcheck.showOptionsBar',
+    false
+  );
+  const [mobileView, setMobileView] = usePersistedState<'builder' | 'analysis'>(
+    'listcheck.mobileView',
+    'builder'
+  );
+  const [search, setSearch] = usePersistedState<string>('listcheck.search', '');
+  const [advisorRole, setAdvisorRole] = usePersistedState<AdvisorRoleId>(
+    'listcheck.advisorRole',
+    () => (activeFactionId === 'ALL' ? 'all' : 'gap')
+  );
+  const [onlyFitsBudget, setOnlyFitsBudget] = usePersistedState<boolean>(
+    'listcheck.onlyFitsBudget',
+    false
+  );
+  const [onlyTopRecs, setOnlyTopRecs] = usePersistedState<boolean>(
+    'listcheck.onlyTopRecs',
+    false
+  );
+  const advisorSectionRef = useRef<HTMLDivElement | null>(null);
   const [expandedRosterUids, setExpandedRosterUids] = useState<Set<string>>(() => new Set());
-  const [detailTab, setDetailTab] = useState<'archetypes' | 'defense' | 'units'>('archetypes');
-  const [selectedChapter, setSelectedChapter] = useState<string>(() => {
-    if (activeFactionId === 'SM' && initialSubFactions && initialSubFactions.length > 0) {
-      const nonCore = initialSubFactions.find((sf) => sf !== 'Adeptus Astartes');
-      return nonCore ?? 'Adeptus Astartes';
+  const [detailTab, setDetailTab] = usePersistedState<'archetypes' | 'defense' | 'units'>(
+    'listcheck.detailTab',
+    'archetypes'
+  );
+  const [selectedChapter, setSelectedChapter] = usePersistedState<string>(
+    'listcheck.selectedChapter',
+    () => {
+      if (activeFactionId === 'SM' && initialSubFactions && initialSubFactions.length > 0) {
+        const nonCore = initialSubFactions.find((sf) => sf !== 'Adeptus Astartes');
+        return nonCore ?? 'Adeptus Astartes';
+      }
+      return 'ALL';
     }
-    return 'ALL';
-  });
+  );
   const [copiedList, setCopiedList] = useState(false);
+  const [buffPickerEntryUid, setBuffPickerEntryUid] = useState<string | null>(null);
 
+  const prevFactionRef = useRef<string>(activeFactionId);
   useEffect(() => {
+    if (prevFactionRef.current === activeFactionId) return;
+    prevFactionRef.current = activeFactionId;
     setSearch('');
     setExpandedRosterUids(new Set());
-  }, [activeFactionId]);
+    setAdvisorRole(activeFactionId === 'ALL' ? 'all' : 'gap');
+    setOnlyFitsBudget(false);
+    setOnlyTopRecs(false);
+  }, [activeFactionId, setSearch, setAdvisorRole, setOnlyFitsBudget, setOnlyTopRecs]);
 
   const toggleRosterExpand = (uid: string) => {
     setExpandedRosterUids((prev) => {
@@ -142,20 +194,43 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
     return ['Adeptus Astartes', selectedChapter];
   }, [activeFactionId, selectedChapter]);
 
-  const catalogDatasheets = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return factionDatasheets
-      .filter((ds) => {
-        if (allowedSubFactions) {
-          const sf = getDatasheetSubFaction(ds);
-          if (!allowedSubFactions.includes(sf)) return false;
-        }
-        if (!q) return true;
-        if (ds.name.toLowerCase().includes(q)) return true;
-        return ds.keywords.some((k) => k.toLowerCase().includes(q));
-      })
-      .sort((a, b) => a.name.localeCompare(b.name));
+  const catalogMatchResults = useMemo(() => {
+    const q = search.trim();
+    const list: Array<{
+      ds: DatasheetFull;
+      score: number;
+      matchedByKeywordOnly: boolean;
+      passesChapter: boolean;
+    }> = [];
+    for (const ds of factionDatasheets) {
+      const m = matchUnitSearch(q, ds.name, ds.keywords);
+      if (!m.matched) continue;
+      const passesChapter = !allowedSubFactions
+        ? true
+        : allowedSubFactions.includes(getDatasheetSubFaction(ds));
+      list.push({
+        ds,
+        score: m.score,
+        matchedByKeywordOnly: m.matchedByKeywordOnly,
+        passesChapter,
+      });
+    }
+    list.sort((a, b) => {
+      if (q && b.score !== a.score) return b.score - a.score;
+      return a.ds.name.localeCompare(b.ds.name);
+    });
+    return list;
   }, [factionDatasheets, allowedSubFactions, search]);
+
+  const catalogDatasheets = useMemo(
+    () => catalogMatchResults.filter((r) => r.passesChapter),
+    [catalogMatchResults]
+  );
+
+  const hiddenByChapterMatches = useMemo(
+    () => catalogMatchResults.filter((r) => !r.passesChapter),
+    [catalogMatchResults]
+  );
 
   const templates = useMemo(
     () =>
@@ -209,9 +284,107 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
     ]
   );
 
-  const handleAddUnit = (ds: DatasheetFull) => {
+  const remainingPts = Math.max(0, ptsLimit - evaluation.totalPts);
+  const activeBudgetCap =
+    onlyFitsBudget && remainingPts > 0 && remainingPts < ptsLimit ? remainingPts : undefined;
+
+  // Memoized faction catalog advisor snapshots (built only when a role recommendation tab is active)
+  const advisorIndex = useMemo(() => {
+    if (advisorRole === 'all') return [];
+    return buildCatalogAdvisorIndex(
+      activeFactionId,
+      factionDatasheets,
+      allDatasheets,
+      archetypes,
+      lists,
+      listUnits,
+      allowedSubFactions,
+      abilityMode,
+      phaseMode,
+      mods,
+      ctx,
+      rules
+    );
+  }, [
+    advisorRole,
+    activeFactionId,
+    factionDatasheets,
+    allDatasheets,
+    archetypes,
+    lists,
+    listUnits,
+    allowedSubFactions,
+    abilityMode,
+    phaseMode,
+    mods,
+    ctx,
+    rules,
+  ]);
+
+  const roleRecommendations = useMemo(() => {
+    if (advisorRole === 'all') return [];
+    const q = search.trim();
+    const raw = getRoleRecommendations(
+      advisorIndex,
+      advisorRole,
+      evaluation,
+      entries,
+      activeBudgetCap
+    );
+    const searched = q
+      ? raw
+          .map((r) => ({
+            rec: r,
+            m: matchUnitSearch(q, r.datasheet.name, r.datasheet.keywords, r.reasons),
+          }))
+          .filter((x) => x.m.matched)
+          .sort((a, b) => b.m.score - a.m.score || b.rec.score - a.rec.score)
+          .map((x) => x.rec)
+      : raw;
+    if (!onlyTopRecs) return searched;
+    const tops = searched.filter((r) => r.tier === 'top' || r.tier === 'strong');
+    return tops.length > 0 ? tops.slice(0, 12) : searched.slice(0, 8);
+  }, [advisorRole, advisorIndex, evaluation, entries, activeBudgetCap, search, onlyTopRecs]);
+
+  const filteredCatalogDatasheets = useMemo(() => {
+    if (activeBudgetCap === undefined) return catalogDatasheets;
+    return catalogDatasheets.filter((r) => getDatasheetBasePts(r.ds) <= activeBudgetCap);
+  }, [catalogDatasheets, activeBudgetCap]);
+
+  const hiddenByBudgetMatches = useMemo(() => {
+    if (activeBudgetCap === undefined) return [];
+    return catalogDatasheets.filter((r) => getDatasheetBasePts(r.ds) > activeBudgetCap);
+  }, [catalogDatasheets, activeBudgetCap]);
+
+  const entryCountByDsId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const e of entries) {
+      map.set(e.datasheetId, (map.get(e.datasheetId) ?? 0) + e.quantity);
+    }
+    return map;
+  }, [entries]);
+
+  const activeRoleMeta =
+    ADVISOR_ROLES.find((r) => r.id === advisorRole) ?? ADVISOR_ROLES[0];
+
+  const handleJumpToPillarRole = (
+    pillarId: (typeof evaluation.pillars)[number]['id']
+  ) => {
+    const targetRole = mapPillarToAdvisorRole(pillarId);
+    setAdvisorRole(targetRole);
+    setSearch('');
+    setMobileView('builder');
+    window.setTimeout(() => {
+      advisorSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 60);
+  };
+
+  const handleAddUnit = (ds: DatasheetFull, preferredSize?: number) => {
     const validCosts = [...ds.costs].filter((c) => c.pts > 0).sort((a, b) => a.models - b.models);
-    const defaultSize = validCosts[0]?.models ?? ds.costs[0]?.models ?? 1;
+    const defaultSize =
+      preferredSize && validCosts.some((c) => c.models === preferredSize)
+        ? preferredSize
+        : validCosts[0]?.models ?? ds.costs[0]?.models ?? 1;
     setEntries((prev) => {
       const existingIdx = prev.findIndex(
         (e) =>
@@ -278,8 +451,9 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
       const qtyStr = u.quantity > 1 ? `${u.quantity}× ` : '';
       const ldStr = u.leaderName ? ` + ${u.leaderName}` : '';
       const varStr = u.variantLabel !== 'Standard' ? ` [${u.variantLabel}]` : '';
+      const buffStr = u.activeBuffChips.length > 0 ? ` {Buffs: ${u.activeBuffChips.join(', ')}}` : '';
       lines.push(
-        `- ${qtyStr}${u.name} (${u.unitSize} Mod.)${varStr}${ldStr} — ${u.totalPts} Pkt (${u.primaryRole})`
+        `- ${qtyStr}${u.name} (${u.unitSize} Mod.)${varStr}${ldStr}${buffStr} — ${u.totalPts} Pkt (${u.primaryRole})`
       );
     }
     lines.push('');
@@ -384,6 +558,9 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
               <span className="hidden sm:inline text-[11px] font-mono text-[#8C9DB5]">
                 · {phaseMode === 'both' ? 'FK+NK' : phaseMode === 'ranged' ? 'FK' : 'NK'} ·{' '}
                 {abilityMode === 'off' ? 'Ab: Aus' : abilityMode === 'passive' ? 'Ab: Aktiv' : 'Ab: Alle'}
+                {activeFactionId === 'SM' && selectedChapter !== 'ALL'
+                  ? ` · ${selectedChapter === 'Adeptus Astartes' ? 'Nur Codex' : selectedChapter}`
+                  : ''}
               </span>
               <ChevronDown
                 className={`w-3.5 h-3.5 text-[#8C9DB5] transition-transform ${
@@ -672,6 +849,26 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                             {((evalRow?.metaEfficiency ?? 0) * 100).toFixed(0)} % · Haltb.{' '}
                             {(evalRow?.durabilityPerPt ?? 0).toFixed(1)}×
                           </div>
+                          {(() => {
+                            const entryChips = getUnitBuffChips(entry.buffs);
+                            if (entryChips.length === 0) return null;
+                            return (
+                              <div className="flex flex-wrap gap-1 mt-1">
+                                {entryChips.map((chip) => (
+                                  <button
+                                    key={chip}
+                                    type="button"
+                                    onClick={() => setBuffPickerEntryUid(entry.uid)}
+                                    title="Einheiten-Buffs bearbeiten"
+                                    className="inline-flex items-center gap-0.5 text-[10px] font-mono px-1.5 py-0.2 rounded bg-cyan-500/15 border border-cyan-400/45 text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+                                  >
+                                    <Zap className="w-2.5 h-2.5 text-amber-300" />
+                                    {chip}
+                                  </button>
+                                ))}
+                              </div>
+                            );
+                          })()}
                         </div>
 
                         <div className="flex items-center gap-1.5 shrink-0">
@@ -709,19 +906,44 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                             {evalRow?.totalPts ?? 0} P
                           </div>
 
+                          {(() => {
+                            const bCount = countUnitBuffs(entry.buffs);
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => setBuffPickerEntryUid(entry.uid)}
+                                title="Buffs (Oath, +1 AP, AoC, FNP usw.) nur für diese Einheit setzen"
+                                className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border transition-colors cursor-pointer whitespace-nowrap ${
+                                  bCount > 0
+                                    ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+                                    : 'bg-[#0B111B] border-[#253347] text-[#CBD5E1] hover:border-amber-500/50 hover:text-amber-200'
+                                }`}
+                              >
+                                <Zap className="w-3 h-3" />
+                                <span className="hidden sm:inline">
+                                  {bCount > 0 ? bCount : 'Buff'}
+                                </span>
+                                {bCount > 0 && <span className="sm:hidden">{bCount}</span>}
+                              </button>
+                            );
+                          })()}
+
                           {hasCustomOptions && (
                             <button
                               type="button"
                               onClick={() => toggleRosterExpand(entry.uid)}
                               aria-expanded={isExpanded}
                               title="Truppgröße, Bewaffnung oder Leader anpassen"
-                              className={`inline-flex items-center gap-0.5 px-1.5 py-1 text-[10px] rounded border transition-colors cursor-pointer ${
+                              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border transition-colors cursor-pointer whitespace-nowrap ${
                                 isExpanded
                                   ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
-                                  : 'bg-[#0B111B] border-[#253347] text-[#8C9DB5] hover:text-[#E6EDF5]'
+                                  : 'bg-[#0B111B] border-[#253347] text-[#CBD5E1] hover:border-amber-500/50 hover:text-amber-200'
                               }`}
                             >
                               <SlidersHorizontal className="w-3 h-3" />
+                              <span className="hidden sm:inline">
+                                {variants.length > 1 ? 'Waffen' : 'Optionen'}
+                              </span>
                               <ChevronDown
                                 className={`w-3 h-3 transition-transform ${
                                   isExpanded ? 'rotate-180' : ''
@@ -741,69 +963,88 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                         </div>
                       </div>
 
-                      {isExpanded && hasCustomOptions && (
-                        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#1A2434]">
-                          {validSizes.length > 1 && (
-                            <select
-                              value={entry.unitSize}
-                              onChange={(e) =>
-                                handleUpdateEntry(entry.uid, {
-                                  unitSize: Number(e.target.value),
-                                  variantLabel: undefined,
-                                })
-                              }
-                              aria-label="Truppgröße"
-                              className="bg-[#0B111B] border border-[#253347] rounded px-2 py-1 text-[11px] font-mono text-[#CBD5E1] focus:outline-none focus:border-amber-500"
-                            >
-                              {validSizes.map((c) => (
-                                <option key={c.models} value={c.models}>
-                                  {c.models} Mod. ({c.pts} Pkt)
-                                </option>
-                              ))}
-                            </select>
-                          )}
+                      {isExpanded && hasCustomOptions && (() => {
+                        const activeVariant =
+                          (entry.variantLabel
+                            ? variants.find((v) => v.variantLabel === entry.variantLabel)
+                            : undefined) ?? variants[0];
+                        return (
+                          <div className="space-y-2 pt-2 border-t border-[#1A2434]">
+                            <div className="flex flex-wrap items-center gap-2">
+                              {validSizes.length > 1 && (
+                                <select
+                                  value={entry.unitSize}
+                                  onChange={(e) =>
+                                    handleUpdateEntry(entry.uid, {
+                                      unitSize: Number(e.target.value),
+                                      variantLabel: undefined,
+                                    })
+                                  }
+                                  aria-label="Truppgröße"
+                                  className="bg-[#0B111B] border border-[#253347] rounded px-2 py-1 text-[11px] font-mono text-[#CBD5E1] focus:outline-none focus:border-amber-500"
+                                >
+                                  {validSizes.map((c) => (
+                                    <option key={c.models} value={c.models}>
+                                      {c.models} Mod. ({c.pts} Pkt)
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
 
-                          {variants.length > 1 && (
-                            <select
-                              value={entry.variantLabel ?? variants[0].variantLabel}
-                              onChange={(e) =>
-                                handleUpdateEntry(entry.uid, { variantLabel: e.target.value })
-                              }
-                              aria-label="Waffenvariante"
-                              className="bg-[#0B111B] border border-[#253347] rounded px-2 py-1 text-[11px] text-[#CBD5E1] max-w-[190px] focus:outline-none focus:border-amber-500"
-                            >
-                              {variants.map((v) => (
-                                <option key={v.variantId} value={v.variantLabel}>
-                                  {v.variantLabel} ({v.pts} Pkt)
-                                </option>
-                              ))}
-                            </select>
-                          )}
+                              {variants.length > 1 && (
+                                <select
+                                  value={entry.variantLabel ?? variants[0].variantLabel}
+                                  onChange={(e) =>
+                                    handleUpdateEntry(entry.uid, {
+                                      variantLabel: e.target.value || undefined,
+                                    })
+                                  }
+                                  aria-label="Waffenvariante"
+                                  className="bg-[#0B111B] border border-[#253347] rounded px-2 py-1 text-[11px] text-[#CBD5E1] max-w-[270px] focus:outline-none focus:border-amber-500"
+                                >
+                                  {variants.map((v) => (
+                                    <option key={v.variantId} value={v.variantLabel}>
+                                      {v.variantLabel || 'Standard-Bewaffnung'} ({v.pts} Pkt)
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
 
-                          {eligibleLeaders.length > 0 && (
-                            <div className="flex items-center gap-1 min-w-0">
-                              <UserPlus className="w-3 h-3 text-amber-400/80 shrink-0" />
-                              <select
-                                value={entry.leaderId ?? ''}
-                                onChange={(e) =>
-                                  handleUpdateEntry(entry.uid, {
-                                    leaderId: e.target.value || null,
-                                  })
-                                }
-                                aria-label="Leader anhängen"
-                                className="bg-[#0B111B] border border-[#253347] rounded px-2 py-1 text-[11px] text-[#CBD5E1] max-w-[200px] focus:outline-none focus:border-amber-500"
-                              >
-                                <option value="">Kein Leader</option>
-                                {eligibleLeaders.map((ld) => (
-                                  <option key={ld.id} value={ld.id}>
-                                    + {ld.name} ({getDatasheetBasePts(ld)} Pkt)
-                                  </option>
-                                ))}
-                              </select>
+                              {eligibleLeaders.length > 0 && (
+                                <div className="flex items-center gap-1 min-w-0">
+                                  <UserPlus className="w-3 h-3 text-amber-400/80 shrink-0" />
+                                  <select
+                                    value={entry.leaderId ?? ''}
+                                    onChange={(e) =>
+                                      handleUpdateEntry(entry.uid, {
+                                        leaderId: e.target.value || null,
+                                      })
+                                    }
+                                    aria-label="Leader anhängen"
+                                    className="bg-[#0B111B] border border-[#253347] rounded px-2 py-1 text-[11px] text-[#CBD5E1] max-w-[200px] focus:outline-none focus:border-amber-500"
+                                  >
+                                    <option value="">Kein Leader</option>
+                                    {eligibleLeaders.map((ld) => (
+                                      <option key={ld.id} value={ld.id}>
+                                        + {ld.name} ({getDatasheetBasePts(ld)} Pkt)
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              )}
                             </div>
-                          )}
-                        </div>
-                      )}
+
+                            {activeVariant && activeVariant.weapons.length > 0 && (
+                              <div className="text-[10px] text-[#8C9DB5] leading-snug">
+                                <span className="text-[#6E8099]">Aktiv:</span>{' '}
+                                {activeVariant.weapons
+                                  .map((w) => `${w.count > 1 ? `${w.count}× ` : ''}${w.name}`)
+                                  .join(' · ')}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   );
                 })}
@@ -811,59 +1052,424 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
             )}
           </div>
 
-          {/* Searchable Faction Unit Catalog */}
-          <CollapsibleSection
-            title="Einheit hinzufügen"
-            badge={`${catalogDatasheets.length} verfügbar`}
-            badgeTone="neutral"
-            defaultOpen={true}
-            noPadding
-          >
-            <div className="px-4 py-2.5 border-b border-[#1E2B3E]">
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-[#6E8099] absolute left-2.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Einheit oder Keyword suchen (z. B. Deathwing, Melta, Vehicle)…"
-                  className="w-full bg-[#0A0F1A] border border-[#253347] rounded-lg pl-8 pr-3 py-1.5 text-xs text-[#E6EDF5] placeholder-[#54647B] focus:outline-none focus:border-amber-500"
-                />
-              </div>
-            </div>
+          {/* Role-Guided Recommendations & Faction Unit Catalog */}
+          <div ref={advisorSectionRef}>
+            <CollapsibleSection
+              title="Einheiten-Berater & Katalog"
+              subtitle={
+                advisorRole === 'all'
+                  ? 'Gesamtkatalog alphabetisch – wähle oben eine Rolle für gezielte Empfehlungen'
+                  : activeRoleMeta.description
+              }
+              badge={
+                advisorRole === 'all'
+                  ? `${filteredCatalogDatasheets.length} Einheiten`
+                  : `${roleRecommendations.length} Empfehlungen`
+              }
+              badgeTone={advisorRole === 'all' ? 'neutral' : 'amber'}
+              defaultOpen={true}
+              noPadding
+            >
+              {/* Role Filter Bar */}
+              <div className="px-4 pt-3 pb-2.5 border-b border-[#1E2B3E] space-y-2.5">
+                <div className="flex flex-wrap gap-1">
+                  {ADVISOR_ROLES.map((role) => {
+                    const isActive = advisorRole === role.id;
+                    return (
+                      <button
+                        key={role.id}
+                        type="button"
+                        onClick={() => setAdvisorRole(role.id)}
+                        title={role.description}
+                        className={`px-2.5 py-1 text-[11px] font-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                          isActive
+                            ? 'bg-amber-500 border-amber-500 text-[#0A0F1A] font-semibold'
+                            : 'bg-[#0A0F1A] border-[#253347] text-[#94A3B8] hover:text-[#E6EDF5] hover:border-[#3B4E6B]'
+                        }`}
+                      >
+                        {role.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
 
-            <div className="divide-y divide-[#1A2434] max-h-[340px] overflow-y-auto">
-              {catalogDatasheets.map((ds) => {
-                const basePts = getDatasheetBasePts(ds);
-                const m = ds.models[0];
-                const sf = ds.faction_id === 'SM' ? getDatasheetSubFaction(ds) : ds.faction_id;
-                return (
-                  <div
-                    key={ds.id}
-                    className="px-4 py-2 flex items-center justify-between gap-2 hover:bg-[#151F31] transition-colors"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-[#E6EDF5] truncate">{ds.name}</div>
-                      <div className="text-[11px] text-[#8C9DB5] font-mono tabular-nums">
-                        {sf} · {basePts} Pkt
-                        {m
-                          ? ` · M${m.m}" T${m.t} ${m.sv}+${m.inv ? `/${m.inv}++` : ''} W${m.w}`
-                          : ''}
-                      </div>
-                    </div>
+                {/* Role criteria hint + Search + Budget/Top filters */}
+                {advisorRole !== 'all' && (
+                  <div className="text-[11px] text-[#8C9DB5] leading-snug">
+                    <span className="text-[#CBD5E1] font-medium">{activeRoleMeta.label}:</span>{' '}
+                    {activeRoleMeta.criteriaHint}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative flex-1 min-w-[180px]">
+                    <Search className="w-3.5 h-3.5 text-[#6E8099] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      placeholder="Einheit, Keyword oder Grund suchen…"
+                      className="w-full bg-[#0A0F1A] border border-[#253347] rounded-lg pl-8 pr-7 py-1.5 text-xs text-[#E6EDF5] placeholder-[#54647B] focus:outline-none focus:border-amber-500"
+                    />
+                    {search && (
+                      <button
+                        type="button"
+                        onClick={() => setSearch('')}
+                        aria-label="Suche leeren"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-[#6E8099] hover:text-[#E6EDF5] cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  {activeFactionId === 'SM' && smChapters.length > 0 && (
+                    <select
+                      value={selectedChapter}
+                      onChange={(e) => setSelectedChapter(e.target.value)}
+                      aria-label="Space Marines Orden"
+                      title="Space Marines Orden filtern"
+                      className={`rounded-lg px-2 py-1.5 text-[11px] border focus:outline-none focus:border-amber-500 max-w-[165px] ${
+                        selectedChapter !== 'ALL'
+                          ? 'bg-sky-500/15 border-sky-500/50 text-sky-200 font-medium'
+                          : 'bg-[#0A0F1A] border-[#253347] text-[#CBD5E1]'
+                      }`}
+                    >
+                      <option value="ALL">Alle SM-Orden</option>
+                      <option value="Adeptus Astartes">Nur Codex (SM)</option>
+                      {smChapters.map((ch) => (
+                        <option key={ch} value={ch}>
+                          {ch}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  {remainingPts > 0 && remainingPts < ptsLimit && (
                     <button
                       type="button"
-                      onClick={() => handleAddUnit(ds)}
-                      className="flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md bg-[#0A0F1A] border border-[#253347] text-amber-300 hover:bg-amber-500 hover:text-[#0A0F1A] hover:border-amber-500 transition-colors cursor-pointer shrink-0"
+                      onClick={() => setOnlyFitsBudget((v) => !v)}
+                      className={`px-2.5 py-1.5 text-[11px] font-mono tabular-nums rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                        onlyFitsBudget
+                          ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300 font-medium'
+                          : 'bg-[#0A0F1A] border-[#253347] text-[#94A3B8] hover:text-[#E6EDF5]'
+                      }`}
                     >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Hinzu</span>
+                      ≤ {remainingPts} Pkt frei
                     </button>
-                  </div>
-                );
-              })}
-            </div>
-          </CollapsibleSection>
+                  )}
+
+                  {advisorRole !== 'all' && (
+                    <button
+                      type="button"
+                      onClick={() => setOnlyTopRecs((v) => !v)}
+                      className={`px-2.5 py-1.5 text-[11px] font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                        onlyTopRecs
+                          ? 'bg-amber-500/15 border-amber-500/50 text-amber-200'
+                          : 'bg-[#0A0F1A] border-[#253347] text-[#94A3B8] hover:text-[#E6EDF5]'
+                      }`}
+                    >
+                      Nur Top-Picks
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Recommendation List vs Alphabetical Catalog */}
+              {advisorRole !== 'all' ? (
+                <div className="divide-y divide-[#1A2434] max-h-[460px] overflow-y-auto">
+                  {roleRecommendations.length === 0 ? (
+                    <div className="px-4 py-8 text-center space-y-2.5">
+                      <div className="text-xs text-[#CBD5E1] font-medium">
+                        Keine passenden Einheiten für die aktuellen Filter gefunden.
+                      </div>
+                      <p className="text-[11px] text-[#6E8099]">
+                        {activeBudgetCap !== undefined
+                          ? `Mit dem Budget-Limit (≤ ${activeBudgetCap} Pkt) erfüllt keine Einheit die strengen Kriterien für „${activeRoleMeta.label}“.`
+                          : `In der aktuellen Auswahl erfüllt keine Einheit die Kriterien für „${activeRoleMeta.label}“.`}
+                      </p>
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        {search.trim() && catalogMatchResults.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAdvisorRole('all');
+                              if (filteredCatalogDatasheets.length === 0) {
+                                if (hiddenByChapterMatches.length > 0) setSelectedChapter('ALL');
+                                if (hiddenByBudgetMatches.length > 0) setOnlyFitsBudget(false);
+                              }
+                            }}
+                            className="inline-flex items-center px-3 py-1.5 text-xs font-medium rounded-md border border-amber-500/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25 cursor-pointer"
+                          >
+                            In „Alle“ anzeigen ({catalogMatchResults.length} Treffer)
+                          </button>
+                        )}
+                        {(onlyFitsBudget || onlyTopRecs || search || selectedChapter !== 'ALL') && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOnlyFitsBudget(false);
+                              setOnlyTopRecs(false);
+                              setSearch('');
+                              setSelectedChapter('ALL');
+                            }}
+                            className="inline-flex items-center px-3 py-1.5 text-xs font-medium rounded-md border border-[#253347] bg-[#0A0F1A] text-amber-300 hover:border-amber-500/60 cursor-pointer"
+                          >
+                            Filter zurücksetzen
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    roleRecommendations.map((rec) => {
+                      const s = rec.snapshot;
+                      const inListCount = entryCountByDsId.get(rec.datasheet.id) ?? 0;
+                      const sf =
+                        rec.datasheet.faction_id === 'SM'
+                          ? rec.subFaction
+                          : rec.datasheet.faction_id;
+                      const tierTone =
+                        rec.tier === 'top'
+                          ? 'text-emerald-400'
+                          : rec.tier === 'strong'
+                          ? 'text-amber-300'
+                          : 'text-[#8C9DB5]';
+                      const tierText =
+                        rec.tier === 'top'
+                          ? 'Top-Pick'
+                          : rec.tier === 'strong'
+                          ? 'Stark'
+                          : 'Option';
+
+                      return (
+                        <div
+                          key={`${rec.roleId}-${rec.datasheet.id}-${rec.recommendedUnitSize}`}
+                          className="px-4 py-2.5 hover:bg-[#151F31] transition-colors space-y-1"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              {rec.gapLabel && (
+                                <div className="text-[10px] font-medium text-amber-300/90 leading-tight mb-0.5">
+                                  {rec.gapLabel}
+                                </div>
+                              )}
+                              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onSelectUnit(rec.datasheet.id, rec.recommendedUnitSize)
+                                  }
+                                  className="text-xs font-semibold text-[#E6EDF5] hover:text-amber-300 text-left truncate max-w-full cursor-pointer"
+                                >
+                                  {rec.datasheet.name}
+                                </button>
+                                <span className="text-[11px] font-mono tabular-nums text-[#8C9DB5]">
+                                  {rec.recommendedUnitSize}M · {rec.pts} Pkt
+                                </span>
+                                <span className={`text-[11px] font-medium ${tierTone}`}>
+                                  · {tierText}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="hidden sm:inline text-[11px] font-mono tabular-nums font-medium text-[#CBD5E1]">
+                                {rec.headlineMetric}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleAddUnit(rec.datasheet, rec.recommendedUnitSize)
+                                }
+                                className="flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md bg-[#0A0F1A] border border-[#253347] text-amber-300 hover:bg-amber-500 hover:text-[#0A0F1A] hover:border-amber-500 transition-colors cursor-pointer shrink-0"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>Hinzu</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Plain-German concrete reasons why recommended (unboxed typographic separators) */}
+                          <div className="text-[11px] text-[#CBD5E1] leading-snug">
+                            {rec.reasons.join(' · ')}
+                          </div>
+
+                          {/* Compact defensive/mobility statline */}
+                          <div className="text-[10px] text-[#6E8099] font-mono tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                            <span>{sf}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>
+                              M{s.moveIn}&quot; T{s.t} {s.sv}+{s.inv ? `/${s.inv}++` : ''} W
+                              {s.datasheet.models[0]?.w ?? 1} · {s.totalOC} OC
+                            </span>
+                            <span className="sm:hidden" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className="sm:hidden text-[#CBD5E1]">{rec.headlineMetric}</span>
+                            {inListCount > 0 && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-emerald-400">
+                                  {inListCount}× in Liste
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              ) : (
+                <div className="divide-y divide-[#1A2434] max-h-[420px] overflow-y-auto">
+                  {/* Inline hint if active chapter or budget filter hides additional search hits */}
+                  {search.trim() && filteredCatalogDatasheets.length > 0 && (hiddenByChapterMatches.length > 0 || hiddenByBudgetMatches.length > 0) && (
+                    <div className="px-4 py-2 bg-[#0D1524] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#94A3B8]">
+                      <span>
+                        {hiddenByChapterMatches.length > 0 && (
+                          <>
+                            +{hiddenByChapterMatches.length} weitere in anderen SM-Orden (z. B.{' '}
+                            <span className="text-[#E6EDF5]">{hiddenByChapterMatches[0].ds.name}</span>)
+                          </>
+                        )}
+                        {hiddenByChapterMatches.length > 0 && hiddenByBudgetMatches.length > 0 && ' · '}
+                        {hiddenByBudgetMatches.length > 0 && (
+                          <>
+                            +{hiddenByBudgetMatches.length} über Budget (≤ {activeBudgetCap} Pkt)
+                          </>
+                        )}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        {hiddenByChapterMatches.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedChapter('ALL')}
+                            className="text-sky-300 hover:text-sky-200 underline underline-offset-2 cursor-pointer"
+                          >
+                            Alle Orden
+                          </button>
+                        )}
+                        {hiddenByBudgetMatches.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setOnlyFitsBudget(false)}
+                            className="text-emerald-300 hover:text-emerald-200 underline underline-offset-2 cursor-pointer"
+                          >
+                            Budget-Limit aus
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {filteredCatalogDatasheets.length === 0 ? (
+                    <div className="px-4 py-8 text-center space-y-2.5">
+                      <div className="text-xs text-[#CBD5E1] font-medium">
+                        Keine Einheiten für „{search.trim() || 'aktuelle Filter'}“ angezeigt.
+                      </div>
+                      <p className="text-[11px] text-[#8C9DB5] max-w-sm mx-auto leading-relaxed">
+                        {hiddenByBudgetMatches.length > 0 ? (
+                          <>
+                            <span className="text-emerald-300 font-medium">
+                              {hiddenByBudgetMatches.length} Treffer
+                            </span>{' '}
+                            (z. B. {hiddenByBudgetMatches[0].ds.name},{' '}
+                            {getDatasheetBasePts(hiddenByBudgetMatches[0].ds)} Pkt) werden durch den
+                            Budget-Filter (≤ {activeBudgetCap} Pkt frei) ausgeblendet.
+                          </>
+                        ) : hiddenByChapterMatches.length > 0 ? (
+                          <>
+                            <span className="text-sky-300 font-medium">
+                              {hiddenByChapterMatches.length} Treffer
+                            </span>{' '}
+                            (z. B. {hiddenByChapterMatches[0].ds.name} –{' '}
+                            {getDatasheetSubFaction(hiddenByChapterMatches[0].ds)}) liegen außerhalb
+                            des aktiven Ordensfilters ({selectedChapter}).
+                          </>
+                        ) : (
+                          'Keine passende Einheit in der gewählten Fraktion gefunden.'
+                        )}
+                      </p>
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        {hiddenByBudgetMatches.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setOnlyFitsBudget(false)}
+                            className="inline-flex items-center px-3 py-1.5 text-xs font-medium rounded-md border border-emerald-500/50 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 cursor-pointer"
+                          >
+                            Budget-Filter aufheben
+                          </button>
+                        )}
+                        {hiddenByChapterMatches.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedChapter('ALL')}
+                            className="inline-flex items-center px-3 py-1.5 text-xs font-medium rounded-md border border-sky-500/50 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25 cursor-pointer"
+                          >
+                            Alle SM-Orden anzeigen
+                          </button>
+                        )}
+                        {search && (
+                          <button
+                            type="button"
+                            onClick={() => setSearch('')}
+                            className="inline-flex items-center px-3 py-1.5 text-xs font-medium rounded-md border border-[#253347] bg-[#0A0F1A] text-amber-300 hover:border-amber-500/60 cursor-pointer"
+                          >
+                            Suche leeren
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    filteredCatalogDatasheets.map(({ ds, matchedByKeywordOnly }) => {
+                      const basePts = getDatasheetBasePts(ds);
+                      const m = ds.models[0];
+                      const sf = ds.faction_id === 'SM' ? getDatasheetSubFaction(ds) : ds.faction_id;
+                      const inListCount = entryCountByDsId.get(ds.id) ?? 0;
+                      return (
+                        <div
+                          key={ds.id}
+                          className="px-4 py-2 flex items-center justify-between gap-2 hover:bg-[#151F31] transition-colors"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <button
+                                type="button"
+                                onClick={() => onSelectUnit(ds.id)}
+                                className="text-xs font-medium text-[#E6EDF5] hover:text-amber-300 text-left truncate cursor-pointer"
+                              >
+                                {ds.name}
+                              </button>
+                              {matchedByKeywordOnly && search.trim() && (
+                                <span className="text-[10px] text-[#6E8099] shrink-0">
+                                  · Keyword
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-[#8C9DB5] font-mono tabular-nums">
+                              {sf} · {basePts} Pkt
+                              {m
+                                ? ` · M${m.m}" T${m.t} ${m.sv}+${m.inv ? `/${m.inv}++` : ''} W${m.w}`
+                                : ''}
+                              {inListCount > 0 ? ` · ${inListCount}× in Liste` : ''}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleAddUnit(ds)}
+                            className="flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md bg-[#0A0F1A] border border-[#253347] text-amber-300 hover:bg-amber-500 hover:text-[#0A0F1A] hover:border-amber-500 transition-colors cursor-pointer shrink-0"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Hinzu</span>
+                          </button>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+            </CollapsibleSection>
+          </div>
         </div>
 
         {/* RIGHT COLUMN (7 cols): Live Meta & Kill-Package Evaluation */}
@@ -940,10 +1546,12 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                     ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
                     : 'bg-red-500/15 text-red-300 border-red-500/35';
                 return (
-                  <div
+                  <button
                     key={p.id}
-                    className={`rounded-lg border p-3 flex flex-col justify-between gap-2 ${borderColor}`}
-                    title={p.detail}
+                    type="button"
+                    onClick={() => handleJumpToPillarRole(p.id)}
+                    className={`rounded-lg border p-3 flex flex-col justify-between gap-2 text-left transition-colors hover:border-amber-500/50 cursor-pointer ${borderColor}`}
+                    title={`${p.detail} — Klicken für passende Einheiten-Empfehlungen`}
                   >
                     <div className="space-y-1">
                       <div className="flex items-center justify-between gap-1.5">
@@ -964,8 +1572,18 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                       <div className="text-[11px] text-[#8C9DB5] leading-snug line-clamp-2">
                         {p.detail}
                       </div>
+                      <div
+                        className={`pt-1 inline-flex items-center gap-1 text-[11px] font-medium ${
+                          p.status === 'covered' ? 'text-[#8C9DB5]' : 'text-amber-300'
+                        }`}
+                      >
+                        <span>
+                          {p.status === 'covered' ? 'Einheiten ansehen' : 'Empfehlungen zeigen'}
+                        </span>
+                        <ArrowRight className="w-3 h-3" />
+                      </div>
                     </div>
-                  </div>
+                  </button>
                 );
               })}
             </div>
@@ -995,8 +1613,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
           >
 
             {entries.length > 0 ? (
-              <div className="h-[340px]">
-                <ResponsiveContainer width="100%" height="100%">
+              <ChartContainer className="h-[340px] w-full">
                   <BarChart
                     data={chartData}
                     layout="vertical"
@@ -1098,8 +1715,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                       })}
                     </Bar>
                   </BarChart>
-                </ResponsiveContainer>
-              </div>
+              </ChartContainer>
             ) : (
               <div className="py-12 text-center text-xs text-[#6E8099]">
                 Füge links Einheiten hinzu oder lade eine Turnier-Vorlage, um den optimalen Kill-Einsatz zu berechnen.
@@ -1350,6 +1966,18 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                                 {u.unitSize} Mod. · {u.totalOC} OC · M{u.moveIn}"
                                 {u.variantLabel !== 'Standard' ? ` · ${u.variantLabel}` : ''}
                               </div>
+                              {u.activeBuffChips.length > 0 && (
+                                <div className="flex flex-wrap gap-1 mt-0.5">
+                                  {u.activeBuffChips.map((chip) => (
+                                    <span
+                                      key={chip}
+                                      className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-cyan-500/15 border border-cyan-400/40 text-cyan-200"
+                                    >
+                                      ⚡ {chip}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
                             </td>
                             <td className="py-2 px-3 text-[#94A3B8] whitespace-nowrap">
                               {u.primaryRole}
@@ -1380,6 +2008,31 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Per-Unit Buffs Modal */}
+      {buffPickerEntryUid && (() => {
+        const targetEntry = entries.find((e) => e.uid === buffPickerEntryUid);
+        if (!targetEntry) return null;
+        const targetDs = dsMap.get(targetEntry.datasheetId);
+        if (!targetDs) return null;
+        const evalRow = evaluation.unitRows.find((r) => r.uid === targetEntry.uid);
+        const subtitleParts = [
+          `${targetEntry.quantity > 1 ? `${targetEntry.quantity}× ` : ''}${targetEntry.unitSize} Mod.`,
+          evalRow ? `${evalRow.totalPts} Pkt` : null,
+          targetEntry.variantLabel || null,
+          evalRow?.leaderName ? `+ ${evalRow.leaderName}` : null,
+        ].filter(Boolean);
+        return (
+          <UnitBuffModal
+            open={true}
+            unitName={targetDs.name}
+            unitSubtitle={subtitleParts.join(' · ')}
+            buffs={targetEntry.buffs}
+            onChange={(next) => handleUpdateEntry(targetEntry.uid, { buffs: next })}
+            onClose={() => setBuffPickerEntryUid(null)}
+          />
+        );
+      })()}
     </div>
   );
 };

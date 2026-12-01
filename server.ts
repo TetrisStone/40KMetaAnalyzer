@@ -488,7 +488,7 @@ async function startServer() {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        ws: { server: httpServer },
+        ws: disableHmr ? false : { server: httpServer },
         hmr: !disableHmr,
         watch: disableHmr ? null : {},
       },

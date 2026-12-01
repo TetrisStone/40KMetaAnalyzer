@@ -4,6 +4,7 @@ import {
   getDatasheetBasePts,
   resolveUnitLoadout,
 } from '../analytics/mathhammer';
+import { cleanUnitBuffs, serializeUnitBuffsKey, UnitBuffs } from '../engine/unitBuffs';
 import { DatasheetFull } from '../types/domain';
 
 const STORAGE_PREFIX = '40k_list_check_v1_';
@@ -14,6 +15,7 @@ export interface AddToListPayload {
   variantLabel?: string;
   leaderId?: string | null;
   displayName?: string;
+  buffs?: UnitBuffs;
 }
 
 export function loadSavedList(factionId: string): DraftListEntry[] {
@@ -41,12 +43,15 @@ export function addUnitToDraftList(
 ): DraftListEntry[] {
   const normVar = payload.variantLabel || '';
   const normLeader = payload.leaderId ?? null;
+  const cleanedBuffs = cleanUnitBuffs(payload.buffs);
+  const buffKey = serializeUnitBuffsKey(cleanedBuffs);
   const existingIdx = entries.findIndex(
     (e) =>
       e.datasheetId === payload.datasheetId &&
       e.unitSize === payload.unitSize &&
       (e.variantLabel || '') === normVar &&
-      (e.leaderId ?? null) === normLeader
+      (e.leaderId ?? null) === normLeader &&
+      serializeUnitBuffsKey(e.buffs) === buffKey
   );
 
   if (existingIdx >= 0) {
@@ -67,6 +72,7 @@ export function addUnitToDraftList(
       quantity: 1,
       variantLabel: normVar || undefined,
       leaderId: normLeader,
+      buffs: cleanedBuffs,
     },
   ];
 }

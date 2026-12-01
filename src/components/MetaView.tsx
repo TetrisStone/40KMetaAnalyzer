@@ -8,7 +8,6 @@ import {
   Line,
   LineChart,
   ReferenceLine,
-  ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
@@ -16,6 +15,7 @@ import {
 import { Filter, Info } from 'lucide-react';
 import { FORCE_DISPOSITIONS, RulesConfig } from '../engine/rules';
 import { computeMetaAnalytics, MetaFilter, UnitMetaRow } from '../analytics/meta';
+import { ChartContainer } from './ChartContainer';
 import { CollapsibleSection } from './CollapsibleSection';
 import {
   ArmyList,
@@ -27,6 +27,7 @@ import {
   TournamentGame,
   TournamentParticipant,
 } from '../types/domain';
+import { usePersistedState } from '../lib/viewStateStore';
 
 interface MetaViewProps {
   activeFactionId: string;
@@ -57,25 +58,39 @@ export const MetaView: React.FC<MetaViewProps> = ({
   rules,
   onSelectUnit,
 }) => {
-  const [subTab, setSubTab] = useState<'units' | 'archetypes' | 'lift' | 'dispositions' | 'trends'>('units');
-  const [archetypeLens, setArchetypeLens] = useState<'both' | 'offensive' | 'defensive'>('both');
-  const [offensePhase, setOffensePhase] = useState<'all' | 'ranged' | 'melee'>('all');
+  const [subTab, setSubTab] = usePersistedState<
+    'units' | 'archetypes' | 'lift' | 'dispositions' | 'trends'
+  >('meta.subTab', 'units');
+  const [archetypeLens, setArchetypeLens] = usePersistedState<'both' | 'offensive' | 'defensive'>(
+    'meta.archetypeLens',
+    'both'
+  );
+  const [offensePhase, setOffensePhase] = usePersistedState<'all' | 'ranged' | 'melee'>(
+    'meta.offensePhase',
+    'all'
+  );
   const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null);
-  const [subFaction, setSubFaction] = useState<string>('ALL');
+  const [subFaction, setSubFaction] = usePersistedState<string>('meta.subFaction', 'ALL');
 
-  const [filter, setFilter] = useState<Omit<MetaFilter, 'factionId' | 'subFaction'>>({
-    startDate: '2026-06-01',
-    endDate: '2026-12-31',
-    minPlayers: 16,
-    minRounds: 3,
-    minListCoverage: 0.7,
-    country: 'ALL',
-    onlyUndefeated: false,
-    onlyTopCut: false,
-    excludeMirrors: true,
-  });
+  const [filter, setFilter] = usePersistedState<Omit<MetaFilter, 'factionId' | 'subFaction'>>(
+    'meta.filter',
+    {
+      startDate: '2026-06-01',
+      endDate: '2026-12-31',
+      minPlayers: 16,
+      minRounds: 3,
+      minListCoverage: 0.7,
+      country: 'ALL',
+      onlyUndefeated: false,
+      onlyTopCut: false,
+      excludeMirrors: true,
+    }
+  );
 
-  const [minCoLists, setMinCoLists] = useState<number>(rules.MIN_COOCCURRENCE_LISTS);
+  const [minCoLists, setMinCoLists] = usePersistedState<number>(
+    'meta.minCoLists',
+    rules.MIN_COOCCURRENCE_LISTS
+  );
 
   const countries = useMemo(() => {
     const s = new Set(events.map((e) => e.country));
@@ -669,8 +684,7 @@ export const MetaView: React.FC<MetaViewProps> = ({
                 </div>
 
                 {meta.offensiveProfileRows.length > 0 ? (
-                  <div className="h-60">
-                    <ResponsiveContainer width="100%" height="100%">
+                  <ChartContainer className="h-60 w-full">
                       <BarChart
                         data={meta.offensiveProfileRows.map((r) => {
                           const totalPct =
@@ -801,8 +815,7 @@ export const MetaView: React.FC<MetaViewProps> = ({
                           />
                         )}
                       </BarChart>
-                    </ResponsiveContainer>
-                  </div>
+                  </ChartContainer>
                 ) : (
                   <div className="py-8 text-center text-xs text-[#6E8099]">
                     Keine Waffen-Daten im gewählten Filter vorhanden.
@@ -998,8 +1011,7 @@ export const MetaView: React.FC<MetaViewProps> = ({
                 </div>
 
                 {meta.archetypeRows.length > 0 ? (
-                  <div className="h-[340px]">
-                <ResponsiveContainer width="100%" height="100%">
+                  <ChartContainer className="h-[340px] w-full">
                   <BarChart
                     data={meta.archetypeRows.map((r) => ({
                       name: r.label.replace(/\s*\([^)]*\)/g, ''),
@@ -1098,8 +1110,7 @@ export const MetaView: React.FC<MetaViewProps> = ({
                       })}
                     </Bar>
                   </BarChart>
-                </ResponsiveContainer>
-              </div>
+                  </ChartContainer>
             ) : (
               <div className="py-10 text-center text-xs text-[#6E8099]">
                 Keine Archetyp-Daten im gewählten Filter vorhanden.
@@ -1421,8 +1432,7 @@ export const MetaView: React.FC<MetaViewProps> = ({
               Zeigt automatisch die Top-5-Einheiten nach Usage im gewählten Zeitraum. Sobald mehrere Wahapedia-Snapshots gespeichert sind, markieren vertikale Linien Punkteänderungen.
             </p>
           </div>
-          <div className="h-80">
-            <ResponsiveContainer width="100%" height="100%">
+          <ChartContainer className="h-80 w-full">
               <LineChart data={trendChartData} margin={{ top: 12, right: 20, left: 0, bottom: 8 }}>
                 <CartesianGrid stroke="#1F2A3C" strokeDasharray="3 3" />
                 <XAxis dataKey="week" stroke="#8C9DB5" tick={{ fontSize: 11 }} />
@@ -1456,8 +1466,7 @@ export const MetaView: React.FC<MetaViewProps> = ({
                   />
                 ))}
               </LineChart>
-            </ResponsiveContainer>
-          </div>
+          </ChartContainer>
 
           {pointChanges.length > 0 && (
             <div className="pt-3 border-t border-[#1F2A3C]">
