@@ -3,7 +3,20 @@ import fs from 'fs';
 import path from 'path';
 import { parseDiceExpr } from '../engine/dice';
 import { FORCE_DISPOSITIONS, ForceDisposition } from '../engine/rules';
-import { AbilityEffect, AbilityPhase, AbilityScope, AbilityTargetCond, AbilityTiming } from '../types/domain';
+import {
+  AbilityEffect,
+  AbilityPhase,
+  AbilityScope,
+  AbilityTargetCond,
+  AbilityTiming,
+  StructuredBuffRule,
+} from '../types/domain';
+import {
+  parseDetachmentAbilityRows,
+  parseEnhancementRows,
+  parseFactionAbilityRows,
+  parseStratagemRows,
+} from './buffParser';
 import {
   ensureDataDirs,
   getDb,
@@ -550,6 +563,9 @@ export function rebuildWahapediaFromRaw(
   const coreAbRows = readCsv('Abilities.csv');
   const leaderRows = readCsv('Datasheets_leader.csv');
   const detRows = readCsv('Detachments.csv');
+  const stratRows = readCsv('Stratagems.csv');
+  const detAbRows = readCsv('Detachment_abilities.csv');
+  const enhRows = readCsv('Enhancements.csv');
 
   const coreAbilityNames = new Map<string, string>();
   for (const ca of coreAbRows) {
@@ -594,6 +610,7 @@ export function rebuildWahapediaFromRaw(
       'abilities',
       'datasheet_leaders',
       'detachments',
+      'buff_rules',
       'parse_issues',
     ]) {
       db.prepare(`DELETE FROM ${tbl} WHERE snapshot = ?`).run(safeSnap);
@@ -1026,6 +1043,17 @@ export function rebuildWahapediaFromRaw(
     for (const iss of issues) {
       insIssue.run(iss.snapshot, iss.kind, iss.datasheet_id, iss.line, iss.sub, iss.detail);
     }
+
+    // Parse & store structured buff rules (Stratagems, Detachment Rules, Enhancements, Faction Rules)
+    // Strictly copyright-safe: stores ONLY normalized mechanical structures, NEVER raw prose!
+    const snapshotKeywords = kwRows.map((k) => k.keyword || '').filter(Boolean);
+    const parsedBuffRules: StructuredBuffRule[] = [
+      ...parseStratagemRows(stratRows, safeSnap, snapshotKeywords),
+      ...parseDetachmentAbilityRows(detAbRows, safeSnap, snapshotKeywords),
+      ...parseEnhancementRows(enhRows, safeSnap, snapshotKeywords),
+      ...parseFactionAbilityRows(coreAbRows, safeSnap, snapshotKeywords),
+    ];
+    insertBuffRulesIntoDb(db, parsedBuffRules);
   });
 
   tx();
@@ -1064,8 +1092,17 @@ export async function fetchWahapediaLive(editionPath = 'wh40k11ed'): Promise<{
     'Datasheets_leader.csv',
     'Abilities.csv',
     'Detachments.csv',
+    'Stratagems.csv',
+    'Detachment_abilities.csv',
+    'Enhancements.csv',
   ];
-  const optionalFiles = new Set(['Datasheets_leader.csv', 'Abilities.csv']);
+  const optionalFiles = new Set([
+    'Datasheets_leader.csv',
+    'Abilities.csv',
+    'Stratagems.csv',
+    'Detachment_abilities.csv',
+    'Enhancements.csv',
+  ]);
 
   const downloaded: Record<string, string> = {};
   for (const file of fileList) {
@@ -1089,6 +1126,127 @@ export async function fetchWahapediaLive(editionPath = 'wh40k11ed'): Promise<{
   }
 
   return ingestWahapediaFiles(downloaded, undefined, `wahapedia-live (${safeEdition})`);
+}
+
+function insertBuffRulesIntoDb(db: ReturnType<typeof getDb>, rules: StructuredBuffRule[]): void {
+  const ins = db.prepare(
+    `INSERT OR REPLACE INTO buff_rules (
+      snapshot, id, source_type, faction_id, detachment, detachment_id, name,
+      cost_label, cp_cost, pts_cost, category, buff_summary, buff_bullets_json,
+      phase, timing, unit_restriction_json, target_restriction, other_conditions_json, math_buffs_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+  for (const r of rules) {
+    ins.run(
+      r.snapshot,
+      r.id,
+      r.sourceType,
+      r.faction_id,
+      r.detachment,
+      r.detachment_id,
+      r.name,
+      r.costLabel,
+      r.cpCost,
+      r.ptsCost,
+      r.category,
+      r.buffSummary,
+      JSON.stringify(r.buffBullets),
+      r.phase,
+      r.timing,
+      JSON.stringify(r.unitRestriction),
+      r.targetRestriction,
+      JSON.stringify(r.otherConditions),
+      r.mathBuffs ? JSON.stringify(r.mathBuffs) : ''
+    );
+  }
+}
+
+export async function syncBuffRulesLive(
+  snapshotName?: string,
+  editionPath = 'wh40k11ed'
+): Promise<{
+  snapshot: string;
+  stratagems: number;
+  detachments: number;
+  enhancements: number;
+  factions: number;
+  total: number;
+}> {
+  const safeEdition = editionPath.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeEdition) throw new Error('Ungültiger Wahapedia-Editions-Pfad.');
+
+  const db = getDb();
+  let targetSnap = snapshotName?.trim() || '';
+  if (!targetSnap) {
+    const row = db
+      .prepare(`SELECT snapshot FROM snapshots_meta ORDER BY is_demo ASC, imported_at DESC LIMIT 1`)
+      .get() as { snapshot: string } | undefined;
+    targetSnap = row?.snapshot || new Date().toISOString().slice(0, 10);
+  }
+  const safeSnap = sanitizeSnapshotName(targetSnap);
+  ensureDataDirs();
+  const snapDir = resolveConfinedPath(RAW_WAHA_DIR, safeSnap);
+  fs.mkdirSync(snapDir, { recursive: true });
+
+  const buffFiles = [
+    'Stratagems.csv',
+    'Detachment_abilities.csv',
+    'Enhancements.csv',
+    'Abilities.csv',
+  ];
+
+  for (const file of buffFiles) {
+    const url = new URL(`https://${ALLOWED_WAHA_HOST}/${safeEdition}/${file}`);
+    if (url.hostname !== ALLOWED_WAHA_HOST) {
+      throw new Error('Host nicht erlaubt.');
+    }
+    const resp = await fetch(url.toString(), {
+      headers: {
+        'User-Agent': process.env.HERALD_USER_AGENT || '40k-Meta-Mathhammer-Analyzer/1.0',
+      },
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!resp.ok) {
+      throw new Error(`Wahapedia-Download fehlgeschlagen (${file}: HTTP ${resp.status}).`);
+    }
+    const text = await resp.text();
+    fs.writeFileSync(resolveConfinedPath(snapDir, file), text, 'utf8');
+  }
+
+  const readCsv = (name: string) => {
+    const f = resolveConfinedPath(snapDir, name);
+    return fs.existsSync(f) ? parsePipeCsv(fs.readFileSync(f, 'utf8')) : [];
+  };
+
+  const kwRows = db
+    .prepare(`SELECT DISTINCT keyword FROM keywords WHERE snapshot = ?`)
+    .all(safeSnap) as Array<{ keyword: string }>;
+  const snapshotKeywords = kwRows.map((k) => k.keyword).filter(Boolean);
+
+  const stratRules = parseStratagemRows(readCsv('Stratagems.csv'), safeSnap, snapshotKeywords);
+  const detRules = parseDetachmentAbilityRows(
+    readCsv('Detachment_abilities.csv'),
+    safeSnap,
+    snapshotKeywords
+  );
+  const enhRules = parseEnhancementRows(readCsv('Enhancements.csv'), safeSnap, snapshotKeywords);
+  const facRules = parseFactionAbilityRows(readCsv('Abilities.csv'), safeSnap, snapshotKeywords);
+  const allRules = [...stratRules, ...detRules, ...enhRules, ...facRules];
+
+  const tx = db.transaction(() => {
+    db.prepare(`DELETE FROM buff_rules WHERE snapshot = ?`).run(safeSnap);
+    insertBuffRulesIntoDb(db, allRules);
+  });
+  tx();
+
+  return {
+    snapshot: safeSnap,
+    stratagems: stratRules.length,
+    detachments: detRules.length,
+    enhancements: enhRules.length,
+    factions: facRules.length,
+    total: allRules.length,
+  };
 }
 
 // =============================================================================

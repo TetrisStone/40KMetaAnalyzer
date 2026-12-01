@@ -18,6 +18,7 @@ import {
   searchHeraldTournaments,
   startHeraldBatchSync,
   startHeraldEventSync,
+  syncBuffRulesLive,
   testHeraldLoginAndSampleList,
 } from './src/server/importers';
 import { runMandatoryEngineTests } from './src/engine/tests';
@@ -132,6 +133,19 @@ async function startServer() {
       res.json({ ok: true, summary });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Rebuild fehlgeschlagen.' });
+    }
+  });
+
+  app.post('/api/import/wahapedia/sync-buffs', async (req, res) => {
+    try {
+      const snapshot = typeof req.body?.snapshot === 'string' ? req.body.snapshot : undefined;
+      const edition = typeof req.body?.edition === 'string' ? req.body.edition : 'wh40k11ed';
+      const summary = await syncBuffRulesLive(snapshot, edition);
+      res.json({ ok: true, summary });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Buff-Regel-Synchronisierung fehlgeschlagen.',
+      });
     }
   });
 
@@ -494,6 +508,59 @@ async function startServer() {
       },
       appType: 'spa',
     });
+
+    if (disableHmr) {
+      const NO_HMR_VITE_CLIENT = `
+const sheetsMap = new Map();
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  } else if (style.textContent !== content) {
+    style.textContent = content;
+  }
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    style.remove();
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url, queryToInject) {
+  if (url[0] !== '.' && url[0] !== '/') return url;
+  const pathname = url.replace(/[?#].*$/, '');
+  const { search, hash } = new URL(url, 'http://vite.dev');
+  return pathname + '?' + queryToInject + (search ? '&' + search.slice(1) : '') + (hash || '');
+}
+export class ErrorOverlay {}
+`;
+      app.get('/@vite/client', (_req, res) => {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.send(NO_HMR_VITE_CLIENT);
+      });
+    }
+
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(process.cwd(), 'dist');

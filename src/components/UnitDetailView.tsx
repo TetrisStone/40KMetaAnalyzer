@@ -71,6 +71,7 @@ interface UnitDetailViewProps {
   onChangeCtx: (c: CombatContext) => void;
   onSelectUnit: (datasheetId: string, unitSize?: number) => void;
   onBackToRanking: () => void;
+  onOpenBuffFinder?: (datasheetId: string) => void;
   onRefresh: () => Promise<void> | void;
   isStaticMode?: boolean;
   onAddToList?: (payload: AddToListPayload) => void;
@@ -93,6 +94,7 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
   onChangeCtx,
   onSelectUnit,
   onBackToRanking,
+  onOpenBuffFinder,
   onRefresh,
   isStaticMode = false,
   onAddToList,
@@ -793,6 +795,16 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {onOpenBuffFinder && (
+              <button
+                type="button"
+                onClick={() => onOpenBuffFinder(datasheet.id)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-amber-200 bg-[#0B111B] border border-amber-500/40 hover:border-amber-400 rounded-lg transition-colors cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                <span>Buffs finden</span>
+              </button>
+            )}
             {onAddToList && (
               <button
                 type="button"

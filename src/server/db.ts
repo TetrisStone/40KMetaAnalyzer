@@ -19,6 +19,7 @@ import {
   ParseIssue,
   PointChangeMarker,
   SnapshotInfo,
+  StructuredBuffRule,
   TargetArchetype,
   TournamentEvent,
   TournamentGame,
@@ -217,6 +218,30 @@ function initSchema(db: Database.Database): void {
       name TEXT NOT NULL,
       type TEXT NOT NULL DEFAULT '',
       force_disposition TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (snapshot, id)
+    );
+
+    -- Strukturierte Buff-Regeln (Stratagems, Detachment-, Fraktionsregeln, Enhancements; KEIN Original-Regeltext!)
+    CREATE TABLE IF NOT EXISTS buff_rules (
+      snapshot TEXT NOT NULL,
+      id TEXT NOT NULL,
+      source_type TEXT NOT NULL,
+      faction_id TEXT NOT NULL,
+      detachment TEXT NOT NULL DEFAULT '',
+      detachment_id TEXT NOT NULL DEFAULT '',
+      name TEXT NOT NULL,
+      cost_label TEXT NOT NULL DEFAULT '',
+      cp_cost INTEGER,
+      pts_cost INTEGER,
+      category TEXT NOT NULL DEFAULT 'utility',
+      buff_summary TEXT NOT NULL DEFAULT '',
+      buff_bullets_json TEXT NOT NULL DEFAULT '[]',
+      phase TEXT NOT NULL DEFAULT '',
+      timing TEXT NOT NULL DEFAULT '',
+      unit_restriction_json TEXT NOT NULL DEFAULT '{}',
+      target_restriction TEXT NOT NULL DEFAULT '—',
+      other_conditions_json TEXT NOT NULL DEFAULT '[]',
+      math_buffs_json TEXT NOT NULL DEFAULT '',
       PRIMARY KEY (snapshot, id)
     );
 
@@ -1264,12 +1289,64 @@ export function getBootstrapPayload(requestedSnapshot?: string): BootstrapPayloa
     .prepare(`SELECT MAX(imported_at) AS ts FROM snapshots_meta WHERE source LIKE '%wahapedia%'`)
     .get() as { ts: string | null };
 
+  const buffRulesRaw = db
+    .prepare(
+      `SELECT * FROM buff_rules WHERE snapshot = ? ORDER BY faction_id ASC, source_type ASC, detachment ASC, name ASC`
+    )
+    .all(activeSnapshot) as Array<{
+    snapshot: string;
+    id: string;
+    source_type: StructuredBuffRule['sourceType'];
+    faction_id: string;
+    detachment: string;
+    detachment_id: string;
+    name: string;
+    cost_label: string;
+    cp_cost: number | null;
+    pts_cost: number | null;
+    category: StructuredBuffRule['category'];
+    buff_summary: string;
+    buff_bullets_json: string;
+    phase: string;
+    timing: string;
+    unit_restriction_json: string;
+    target_restriction: string;
+    other_conditions_json: string;
+    math_buffs_json: string;
+  }>;
+
+  const buffRules: StructuredBuffRule[] = buffRulesRaw.map((r) => ({
+    id: r.id,
+    snapshot: r.snapshot,
+    sourceType: r.source_type,
+    faction_id: r.faction_id,
+    detachment: r.detachment,
+    detachment_id: r.detachment_id,
+    name: r.name,
+    costLabel: r.cost_label,
+    cpCost: r.cp_cost,
+    ptsCost: r.pts_cost,
+    category: r.category,
+    buffSummary: r.buff_summary,
+    buffBullets: JSON.parse(r.buff_bullets_json || '[]'),
+    phase: r.phase,
+    timing: r.timing,
+    unitRestriction: JSON.parse(
+      r.unit_restriction_json ||
+        '{"requiredAll":[],"requiredAnyOf":[],"excluded":[],"label":"Beliebige Einheit"}'
+    ),
+    targetRestriction: r.target_restriction || '—',
+    otherConditions: JSON.parse(r.other_conditions_json || '[]'),
+    mathBuffs: r.math_buffs_json ? JSON.parse(r.math_buffs_json) : null,
+  }));
+
   return {
     activeSnapshot,
     snapshots,
     factions,
     detachments,
     datasheets,
+    buffRules,
     archetypes,
     parseIssues,
     nameAliases,

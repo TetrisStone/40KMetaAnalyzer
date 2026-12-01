@@ -13,16 +13,19 @@ import {
   MoreHorizontal,
   Scale,
   SlidersHorizontal,
+  Sparkles,
   X,
 } from 'lucide-react';
 import { CombatContext, DEFAULT_CTX, EMPTY_MODS, Modifiers, WeaponProfile } from './engine/crunch';
 import { DEFAULT_11TH_RULES, RulesConfig } from './engine/rules';
-import { BootstrapPayload } from './types/domain';
+import { UnitBuffs } from './engine/unitBuffs';
+import { BootstrapPayload, DatasheetFull } from './types/domain';
 import {
   DEFAULT_RANKING_VIEW_STATE,
   RankingView,
   RankingViewState,
 } from './components/RankingView';
+import { BuffFinderView } from './components/BuffFinderView';
 import { UnitDetailView } from './components/UnitDetailView';
 import { MetaView } from './components/MetaView';
 import { MispricingView } from './components/MispricingView';
@@ -44,7 +47,15 @@ import {
 } from './lib/draftListStore';
 import { usePersistedState } from './lib/viewStateStore';
 
-type NavTab = 'ranking' | 'unit' | 'meta' | 'mispricing' | 'listcheck' | 'datacare' | 'sources';
+type NavTab =
+  | 'ranking'
+  | 'unit'
+  | 'bufffinder'
+  | 'meta'
+  | 'mispricing'
+  | 'listcheck'
+  | 'datacare'
+  | 'sources';
 
 interface NavItem {
   id: NavTab;
@@ -58,6 +69,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'ranking', label: 'Fraktions-Ranking', shortLabel: 'Ranking', group: 'analyze', icon: BarChart3 },
   { id: 'listcheck', label: 'Listen-Check', shortLabel: 'Liste', group: 'analyze', icon: ClipboardCheck },
   { id: 'unit', label: 'Einheit im Detail', shortLabel: 'Detail', group: 'analyze', icon: Crosshair },
+  { id: 'bufffinder', label: 'Unit-Buff-Finder', shortLabel: 'Buffs', group: 'analyze', icon: Sparkles },
   { id: 'meta', label: 'Meta-Analyse', shortLabel: 'Meta', group: 'analyze', icon: Activity },
   { id: 'mispricing', label: 'Mispricing', shortLabel: 'Mispricing', group: 'analyze', icon: Scale },
   { id: 'datacare', label: 'Datenpflege & Import', shortLabel: 'Daten', group: 'system', icon: Database },
@@ -89,6 +101,10 @@ export default function App() {
     'SM'
   );
   const [selectedUnitId, setSelectedUnitId] = usePersistedState<string>('app.selectedUnitId', '');
+  const [buffFinderUnitId, setBuffFinderUnitId] = usePersistedState<string>(
+    'bufffinder.unitId',
+    ''
+  );
   const [selectedUnitSize, setSelectedUnitSize] = useState<number | undefined>(undefined);
   const [selectedUnitWeapons, setSelectedUnitWeapons] = useState<WeaponProfile[] | undefined>(
     undefined
@@ -177,6 +193,24 @@ export default function App() {
   const handleUpdateRankingViewState = useCallback((patch: Partial<RankingViewState>) => {
     setRankingViewState((prev) => ({ ...prev, ...patch }));
   }, []);
+
+  const handleApplyBuffToUnit = useCallback(
+    (datasheet: DatasheetFull, nextBuffs: UnitBuffs | undefined) => {
+      const sizes = datasheet.costs.map((c) => c.models).filter((m) => m > 0);
+      const minSize = sizes.length > 0 ? Math.min(...sizes) : 1;
+      const key = `${datasheet.id}:${minSize}`;
+      setRankingViewState((prev) => {
+        const nextMap = { ...(prev.unitBuffsByRow ?? {}) };
+        if (nextBuffs && Object.keys(nextBuffs).length > 0) {
+          nextMap[key] = nextBuffs;
+        } else {
+          delete nextMap[key];
+        }
+        return { ...prev, unitBuffsByRow: nextMap };
+      });
+    },
+    []
+  );
 
   const loadBootstrap = useCallback(async (snap?: string) => {
     setLoading(true);
@@ -541,6 +575,7 @@ export default function App() {
                     (d) => nextF === 'ALL' || d.faction_id === nextF
                   );
                   if (firstUnit) setSelectedUnitId(firstUnit.id);
+                  setBuffFinderUnitId('');
                 }}
                 className="bg-[#101826] border border-[#253347] rounded-lg px-2.5 sm:px-3 py-1.5 text-xs font-medium text-[#E6EDF5] focus:outline-none focus:border-amber-500 cursor-pointer max-w-[160px] sm:max-w-none"
               >
@@ -638,6 +673,29 @@ export default function App() {
                   }}
                   onAddToList={handleAddToList}
                   onBackToRanking={() => setActiveTab('ranking')}
+                  onOpenBuffFinder={(id) => {
+                    setBuffFinderUnitId(id);
+                    setActiveTab('bufffinder');
+                  }}
+                  onRefresh={() => loadBootstrap(selectedSnapshot)}
+                  isStaticMode={isStaticMode}
+                />
+              )}
+
+              {activeTab === 'bufffinder' && (
+                <BuffFinderView
+                  activeFactionId={activeFactionId}
+                  factions={data.factions}
+                  factionDatasheets={factionDatasheets}
+                  allDatasheets={data.datasheets}
+                  detachments={data.detachments}
+                  buffRules={data.buffRules ?? []}
+                  selectedUnitId={buffFinderUnitId}
+                  onChangeSelectedUnitId={setBuffFinderUnitId}
+                  onOpenUnitDetail={(id) => handleSelectUnit(id)}
+                  unitBuffsByRow={rankingViewState.unitBuffsByRow ?? {}}
+                  onApplyBuffToUnit={handleApplyBuffToUnit}
+                  onOpenRanking={() => setActiveTab('ranking')}
                   onRefresh={() => loadBootstrap(selectedSnapshot)}
                   isStaticMode={isStaticMode}
                 />
@@ -759,7 +817,7 @@ export default function App() {
             type="button"
             onClick={() => setMobileNavOpen(true)}
             className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
-              ['mispricing', 'datacare', 'sources'].includes(activeTab)
+              ['bufffinder', 'mispricing', 'datacare', 'sources'].includes(activeTab)
                 ? 'text-amber-300'
                 : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
             }`}

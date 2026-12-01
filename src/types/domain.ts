@@ -1,8 +1,44 @@
 import { Dist } from '../engine/dice';
 import { ForceDisposition } from '../engine/rules';
 import { WeaponKeyword } from '../engine/crunch';
+import { UnitBuffs } from '../engine/unitBuffs';
 
 export type LoadoutSource = 'list-derived' | '40kdc' | 'manual' | 'unknown';
+
+export type BuffSourceType = 'stratagem' | 'detachment' | 'faction' | 'enhancement' | 'leader';
+export type BuffCategory = 'offense' | 'defense' | 'mobility' | 'utility';
+
+export interface KeywordRestrictionSpec {
+  requiredAll: string[];
+  requiredAnyOf: string[][];
+  excluded: string[];
+  characterOnly?: boolean;
+  specificNames?: string[];
+  label: string;
+}
+
+export interface StructuredBuffRule {
+  id: string;
+  snapshot: string;
+  sourceType: BuffSourceType;
+  faction_id: string;
+  detachment: string;
+  detachment_id: string;
+  name: string;
+  costLabel: string;
+  cpCost: number | null;
+  ptsCost: number | null;
+  category: BuffCategory;
+  buffSummary: string;
+  buffBullets: string[];
+  phase: string;
+  timing: string;
+  unitRestriction: KeywordRestrictionSpec;
+  targetRestriction: string;
+  otherConditions: string[];
+  mathBuffs: UnitBuffs | null;
+  leaderDatasheetId?: string;
+}
 
 export interface Faction {
   snapshot: string;
@@ -311,6 +347,7 @@ export interface BootstrapPayload {
   factions: Faction[];
   detachments: Detachment[];
   datasheets: DatasheetFull[];
+  buffRules: StructuredBuffRule[];
   archetypes: TargetArchetype[];
   parseIssues: ParseIssue[];
   nameAliases: NameAlias[];
