@@ -34,7 +34,7 @@ jobs:
 
       - name: Build static offline PWA
         run: |
-          if [ ! -f public/static-bootstrap.json ]; then
+          if [ ! -f public/static-bootstrap.json ] || [ ! -f public/static-list-texts.json ]; then
             npm run export:static
           fi
           VITE_BASE_PATH=./ npx vite build

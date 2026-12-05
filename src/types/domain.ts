@@ -259,6 +259,7 @@ export interface TournamentEvent {
   source_id: string;
   name: string;
   country: string;
+  city?: string;
   start_date: string;
   players: number;
   rounds: number;

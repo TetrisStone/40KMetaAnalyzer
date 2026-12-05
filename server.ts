@@ -4,7 +4,14 @@ import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
-import { clearAllDemoData, getBootstrapPayload, getDb, RAW_HERALD_DIR, RAW_WAHA_DIR } from './src/server/db';
+import {
+  clearAllDemoData,
+  getBootstrapPayload,
+  getDb,
+  getSanitizedListText,
+  RAW_HERALD_DIR,
+  RAW_WAHA_DIR,
+} from './src/server/db';
 import { seedIfEmpty } from './src/server/seedData';
 import {
   cancelHeraldSync,
@@ -246,6 +253,26 @@ async function startServer() {
       res.json({ ok: true, result });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Löschen fehlgeschlagen.' });
+    }
+  });
+
+  app.get('/api/lists/:id/text', (req, res) => {
+    try {
+      const listId = String(req.params.id || '').trim();
+      if (!listId) {
+        res.status(400).json({ error: 'Listen-ID fehlt.' });
+        return;
+      }
+      const text = getSanitizedListText(listId);
+      if (text === null) {
+        res.status(404).json({ error: 'Liste nicht gefunden.' });
+        return;
+      }
+      res.json({ ok: true, id: listId, text });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Listentext konnte nicht geladen werden.',
+      });
     }
   });
 

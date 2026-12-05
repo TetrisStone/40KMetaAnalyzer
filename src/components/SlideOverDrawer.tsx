@@ -8,6 +8,7 @@ interface SlideOverDrawerProps {
   subtitle?: string;
   headerActions?: React.ReactNode;
   footerText?: string;
+  maxWidthClass?: string;
   children: React.ReactNode;
 }
 
@@ -18,6 +19,7 @@ export const SlideOverDrawer: React.FC<SlideOverDrawerProps> = ({
   subtitle,
   headerActions,
   footerText,
+  maxWidthClass = 'md:max-w-[480px]',
   children,
 }) => {
   useEffect(() => {
@@ -46,7 +48,7 @@ export const SlideOverDrawer: React.FC<SlideOverDrawerProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="mt-auto md:mt-0 w-full md:max-w-[480px] max-h-[88vh] md:max-h-none md:h-full bg-[#0D1422] border-t md:border-t-0 md:border-l border-[#1E2B3E] rounded-t-2xl md:rounded-none shadow-2xl flex flex-col overflow-hidden animate-slide-in-up md:animate-slide-in-right"
+        className={`mt-auto md:mt-0 w-full ${maxWidthClass} max-h-[88vh] md:max-h-none md:h-full bg-[#0D1422] border-t md:border-t-0 md:border-l border-[#1E2B3E] rounded-t-2xl md:rounded-none shadow-2xl flex flex-col overflow-hidden animate-slide-in-up md:animate-slide-in-right`}
       >
         {/* Mobile drag handle */}
         <div className="md:hidden flex justify-center pt-2 pb-1">

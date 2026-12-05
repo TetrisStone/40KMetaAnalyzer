@@ -28,6 +28,7 @@ import {
   UnitVariant,
 } from '../types/domain';
 import { ForceDisposition } from '../engine/rules';
+import { sanitizeArmyListText } from '../analytics/tournamentLists';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 export const RAW_WAHA_DIR = path.resolve(DATA_DIR, 'raw', 'wahapedia');
@@ -325,6 +326,7 @@ function initSchema(db: Database.Database): void {
       source_id TEXT NOT NULL,
       name TEXT NOT NULL,
       country TEXT NOT NULL,
+      city TEXT NOT NULL DEFAULT '',
       start_date TEXT NOT NULL,
       players INTEGER NOT NULL,
       rounds INTEGER NOT NULL,
@@ -422,6 +424,10 @@ function initSchema(db: Database.Database): void {
   const variantCols = db.prepare(`PRAGMA table_info(unit_variants)`).all() as Array<{ name: string }>;
   if (!variantCols.some((c) => c.name === 'leader_id')) {
     db.exec(`ALTER TABLE unit_variants ADD COLUMN leader_id TEXT`);
+  }
+  const eventCols = db.prepare(`PRAGMA table_info(events)`).all() as Array<{ name: string }>;
+  if (!eventCols.some((c) => c.name === 'city')) {
+    db.exec(`ALTER TABLE events ADD COLUMN city TEXT NOT NULL DEFAULT ''`);
   }
   const partCols = db.prepare(`PRAGMA table_info(participants)`).all() as Array<{ name: string }>;
   if (!partCols.some((c) => c.name === 'sub_faction')) {
@@ -1203,6 +1209,7 @@ export function getBootstrapPayload(requestedSnapshot?: string): BootstrapPayloa
     .filter((l) => activeEventIds.has(l.event_id))
     .map((l) => ({
       ...l,
+      raw_text: '',
       disposition: (l.disposition as ForceDisposition | '') || '',
     }));
   const activeListIds = new Set(lists.map((l) => l.id));
@@ -1367,3 +1374,39 @@ export function getBootstrapPayload(requestedSnapshot?: string): BootstrapPayloa
     },
   };
 }
+
+export function getSanitizedListText(listId: string): string | null {
+  const db = getDb();
+  const row = db.prepare(`SELECT raw_text FROM lists WHERE id = ?`).get(listId) as
+    | { raw_text: string }
+    | undefined;
+  if (!row) return null;
+  return sanitizeArmyListText(row.raw_text || '');
+}
+
+export function getAllSanitizedListTexts(): Record<string, string> {
+  const db = getDb();
+  const hasRealEvents = Boolean(
+    db.prepare(`SELECT 1 FROM events WHERE source <> 'demo' LIMIT 1`).get()
+  );
+  const rows = (
+    hasRealEvents
+      ? db
+          .prepare(
+            `SELECT l.id, l.raw_text
+             FROM lists l
+             JOIN events e ON e.id = l.event_id
+             WHERE e.source <> 'demo' AND length(l.raw_text) > 0`
+          )
+          .all()
+      : db.prepare(`SELECT id, raw_text FROM lists WHERE length(raw_text) > 0`).all()
+  ) as Array<{ id: string; raw_text: string }>;
+
+  const result: Record<string, string> = {};
+  for (const r of rows) {
+    const clean = sanitizeArmyListText(r.raw_text);
+    if (clean) result[r.id] = clean;
+  }
+  return result;
+}
+

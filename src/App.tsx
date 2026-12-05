@@ -12,6 +12,7 @@ import {
   Menu,
   MoreHorizontal,
   Scale,
+  ScrollText,
   SlidersHorizontal,
   Sparkles,
   X,
@@ -28,6 +29,7 @@ import {
 import { BuffFinderView } from './components/BuffFinderView';
 import { UnitDetailView } from './components/UnitDetailView';
 import { MetaView } from './components/MetaView';
+import { TournamentListsView } from './components/TournamentListsView';
 import { MispricingView } from './components/MispricingView';
 import { ListCheckView } from './components/ListCheckView';
 import { DataCareView } from './components/DataCareView';
@@ -38,6 +40,10 @@ import { getActiveModifierChips } from './components/ModifierPanel';
 import { applyLocalOverrides, saveLocalManualWeights } from './lib/offlineStore';
 import { buildFactionMarkdownReport } from './lib/geminiExport';
 import { DraftListEntry } from './analytics/listCheck';
+import {
+  buildStructuredListSections,
+  EnrichedTournamentList,
+} from './analytics/tournamentLists';
 import {
   AddToListPayload,
   addUnitToDraftList,
@@ -52,6 +58,7 @@ type NavTab =
   | 'unit'
   | 'bufffinder'
   | 'meta'
+  | 'lists'
   | 'mispricing'
   | 'listcheck'
   | 'datacare'
@@ -71,6 +78,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'unit', label: 'Einheit im Detail', shortLabel: 'Detail', group: 'analyze', icon: Crosshair },
   { id: 'bufffinder', label: 'Unit-Buff-Finder', shortLabel: 'Buffs', group: 'analyze', icon: Sparkles },
   { id: 'meta', label: 'Meta-Analyse', shortLabel: 'Meta', group: 'analyze', icon: Activity },
+  { id: 'lists', label: 'Turnier-Listen', shortLabel: 'Listen', group: 'analyze', icon: ScrollText },
   { id: 'mispricing', label: 'Mispricing', shortLabel: 'Mispricing', group: 'analyze', icon: Scale },
   { id: 'datacare', label: 'Datenpflege & Import', shortLabel: 'Daten', group: 'system', icon: Database },
   { id: 'sources', label: 'Datenquellen', shortLabel: 'Quellen', group: 'system', icon: BookOpen },
@@ -188,6 +196,48 @@ export default function App() {
       }, 3200);
     },
     [activeFactionId, data?.datasheets, draftState]
+  );
+
+  const handleLoadTournamentListIntoCheck = useCallback(
+    (entry: EnrichedTournamentList) => {
+      if (!data || entry.units.length === 0) return;
+      const targetFactionId = data.factions.some((f) => f.id === entry.factionId)
+        ? entry.factionId
+        : activeFactionId;
+      const sections = buildStructuredListSections(entry);
+      let nextEntries: DraftListEntry[] = [];
+
+      for (const grp of sections.attachedGroups) {
+        nextEntries = addUnitToDraftList(nextEntries, {
+          datasheetId: grp.bodyguard.datasheetId,
+          unitSize: grp.bodyguard.models,
+          leaderId: grp.leaders[0]?.datasheetId ?? null,
+        });
+        for (let i = 1; i < grp.leaders.length; i++) {
+          nextEntries = addUnitToDraftList(nextEntries, {
+            datasheetId: grp.leaders[i].datasheetId,
+            unitSize: grp.leaders[i].models,
+            leaderId: null,
+          });
+        }
+      }
+
+      for (const rg of sections.roleGroups) {
+        for (const u of rg.units) {
+          nextEntries = addUnitToDraftList(nextEntries, {
+            datasheetId: u.datasheetId,
+            unitSize: u.models,
+            leaderId: null,
+          });
+        }
+      }
+
+      saveDraftList(targetFactionId, nextEntries);
+      setActiveFactionId(targetFactionId);
+      setDraftState({ factionId: targetFactionId, entries: nextEntries });
+      setActiveTab('listcheck');
+    },
+    [data, activeFactionId, setActiveFactionId, setActiveTab]
   );
 
   const handleUpdateRankingViewState = useCallback((patch: Partial<RankingViewState>) => {
@@ -392,6 +442,11 @@ export default function App() {
                   {item.id === 'listcheck' && draftSummary.activations > 0 && (
                     <span className="font-mono text-[11px] px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 tabular-nums shrink-0">
                       {draftSummary.totalPts} Pkt
+                    </span>
+                  )}
+                  {item.id === 'lists' && data && data.lists.length > 0 && (
+                    <span className="font-mono text-[11px] px-1.5 py-0.5 rounded-full bg-[#162235] text-[#94A3B8] tabular-nums shrink-0">
+                      {data.lists.length}
                     </span>
                   )}
                   {item.id === 'datacare' && openAttentionCount > 0 && (
@@ -714,6 +769,23 @@ export default function App() {
                   pointChanges={data.pointChanges}
                   rules={rules}
                   onSelectUnit={handleSelectUnit}
+                />
+              )}
+
+              {activeTab === 'lists' && (
+                <TournamentListsView
+                  events={data.events}
+                  participants={data.participants}
+                  lists={data.lists}
+                  listUnits={data.listUnits}
+                  listAttachments={data.listAttachments ?? []}
+                  games={data.games}
+                  factions={data.factions}
+                  detachments={data.detachments}
+                  datasheets={data.datasheets}
+                  isStaticMode={isStaticMode}
+                  onSelectUnit={handleSelectUnit}
+                  onLoadIntoListCheck={handleLoadTournamentListIntoCheck}
                 />
               )}
 

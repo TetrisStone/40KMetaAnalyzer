@@ -2436,6 +2436,7 @@ export function rebuildHeraldEventFromRaw(rawEventId: string): {
   const country = String(
     locObj.countryCode || tournament.country || ownerObj.countryCode || 'DE'
   );
+  const city = String(locObj.city || tournament.city || '').trim();
 
   // Flatten rankedPlayers whether it is an Array OR Herald's Rank-Map { "1": [...], "2": [...] }
   const rankedEntries: Array<{ rank: number; rp: Record<string, unknown> }> = [];
@@ -2611,13 +2612,14 @@ export function rebuildHeraldEventFromRaw(rawEventId: string): {
     db.prepare(`DELETE FROM participants WHERE event_id = ?`).run(evDbId);
 
     db.prepare(
-      `INSERT OR REPLACE INTO events (id, source, source_id, name, country, start_date, players, rounds, concluded, list_coverage, fetched_at)
-       VALUES (?, 'herald', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT OR REPLACE INTO events (id, source, source_id, name, country, city, start_date, players, rounds, concluded, list_coverage, fetched_at)
+       VALUES (?, 'herald', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       evDbId,
       eventId,
       evName,
       country,
+      city,
       startDate,
       numPlayers,
       numRounds,
