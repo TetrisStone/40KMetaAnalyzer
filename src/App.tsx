@@ -31,7 +31,7 @@ import { UnitDetailView } from './components/UnitDetailView';
 import { MetaView } from './components/MetaView';
 import { TournamentListsView } from './components/TournamentListsView';
 import { MispricingView } from './components/MispricingView';
-import { ListCheckView } from './components/ListCheckView';
+import { ImportParsedListPayload, ListCheckView } from './components/ListCheckView';
 import { DataCareView } from './components/DataCareView';
 import { SourcesView } from './components/SourcesView';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -238,6 +238,41 @@ export default function App() {
       setActiveTab('listcheck');
     },
     [data, activeFactionId, setActiveFactionId, setActiveTab]
+  );
+
+  const handleImportParsedList = useCallback(
+    (payload: ImportParsedListPayload) => {
+      if (!data || payload.entries.length === 0) return;
+      const targetFactionId =
+        payload.factionId && data.factions.some((f) => f.id === payload.factionId)
+          ? payload.factionId
+          : activeFactionId;
+
+      let nextEntries: DraftListEntry[] = payload.append
+        ? draftState.factionId === targetFactionId
+          ? [...draftState.entries]
+          : loadSavedList(targetFactionId)
+        : [];
+
+      for (const item of payload.entries) {
+        for (let q = 0; q < Math.max(1, item.quantity); q++) {
+          nextEntries = addUnitToDraftList(nextEntries, {
+            datasheetId: item.datasheetId,
+            unitSize: item.unitSize,
+            variantLabel: item.variantLabel,
+            leaderId: item.leaderId ?? null,
+            buffs: item.buffs,
+          });
+        }
+      }
+
+      saveDraftList(targetFactionId, nextEntries);
+      if (targetFactionId !== activeFactionId) {
+        setActiveFactionId(targetFactionId);
+      }
+      setDraftState({ factionId: targetFactionId, entries: nextEntries });
+    },
+    [data, activeFactionId, draftState, setActiveFactionId]
   );
 
   const handleUpdateRankingViewState = useCallback((patch: Partial<RankingViewState>) => {
@@ -811,6 +846,8 @@ export default function App() {
                 <ListCheckView
                   activeFactionId={activeFactionId}
                   factionName={activeFactionName}
+                  factions={data.factions}
+                  nameAliases={data.nameAliases}
                   factionDatasheets={factionDatasheets}
                   allDatasheets={data.datasheets}
                   archetypes={data.archetypes}
@@ -824,6 +861,7 @@ export default function App() {
                   rules={rules}
                   entries={draftEntries}
                   onChangeEntries={setDraftEntries}
+                  onImportParsedList={handleImportParsedList}
                   initialSubFactions={
                     activeFactionId === 'SM' ? rankingViewState.selectedSubFactions : undefined
                   }
@@ -889,7 +927,7 @@ export default function App() {
             type="button"
             onClick={() => setMobileNavOpen(true)}
             className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
-              ['bufffinder', 'mispricing', 'datacare', 'sources'].includes(activeTab)
+              ['bufffinder', 'lists', 'mispricing', 'datacare', 'sources'].includes(activeTab)
                 ? 'text-amber-300'
                 : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
             }`}

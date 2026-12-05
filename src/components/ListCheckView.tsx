@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   Check,
   ChevronDown,
+  ClipboardPaste,
   Copy,
   Download,
   Minus,
@@ -29,8 +31,10 @@ import { RulesConfig } from '../engine/rules';
 import {
   ArmyList,
   DatasheetFull,
+  Faction,
   ListAttachment,
   ListUnit,
+  NameAlias,
   TargetArchetype,
   TournamentEvent,
   TournamentGame,
@@ -47,6 +51,7 @@ import {
   evaluateArmyList,
   ListCheckPhaseMode,
 } from '../analytics/listCheck';
+import { parseWarhammerAppList } from '../analytics/armyListParser';
 import {
   ADVISOR_ROLES,
   AdvisorRoleId,
@@ -61,9 +66,17 @@ import { ChartContainer } from './ChartContainer';
 import { CollapsibleSection } from './CollapsibleSection';
 import { UnitBuffModal } from './UnitBuffModal';
 
+export interface ImportParsedListPayload {
+  factionId: string | null;
+  entries: DraftListEntry[];
+  append: boolean;
+}
+
 interface ListCheckViewProps {
   activeFactionId: string;
   factionName: string;
+  factions: Faction[];
+  nameAliases: NameAlias[];
   factionDatasheets: DatasheetFull[];
   allDatasheets: DatasheetFull[];
   archetypes: TargetArchetype[];
@@ -78,6 +91,7 @@ interface ListCheckViewProps {
   initialSubFactions?: string[];
   entries: DraftListEntry[];
   onChangeEntries: React.Dispatch<React.SetStateAction<DraftListEntry[]>>;
+  onImportParsedList?: (payload: ImportParsedListPayload) => void;
   onSelectUnit: (
     datasheetId: string,
     unitSize?: number,
@@ -90,6 +104,8 @@ interface ListCheckViewProps {
 export const ListCheckView: React.FC<ListCheckViewProps> = ({
   activeFactionId,
   factionName,
+  factions,
+  nameAliases,
   factionDatasheets,
   allDatasheets,
   archetypes,
@@ -104,6 +120,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
   initialSubFactions,
   entries,
   onChangeEntries,
+  onImportParsedList,
   onSelectUnit,
 }) => {
   const setEntries = onChangeEntries;
@@ -155,6 +172,67 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
   );
   const [copiedList, setCopiedList] = useState(false);
   const [buffPickerEntryUid, setBuffPickerEntryUid] = useState<string | null>(null);
+  const [showPasteModal, setShowPasteModal] = useState(false);
+  const [pasteText, setPasteText] = useState('');
+  const [clipboardHint, setClipboardHint] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!showPasteModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowPasteModal(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showPasteModal]);
+
+  const parsedPreview = useMemo(() => {
+    if (!pasteText.trim()) return null;
+    return parseWarhammerAppList(pasteText, allDatasheets, factions, nameAliases);
+  }, [pasteText, allDatasheets, factions, nameAliases]);
+
+  const handleReadClipboard = async () => {
+    setClipboardHint(null);
+    try {
+      if (!navigator.clipboard?.readText) {
+        setClipboardHint('Zwischenablage-Zugriff nicht verfügbar — bitte einfach mit Strg+V / Cmd+V einfügen.');
+        return;
+      }
+      const txt = await navigator.clipboard.readText();
+      if (!txt.trim()) {
+        setClipboardHint('Die Zwischenablage ist leer.');
+        return;
+      }
+      setPasteText(txt);
+    } catch {
+      setClipboardHint('Browser blockiert automatisches Auslesen — bitte direkt ins Feld mit Strg+V / Cmd+V einfügen.');
+    }
+  };
+
+  const handleApplyParsedList = (append: boolean) => {
+    if (!parsedPreview || parsedPreview.entries.length === 0) return;
+
+    if (parsedPreview.detectedPtsLimit) {
+      setPtsLimit(parsedPreview.detectedPtsLimit);
+    }
+    if (parsedPreview.detectedFactionId === 'SM' && parsedPreview.detectedSubFaction) {
+      setSelectedChapter(parsedPreview.detectedSubFaction);
+    }
+
+    if (onImportParsedList) {
+      onImportParsedList({
+        factionId: parsedPreview.detectedFactionId,
+        entries: parsedPreview.entries,
+        append,
+      });
+    } else {
+      setEntries((prev) => (append ? [...prev, ...parsedPreview.entries] : parsedPreview.entries));
+    }
+
+    setExpandedRosterUids(new Set());
+    setShowPasteModal(false);
+    setPasteText('');
+    setClipboardHint(null);
+  };
 
   const prevFactionRef = useRef<string>(activeFactionId);
   useEffect(() => {
@@ -571,6 +649,19 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setClipboardHint(null);
+                setShowPasteModal(true);
+              }}
+              title="Armeeliste aus der Warhammer 40K App als Text einfügen & automatisch erkennen"
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-amber-500/60 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25 hover:border-amber-400 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <ClipboardPaste className="w-3.5 h-3.5 text-amber-300" />
+              <span>Liste einfügen</span>
+            </button>
+
             {templates.length > 0 && (
               <div className="flex items-center gap-1.5">
                 <Download className="w-3.5 h-3.5 text-[#8C9DB5] shrink-0" />
@@ -2033,6 +2124,260 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
           />
         );
       })()}
+
+      {/* Warhammer 40K App Paste Import Modal */}
+      {showPasteModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/70 backdrop-blur-xs"
+          onClick={() => setShowPasteModal(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Warhammer 40K App Liste einfügen"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl max-h-[90vh] bg-[#0D1422] border border-[#253347] rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+          >
+            {/* Modal Header */}
+            <div className="px-4 py-3 border-b border-[#1E2B3E] flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-[#E6EDF5] flex items-center gap-2">
+                  <ClipboardPaste className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>Armeeliste aus Warhammer 40K App einfügen</span>
+                </h3>
+                <p className="text-[11px] text-[#8C9DB5] mt-0.5">
+                  Fraktion, Space-Marines-Orden, Truppgrößen, Waffen-Varianten und angeschlossene Leader werden automatisch erkannt.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPasteModal(false)}
+                aria-label="Schließen"
+                className="p-1.5 rounded-lg bg-[#101826] border border-[#253347] text-[#94A3B8] hover:text-[#E6EDF5] cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={handleReadClipboard}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg bg-[#101826] border border-[#253347] text-[#E6EDF5] hover:border-amber-500/60 hover:text-amber-200 transition-colors cursor-pointer"
+                >
+                  <ClipboardPaste className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Aus Zwischenablage einfügen</span>
+                </button>
+                {pasteText && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPasteText('');
+                      setClipboardHint(null);
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] text-[#8C9DB5] hover:text-rose-300 cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                    <span>Feld leeren</span>
+                  </button>
+                )}
+              </div>
+
+              {clipboardHint && (
+                <div className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5">
+                  {clipboardHint}
+                </div>
+              )}
+
+              <textarea
+                value={pasteText}
+                onChange={(e) => setPasteText(e.target.value)}
+                rows={7}
+                autoFocus
+                placeholder={`Hier den kopierten Export-Text aus der Warhammer 40K App einfügen (Strg+V / Cmd+V)…\n\nBeispiel:\nMy Dark Angels Turnier Liste (1990 points)\nSpace Marines\nDark Angels\nStrike Force (2000 points)\n\nCHARACTERS\nLion El'Jonson (415 points)\n...`}
+                className="w-full bg-[#0A0F1A] border border-[#253347] rounded-xl p-3 text-xs font-mono text-[#E6EDF5] placeholder:text-[#5B6E87] focus:outline-none focus:border-amber-500 resize-y"
+              />
+
+              {/* Live Parse Preview */}
+              {parsedPreview && (
+                <div className="space-y-3 pt-1">
+                  {/* Detected Metadata Badges */}
+                  <div className="rounded-xl bg-[#101826] border border-[#1E2B3E] p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                        <span className="font-semibold text-[#E6EDF5]">
+                          {parsedPreview.detectedFactionName}
+                        </span>
+                        {parsedPreview.detectedSubFaction && (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-200 text-[11px] font-medium">
+                            {parsedPreview.detectedSubFaction}
+                          </span>
+                        )}
+                        {parsedPreview.detectedFactionId &&
+                          parsedPreview.detectedFactionId !== activeFactionId && (
+                            <span className="px-2 py-0.5 rounded-full bg-sky-500/15 border border-sky-500/40 text-sky-200 text-[10px]">
+                              Fraktion wechselt automatisch
+                            </span>
+                          )}
+                        {parsedPreview.detectedDisposition && (
+                          <span className="px-2 py-0.5 rounded-full bg-[#0A0F1A] border border-[#253347] text-[#CBD5E1] text-[10px]">
+                            {parsedPreview.detectedDisposition}
+                          </span>
+                        )}
+                        {parsedPreview.detectedPtsLimit && (
+                          <span className="px-2 py-0.5 rounded-full bg-[#0A0F1A] border border-[#253347] text-[#94A3B8] font-mono text-[10px]">
+                            Limit: {parsedPreview.detectedPtsLimit} Pkt
+                          </span>
+                        )}
+                      </div>
+                      <span className="font-mono text-xs text-amber-300 font-semibold tabular-nums">
+                        {parsedPreview.entries.reduce((s, e) => s + e.quantity, 0)} Einheiten ·{' '}
+                        {parsedPreview.resolvedTotalPts} Pkt
+                        {parsedPreview.declaredTotalPts !== null &&
+                        parsedPreview.declaredTotalPts !== parsedPreview.resolvedTotalPts
+                          ? ` (App: ${parsedPreview.declaredTotalPts})`
+                          : ''}
+                      </span>
+                    </div>
+
+                    {parsedPreview.detectedDetachment && (
+                      <div className="text-[11px] text-[#8C9DB5]">
+                        Detachment: <span className="text-[#CBD5E1]">{parsedPreview.detectedDetachment}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Matched Entries Preview */}
+                  {parsedPreview.entries.length > 0 ? (
+                    <div className="space-y-1.5">
+                      <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-300/90">
+                        Erkannte Einträge für Listen-Check ({parsedPreview.entries.length} Zeilen)
+                      </div>
+                      <div className="max-h-52 overflow-y-auto rounded-xl bg-[#0A0F1A] border border-[#1E2B3E] divide-y divide-[#182234]">
+                        {parsedPreview.entries.map((entry) => {
+                          const ds = dsMap.get(entry.datasheetId);
+                          const leaderDs = entry.leaderId ? dsMap.get(entry.leaderId) : null;
+                          const variants = ds
+                            ? generateLoadoutVariants(ds, 'both', entry.unitSize, true)
+                            : [];
+                          const chosen =
+                            (entry.variantLabel
+                              ? variants.find((v) => v.variantLabel === entry.variantLabel)
+                              : undefined) ?? variants[0];
+                          const unitPts =
+                            (chosen?.pts ?? (ds ? getDatasheetBasePts(ds) : 0)) +
+                            (leaderDs ? getDatasheetBasePts(leaderDs) : 0);
+
+                          return (
+                            <div
+                              key={entry.uid}
+                              className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                            >
+                              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                <span className="font-mono text-amber-300 font-semibold tabular-nums shrink-0">
+                                  {entry.quantity}×
+                                </span>
+                                <span className="font-medium text-[#E6EDF5] truncate">
+                                  {ds?.name ?? entry.datasheetId}
+                                </span>
+                                <span className="font-mono text-[10px] text-[#7D8FA8] tabular-nums">
+                                  ({entry.unitSize} Mod.)
+                                </span>
+                                {entry.variantLabel && (
+                                  <span className="px-1.5 py-0.2 rounded bg-sky-500/15 border border-sky-500/35 text-sky-200 text-[10px]">
+                                    {entry.variantLabel}
+                                  </span>
+                                )}
+                                {leaderDs && (
+                                  <span className="px-1.5 py-0.2 rounded bg-violet-500/15 border border-violet-500/35 text-violet-200 text-[10px]">
+                                    + {leaderDs.name}
+                                  </span>
+                                )}
+                              </div>
+                              <span className="font-mono text-[11px] text-[#CBD5E1] tabular-nums shrink-0">
+                                {unitPts * entry.quantity} Pkt
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-200">
+                      Es konnten keine Einheiten erkannt werden. Bitte kopiere den vollständigen Text-Export aus der Warhammer 40K App (inkl. Punkteangaben in Klammern wie <code>(255 points)</code>).
+                    </div>
+                  )}
+
+                  {/* Unmatched Units Warning */}
+                  {parsedPreview.unmatchedUnits.length > 0 && (
+                    <div className="rounded-xl bg-amber-500/10 border border-amber-500/35 p-3 space-y-1.5">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-200">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                        <span>
+                          {parsedPreview.unmatchedUnits.length} Einheit
+                          {parsedPreview.unmatchedUnits.length > 1 ? 'en' : ''} nicht im aktiven Snapshot gefunden:
+                        </span>
+                      </div>
+                      <ul className="text-[11px] text-amber-200/85 space-y-0.5 pl-5 list-disc">
+                        {parsedPreview.unmatchedUnits.map((u, idx) => (
+                          <li key={`unm-${idx}`}>
+                            <strong>{u.rawName}</strong> ({u.pts} Pkt)
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {/* Informational Notes */}
+                  {parsedPreview.notes.length > 0 && (
+                    <div className="space-y-1 text-[11px] text-[#8C9DB5]">
+                      {parsedPreview.notes.map((note, idx) => (
+                        <div key={`note-${idx}`}>• {note}</div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="px-4 py-3 border-t border-[#1E2B3E] bg-[#0A0F1A]/80 flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowPasteModal(false)}
+                className="px-3 py-1.5 text-xs font-medium rounded-lg bg-[#101826] border border-[#253347] text-[#94A3B8] hover:text-[#E6EDF5] cursor-pointer"
+              >
+                Abbrechen
+              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {entries.length > 0 &&
+                  parsedPreview &&
+                  parsedPreview.entries.length > 0 &&
+                  (!parsedPreview.detectedFactionId ||
+                    parsedPreview.detectedFactionId === activeFactionId) && (
+                    <button
+                      type="button"
+                      onClick={() => handleApplyParsedList(true)}
+                      className="px-3 py-1.5 text-xs font-medium rounded-lg bg-[#162235] border border-[#2C3E58] text-[#E6EDF5] hover:border-amber-500/50 hover:text-amber-200 transition-colors cursor-pointer"
+                    >
+                      An aktuelle Liste anhängen
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  disabled={!parsedPreview || parsedPreview.entries.length === 0}
+                  onClick={() => handleApplyParsedList(false)}
+                  className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-amber-500 hover:bg-amber-400 text-[#0A0F1A] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                >
+                  In Listen-Check übernehmen
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
