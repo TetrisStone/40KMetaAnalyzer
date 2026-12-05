@@ -1580,7 +1580,7 @@ export const TournamentListsView: React.FC<TournamentListsViewProps> = ({
                   className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-md bg-[#0A0F1A] border border-[#253347] text-[#CBD5E1] hover:border-amber-500/50 hover:text-amber-200 cursor-pointer"
                 >
                   <ScrollText className="w-3 h-3 text-amber-400" />
-                  <span>{showOwnListInDrawer ? 'Eigene Liste zuklappen' : 'Eigene Liste anzeigen'}</span>
+                  <span>{showOwnListInDrawer ? 'Liste zuklappen' : 'Liste anzeigen'}</span>
                 </button>
               </div>
 
