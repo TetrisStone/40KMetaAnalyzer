@@ -138,6 +138,7 @@ export default function App() {
       entries: loadSavedList(activeFactionId),
     })
   );
+  const [draftSourceEventId, setDraftSourceEventId] = useState<string | null>(null);
   const [listToast, setListToast] = useState<{ label: string; totalPts: number } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -235,6 +236,7 @@ export default function App() {
       saveDraftList(targetFactionId, nextEntries);
       setActiveFactionId(targetFactionId);
       setDraftState({ factionId: targetFactionId, entries: nextEntries });
+      setDraftSourceEventId(entry.eventId);
       setActiveTab('listcheck');
     },
     [data, activeFactionId, setActiveFactionId, setActiveTab]
@@ -271,6 +273,9 @@ export default function App() {
         setActiveFactionId(targetFactionId);
       }
       setDraftState({ factionId: targetFactionId, entries: nextEntries });
+      if (!payload.append) {
+        setDraftSourceEventId(null);
+      }
     },
     [data, activeFactionId, draftState, setActiveFactionId]
   );
@@ -852,6 +857,7 @@ export default function App() {
                   allDatasheets={data.datasheets}
                   archetypes={data.archetypes}
                   events={data.events}
+                  participants={data.participants}
                   lists={data.lists}
                   listUnits={data.listUnits}
                   listAttachments={data.listAttachments ?? []}
@@ -862,6 +868,7 @@ export default function App() {
                   entries={draftEntries}
                   onChangeEntries={setDraftEntries}
                   onImportParsedList={handleImportParsedList}
+                  sourceEventId={draftSourceEventId}
                   initialSubFactions={
                     activeFactionId === 'SM' ? rankingViewState.selectedSubFactions : undefined
                   }

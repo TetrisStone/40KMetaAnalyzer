@@ -12,6 +12,7 @@ import {
   Search,
   SlidersHorizontal,
   Trash2,
+  Trophy,
   UserPlus,
   X,
   Zap,
@@ -38,6 +39,7 @@ import {
   TargetArchetype,
   TournamentEvent,
   TournamentGame,
+  TournamentParticipant,
 } from '../types/domain';
 import {
   AbilityMode,
@@ -47,6 +49,7 @@ import {
 } from '../analytics/mathhammer';
 import {
   buildTournamentTemplates,
+  computeTournamentFieldComparison,
   DraftListEntry,
   evaluateArmyList,
   ListCheckPhaseMode,
@@ -81,6 +84,7 @@ interface ListCheckViewProps {
   allDatasheets: DatasheetFull[];
   archetypes: TargetArchetype[];
   events: TournamentEvent[];
+  participants: TournamentParticipant[];
   lists: ArmyList[];
   listUnits: ListUnit[];
   listAttachments: ListAttachment[];
@@ -89,6 +93,7 @@ interface ListCheckViewProps {
   ctx: CombatContext;
   rules: RulesConfig;
   initialSubFactions?: string[];
+  sourceEventId?: string | null;
   entries: DraftListEntry[];
   onChangeEntries: React.Dispatch<React.SetStateAction<DraftListEntry[]>>;
   onImportParsedList?: (payload: ImportParsedListPayload) => void;
@@ -110,6 +115,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
   allDatasheets,
   archetypes,
   events,
+  participants,
   lists,
   listUnits,
   listAttachments,
@@ -118,6 +124,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
   ctx,
   rules,
   initialSubFactions,
+  sourceEventId,
   entries,
   onChangeEntries,
   onImportParsedList,
@@ -156,10 +163,19 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
   );
   const advisorSectionRef = useRef<HTMLDivElement | null>(null);
   const [expandedRosterUids, setExpandedRosterUids] = useState<Set<string>>(() => new Set());
-  const [detailTab, setDetailTab] = usePersistedState<'archetypes' | 'defense' | 'units'>(
-    'listcheck.detailTab',
-    'archetypes'
+  const [detailTab, setDetailTab] = usePersistedState<
+    'archetypes' | 'field' | 'defense' | 'units'
+  >('listcheck.detailTab', 'archetypes');
+  const [benchmarkEventIds, setBenchmarkEventIds] = usePersistedState<string[]>(
+    'listcheck.benchmarkEventIds.v1',
+    []
   );
+  const [showBenchmarkPicker, setShowBenchmarkPicker] = useState(false);
+  const [benchmarkSearch, setBenchmarkSearch] = useState('');
+  const [fieldVerdictFilter, setFieldVerdictFilter] = useState<
+    'all' | 'favorable' | 'even' | 'tough'
+  >('all');
+  const benchmarkPickerRef = useRef<HTMLDivElement | null>(null);
   const [selectedChapter, setSelectedChapter] = usePersistedState<string>(
     'listcheck.selectedChapter',
     () => {
@@ -175,6 +191,24 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
   const [showPasteModal, setShowPasteModal] = useState(false);
   const [pasteText, setPasteText] = useState('');
   const [clipboardHint, setClipboardHint] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!showBenchmarkPicker) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (benchmarkPickerRef.current && !benchmarkPickerRef.current.contains(e.target as Node)) {
+        setShowBenchmarkPicker(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowBenchmarkPicker(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showBenchmarkPicker]);
 
   useEffect(() => {
     if (!showPasteModal) return;
@@ -334,6 +368,47 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
     ]
   );
 
+  const benchmarkEventOptions = useMemo(() => {
+    const listCountByEvent = new Map<string, number>();
+    const parsedListIds = new Set(listUnits.map((lu) => lu.list_id));
+    for (const l of lists) {
+      if (!parsedListIds.has(l.id)) continue;
+      listCountByEvent.set(l.event_id, (listCountByEvent.get(l.event_id) ?? 0) + 1);
+    }
+    return [...events]
+      .filter((ev) => (listCountByEvent.get(ev.id) ?? 0) > 0)
+      .sort((a, b) => b.start_date.localeCompare(a.start_date) || b.players - a.players)
+      .map((ev) => ({
+        id: ev.id,
+        name: ev.name.trim(),
+        date: ev.start_date,
+        country: ev.city ? `${ev.country} · ${ev.city}` : ev.country,
+        players: ev.players,
+        parsedLists: listCountByEvent.get(ev.id) ?? 0,
+      }));
+  }, [events, lists, listUnits]);
+
+  // Keep only event IDs that still exist in current snapshot
+  const activeBenchmarkEventIds = useMemo(() => {
+    if (benchmarkEventIds.length === 0) return [];
+    const validIds = new Set(benchmarkEventOptions.map((o) => o.id));
+    return benchmarkEventIds.filter((id) => validIds.has(id));
+  }, [benchmarkEventIds, benchmarkEventOptions]);
+
+  const benchmarkScopedInput = useMemo(() => {
+    if (activeBenchmarkEventIds.length === 0) return undefined;
+    const evSet = new Set(activeBenchmarkEventIds);
+    const scopedListIds = new Set(
+      lists.filter((l) => evSet.has(l.event_id)).map((l) => l.id)
+    );
+    const scopedListUnits = listUnits.filter((lu) => scopedListIds.has(lu.list_id));
+    return {
+      isCustomTournament: true,
+      scopedListUnits,
+      scopedListsCount: scopedListIds.size,
+    };
+  }, [activeBenchmarkEventIds, lists, listUnits]);
+
   const evaluation = useMemo(
     () =>
       evaluateArmyList(
@@ -346,7 +421,8 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
         ctx,
         rules,
         ptsLimit,
-        phaseMode
+        phaseMode,
+        benchmarkScopedInput
       ),
     [
       entries,
@@ -359,8 +435,42 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
       rules,
       ptsLimit,
       phaseMode,
+      benchmarkScopedInput,
     ]
   );
+
+  const benchmarkComparison = useMemo(
+    () =>
+      computeTournamentFieldComparison(
+        evaluation,
+        activeBenchmarkEventIds,
+        events,
+        participants,
+        lists,
+        listUnits,
+        factions,
+        allDatasheets,
+        archetypes
+      ),
+    [
+      evaluation,
+      activeBenchmarkEventIds,
+      events,
+      participants,
+      lists,
+      listUnits,
+      factions,
+      allDatasheets,
+      archetypes,
+    ]
+  );
+
+  // If user switches back to Gesamt-Meta while viewing the 'field' tab, return to 'archetypes'
+  useEffect(() => {
+    if (!benchmarkComparison.isCustomTournament && detailTab === 'field') {
+      setDetailTab('archetypes');
+    }
+  }, [benchmarkComparison.isCustomTournament, detailTab, setDetailTab]);
 
   const remainingPts = Math.max(0, ptsLimit - evaluation.totalPts);
   const activeBudgetCap =
@@ -575,6 +685,9 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
           name: r.archetype.label.replace(/\s*\([^)]*\)/g, ''),
           fullLabel: r.archetype.label,
           metaPct: Number((r.metaWeight * 100).toFixed(1)),
+          globalMetaPct: Number((r.globalMetaWeight * 100).toFixed(1)),
+          listSharePct: Math.round(r.benchmarkListShare * 100),
+          isRare: r.isRareInBenchmark,
           targetPts: Math.round(r.targetTotalPts),
           targetWounds: r.targetTotalWounds,
           targetModels: r.archetype.models,
@@ -584,6 +697,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
           tradeRatio: Number(r.killTradeRatio.toFixed(2)),
           chartRatio: cappedRatio,
           coverageStatus: r.coverageStatus,
+          effectiveCoverageStatus: r.effectiveCoverageStatus,
           coverageLabel: r.coverageLabel,
           items: r.killPackageItems,
           woundsDone: Number(r.killPackageWounds.toFixed(1)),
@@ -592,6 +706,28 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
       }),
     [evaluation.archetypeOutputs]
   );
+
+  const filteredBenchmarkEvents = useMemo(() => {
+    const q = benchmarkSearch.trim().toLowerCase();
+    if (!q) return benchmarkEventOptions;
+    return benchmarkEventOptions.filter(
+      (ev) =>
+        ev.name.toLowerCase().includes(q) ||
+        ev.date.includes(q) ||
+        ev.country.toLowerCase().includes(q)
+    );
+  }, [benchmarkEventOptions, benchmarkSearch]);
+
+  const sourceEventOption = useMemo(
+    () => (sourceEventId ? benchmarkEventOptions.find((e) => e.id === sourceEventId) ?? null : null),
+    [sourceEventId, benchmarkEventOptions]
+  );
+
+  const toggleBenchmarkEvent = (evId: string) => {
+    setBenchmarkEventIds((prev) =>
+      prev.includes(evId) ? prev.filter((id) => id !== evId) : [...prev, evId]
+    );
+  };
 
   const coveredPillarsCount = evaluation.pillars.filter((p) => p.status === 'covered').length;
   const pctUsed = ptsLimit > 0 ? Math.min(100, (evaluation.totalPts / ptsLimit) * 100) : 0;
@@ -708,6 +844,174 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Benchmark Scope Row: Check against Global Meta OR any chosen Tournament(s) */}
+        {benchmarkEventOptions.length > 0 && (
+          <div className="pt-2.5 border-t border-[#1A2434] flex flex-wrap items-center gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#6E8099] shrink-0">
+              <Trophy className="w-3.5 h-3.5 text-amber-400/90" />
+              Prüfen gegen:
+            </span>
+
+            <button
+              type="button"
+              onClick={() => setBenchmarkEventIds([])}
+              className={`px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
+                activeBenchmarkEventIds.length === 0
+                  ? 'bg-amber-500 text-[#0A0F1A] border-amber-400 font-semibold'
+                  : 'bg-[#0A0F1A] border-[#253347] text-[#CBD5E1] hover:border-[#3B4E6B]'
+              }`}
+            >
+              Gesamt-Meta ({benchmarkEventOptions.length} Turniere)
+            </button>
+
+            <div ref={benchmarkPickerRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setShowBenchmarkPicker((prev) => !prev)}
+                aria-expanded={showBenchmarkPicker}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer max-w-[300px] ${
+                  activeBenchmarkEventIds.length > 0
+                    ? 'bg-sky-500/15 border-sky-400/60 text-sky-200 font-semibold'
+                    : 'bg-[#0A0F1A] border-[#253347] text-[#CBD5E1] hover:border-[#3B4E6B]'
+                }`}
+              >
+                <span className="truncate">
+                  {activeBenchmarkEventIds.length === 0
+                    ? 'Turnier(e) wählen…'
+                    : activeBenchmarkEventIds.length === 1
+                    ? `Turnier: ${benchmarkComparison.label}`
+                    : `${activeBenchmarkEventIds.length} Turniere ausgewählt`}
+                </span>
+                {activeBenchmarkEventIds.length > 0 ? (
+                  <span
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Zurück auf Gesamt-Meta"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setBenchmarkEventIds([]);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.stopPropagation();
+                        setBenchmarkEventIds([]);
+                      }
+                    }}
+                    className="ml-0.5 p-0.5 rounded hover:bg-sky-500/25 text-sky-300"
+                  >
+                    <X className="w-3 h-3" />
+                  </span>
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5 text-[#6E8099] shrink-0" />
+                )}
+              </button>
+
+              {showBenchmarkPicker && (
+                <div className="absolute left-0 z-40 mt-1.5 w-80 max-w-[90vw] rounded-xl bg-[#0D1422] border border-[#253347] shadow-2xl overflow-hidden">
+                  <div className="p-2 border-b border-[#1E2B3E] flex items-center gap-1.5">
+                    <div className="relative flex-1">
+                      <Search className="w-3.5 h-3.5 text-[#6E8099] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={benchmarkSearch}
+                        onChange={(e) => setBenchmarkSearch(e.target.value)}
+                        placeholder="Turnier suchen (Name, Datum)…"
+                        autoFocus
+                        className="w-full bg-[#0A0F1A] border border-[#253347] rounded-md pl-7 pr-6 py-1 text-xs text-[#E6EDF5] placeholder:text-[#5B6E87] focus:outline-none focus:border-amber-500"
+                      />
+                      {benchmarkSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setBenchmarkSearch('')}
+                          className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[#6E8099] hover:text-[#E6EDF5] cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                    {activeBenchmarkEventIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setBenchmarkEventIds([])}
+                        className="px-2 py-1 text-[11px] text-amber-300 hover:text-amber-200 whitespace-nowrap cursor-pointer"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                  <div className="max-h-72 overflow-y-auto p-1 space-y-0.5">
+                    {filteredBenchmarkEvents.length === 0 ? (
+                      <div className="px-3 py-4 text-xs text-center text-[#6E8099]">
+                        Kein passendes Turnier gefunden
+                      </div>
+                    ) : (
+                      filteredBenchmarkEvents.map((ev) => {
+                        const checked = activeBenchmarkEventIds.includes(ev.id);
+                        return (
+                          <button
+                            key={ev.id}
+                            type="button"
+                            onClick={() => toggleBenchmarkEvent(ev.id)}
+                            className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs transition-colors cursor-pointer ${
+                              checked
+                                ? 'bg-sky-500/15 text-sky-200'
+                                : 'text-[#CBD5E1] hover:bg-[#141F33]'
+                            }`}
+                          >
+                            <span className="flex items-start gap-2 min-w-0">
+                              <span
+                                className={`mt-0.5 w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 ${
+                                  checked
+                                    ? 'bg-sky-400 border-sky-400 text-[#0A0F1A]'
+                                    : 'border-[#334663] bg-[#0A0F1A]'
+                                }`}
+                              >
+                                {checked && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                              </span>
+                              <span className="min-w-0">
+                                <span className="block truncate font-medium">{ev.name}</span>
+                                <span className="block truncate text-[10px] text-[#6E8099] font-mono">
+                                  {ev.date} · {ev.country} · {ev.players} Sp.
+                                </span>
+                              </span>
+                            </span>
+                            <span className="font-mono text-[10px] text-[#7D8FA8] tabular-nums shrink-0">
+                              {ev.parsedLists} L
+                            </span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {sourceEventOption &&
+              !(
+                activeBenchmarkEventIds.length === 1 &&
+                activeBenchmarkEventIds[0] === sourceEventOption.id
+              ) && (
+                <button
+                  type="button"
+                  onClick={() => setBenchmarkEventIds([sourceEventOption.id])}
+                  title="Liste direkt gegen das Turnier prüfen, in dem sie gespielt wurde"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-lg bg-amber-500/10 border border-amber-500/35 text-amber-200 hover:bg-amber-500/20 transition-colors cursor-pointer max-w-[260px]"
+                >
+                  <span className="truncate">
+                    Ursprungs-Turnier: {sourceEventOption.name}
+                  </span>
+                </button>
+              )}
+
+            {activeBenchmarkEventIds.length > 0 && (
+              <span className="text-[11px] font-mono text-[#7D8FA8] ml-auto">
+                {benchmarkComparison.listsCount} Listen im Vergleichsfeld
+              </span>
+            )}
+          </div>
+        )}
 
         {showOptionsBar && (
           <div className="pt-2.5 border-t border-[#1E2B3E] flex flex-wrap items-center gap-2.5">
@@ -1569,16 +1873,198 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
             mobileView === 'analysis' ? 'block' : 'hidden xl:block'
           } xl:col-span-7 space-y-4`}
         >
+          {/* Tournament vs. Global Meta Comparison Banner (when 1+ tournaments selected) */}
+          {benchmarkComparison.isCustomTournament && (
+            <div className="bg-[#0F1A2C] border border-sky-500/35 rounded-xl p-3.5 sm:p-4 space-y-3 shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-500/15 border border-sky-400/40 text-sky-200 text-[10px] font-semibold uppercase tracking-wider">
+                    <Trophy className="w-3 h-3" />
+                    Turnier-Check
+                  </span>
+                  <h3 className="text-sm font-semibold text-[#E6EDF5] truncate">
+                    {benchmarkComparison.label}
+                  </h3>
+                  <span className="text-[11px] font-mono text-[#8C9DB5]">
+                    ({benchmarkComparison.listsCount} Listen)
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setBenchmarkEventIds([])}
+                  className="text-[11px] text-[#94A3B8] hover:text-amber-200 transition-colors cursor-pointer"
+                >
+                  Zurück zu Gesamt-Meta
+                </button>
+              </div>
+
+              {entries.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {/* Field-Fit vs Meta-Fit */}
+                  <div className="rounded-lg bg-[#0A0F1A] border border-[#1E2B3E] px-3 py-2">
+                    <div className="text-[10px] uppercase tracking-wider text-[#6E8099]">
+                      Turnier-Fit vs. Meta
+                    </div>
+                    <div className="flex items-baseline gap-2 mt-0.5 font-mono tabular-nums">
+                      <span
+                        className={`text-base font-bold ${
+                          benchmarkComparison.benchmarkFitPct >= 75
+                            ? 'text-emerald-400'
+                            : benchmarkComparison.benchmarkFitPct >= 58
+                            ? 'text-amber-300'
+                            : 'text-rose-400'
+                        }`}
+                      >
+                        {benchmarkComparison.benchmarkFitPct.toFixed(0)} %
+                      </span>
+                      <span className="text-[11px] text-[#7D8FA8]">
+                        (Meta {benchmarkComparison.globalMetaFitPct.toFixed(0)} %)
+                      </span>
+                      <span
+                        className={`text-[11px] font-semibold ${
+                          benchmarkComparison.fitDeltaPct > 1
+                            ? 'text-emerald-400'
+                            : benchmarkComparison.fitDeltaPct < -1
+                            ? 'text-rose-400'
+                            : 'text-[#8C9DB5]'
+                        }`}
+                      >
+                        {benchmarkComparison.fitDeltaPct >= 0 ? '+' : ''}
+                        {benchmarkComparison.fitDeltaPct.toFixed(1)} %
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Efficiency vs Meta */}
+                  <div className="rounded-lg bg-[#0A0F1A] border border-[#1E2B3E] px-3 py-2">
+                    <div className="text-[10px] uppercase tracking-wider text-[#6E8099]">
+                      Offensiv-Effizienz im Feld
+                    </div>
+                    <div className="flex items-baseline gap-2 mt-0.5 font-mono tabular-nums">
+                      <span className="text-base font-bold text-amber-300">
+                        {benchmarkComparison.benchmarkEffPct.toFixed(1)} %
+                      </span>
+                      <span className="text-[11px] text-[#7D8FA8]">
+                        (Meta {benchmarkComparison.globalMetaEffPct.toFixed(1)} %)
+                      </span>
+                      <span
+                        className={`text-[11px] font-semibold ${
+                          benchmarkComparison.effDeltaPct > 0.5
+                            ? 'text-emerald-400'
+                            : benchmarkComparison.effDeltaPct < -0.5
+                            ? 'text-rose-400'
+                            : 'text-[#8C9DB5]'
+                        }`}
+                      >
+                        {benchmarkComparison.effDeltaPct >= 0 ? '+' : ''}
+                        {benchmarkComparison.effDeltaPct.toFixed(1)} %
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Opponent Lists Matchup Split */}
+                  {(() => {
+                    const tot = Math.max(
+                      1,
+                      benchmarkComparison.favorableListsCount +
+                        benchmarkComparison.evenListsCount +
+                        benchmarkComparison.toughListsCount
+                    );
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => setDetailTab('field')}
+                        title="Alle gegnerischen Listen dieses Turniers anzeigen"
+                        className="rounded-lg bg-[#0A0F1A] border border-[#1E2B3E] hover:border-sky-500/50 px-3 py-2 text-left transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-[#6E8099]">
+                          <span>Gegner-Listen im Turnier</span>
+                          <span className="text-sky-300 normal-case">Details →</span>
+                        </div>
+                        <div className="flex items-center gap-2 mt-1 font-mono text-[11px] tabular-nums">
+                          <span className="text-emerald-400 font-semibold">
+                            {benchmarkComparison.favorableListsCount} passend
+                          </span>
+                          <span className="text-amber-300">
+                            {benchmarkComparison.evenListsCount} ausgegl.
+                          </span>
+                          <span className="text-rose-400">
+                            {benchmarkComparison.toughListsCount} schwer
+                          </span>
+                        </div>
+                        <div className="mt-1.5 h-1.5 w-full rounded-full bg-[#162235] overflow-hidden flex">
+                          <div
+                            className="bg-emerald-400 h-full"
+                            style={{
+                              width: `${(benchmarkComparison.favorableListsCount / tot) * 100}%`,
+                            }}
+                          />
+                          <div
+                            className="bg-amber-400 h-full"
+                            style={{
+                              width: `${(benchmarkComparison.evenListsCount / tot) * 100}%`,
+                            }}
+                          />
+                          <div
+                            className="bg-rose-400 h-full"
+                            style={{
+                              width: `${(benchmarkComparison.toughListsCount / tot) * 100}%`,
+                            }}
+                          />
+                        </div>
+                      </button>
+                    );
+                  })()}
+                </div>
+              )}
+
+              {/* Field Archetype Highlights */}
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#8C9DB5] pt-1 border-t border-[#1A2434]">
+                <span className="text-[#6E8099] font-medium">Top im Turnier:</span>
+                {benchmarkComparison.topArchetypes.slice(0, 3).map((a) => (
+                  <span key={a.id} className="font-mono tabular-nums text-[#CBD5E1]">
+                    {a.label}{' '}
+                    <strong className="text-[#E6EDF5]">{(a.share * 100).toFixed(0)} %</strong>
+                    {Math.abs(a.delta) >= 0.02 && (
+                      <span
+                        className={`ml-1 text-[10px] ${
+                          a.delta > 0 ? 'text-sky-300' : 'text-[#6E8099]'
+                        }`}
+                      >
+                        ({a.delta > 0 ? '+' : ''}
+                        {(a.delta * 100).toFixed(0)} %)
+                      </span>
+                    )}
+                  </span>
+                ))}
+                {benchmarkComparison.rareArchetypes.length > 0 && (
+                  <span className="text-[#7D8FA8]">
+                    · Kaum vertreten:{' '}
+                    {benchmarkComparison.rareArchetypes
+                      .slice(0, 3)
+                      .map((r) => `${r.label} (${(r.share * 100).toFixed(0)} %)`)
+                      .join(', ')}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* KPI Strip */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div className="bg-[#101826] border border-[#1E2B3E] rounded-xl px-4 py-3">
-              <div className="text-[11px] text-[#8C9DB5]">Meta-Output / Runde</div>
+              <div className="text-[11px] text-[#8C9DB5]">
+                {benchmarkComparison.isCustomTournament
+                  ? 'Turnier-Output / Runde'
+                  : 'Meta-Output / Runde'}
+              </div>
               <div className="text-lg font-bold font-mono tabular-nums text-amber-300 mt-0.5">
                 {Math.round(evaluation.metaTotalPtsPerTurn)} Pkt
               </div>
               <div className="text-[11px] font-mono tabular-nums text-[#8C9DB5] mt-0.5">
                 FK {Math.round(evaluation.metaRangedPtsPerTurn)} · NK{' '}
                 {Math.round(evaluation.metaMeleePtsPerTurn)}
+                {entries.length > 0 ? ` · Fit ${evaluation.benchmarkFitPct.toFixed(0)} %` : ''}
               </div>
             </div>
 
@@ -1615,8 +2101,16 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
 
           {/* 5-Pillar Competitive Checklist (Traffic-Light Dashboard Grid) */}
           <CollapsibleSection
-            title="5-Säulen-Check (Optimaler 1-Runden-Kill-Einsatz)"
-            subtitle="Minimal nötige Punkte deiner Liste, um 1 gegnerische Ziel-Einheit in 1 Runde sauber rauszunehmen"
+            title={
+              benchmarkComparison.isCustomTournament
+                ? `5-Säulen-Check gegen ${benchmarkComparison.label}`
+                : '5-Säulen-Check (Optimaler 1-Runden-Kill-Einsatz)'
+            }
+            subtitle={
+              benchmarkComparison.isCustomTournament
+                ? 'Seltene Zielprofile (< 2,5 % im gewählten Turnier) werden automatisch entschärft'
+                : 'Minimal nötige Punkte deiner Liste, um 1 gegnerische Ziel-Einheit in 1 Runde sauber rauszunehmen'
+            }
             badge={`${coveredPillarsCount} / 5 abgedeckt`}
             badgeTone={coveredPillarsCount >= 4 ? 'emerald' : coveredPillarsCount >= 2 ? 'amber' : 'neutral'}
             defaultOpen={true}
@@ -1683,7 +2177,11 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
           {/* Primary Chart: Required Trade Ratio for 1 Clean Kill across all 12 Archetypes */}
           <CollapsibleSection
             title="Benötigter Einsatz für 1 Ziel-Kill (Trade-Faktor)"
-            subtitle="Kürzere Balken sind besser: ≤ 1,65× = Stark · ≤ 2,40× = Solide · > 2,40× = Zu teuer / Lücke"
+            subtitle={
+              benchmarkComparison.isCustomTournament
+                ? 'Kürzere Balken sind besser: ≤ 1,65× = Stark · ≤ 2,40× = Solide · Grau = Im gewählten Turnier selten (< 2,5 %)'
+                : 'Kürzere Balken sind besser: ≤ 1,65× = Stark · ≤ 2,40× = Solide · > 2,40× = Zu teuer / Lücke'
+            }
             defaultOpen={true}
             headerActions={
               <div className="hidden sm:flex items-center gap-3 text-[11px] text-[#8C9DB5]">
@@ -1699,6 +2197,12 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                   <span className="w-2.5 h-2.5 rounded-sm bg-red-400" />
                   Lücke
                 </span>
+                {benchmarkComparison.isCustomTournament && (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-sm bg-slate-600" />
+                    Selten
+                  </span>
+                )}
               </div>
             }
           >
@@ -1737,8 +2241,15 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                           <div className="bg-[#0E1522] border border-[#253347] rounded-md p-3 text-xs space-y-1.5 shadow-xl max-w-xs">
                             <div className="font-semibold text-[#E6EDF5]">{d.fullLabel}</div>
                             <div className="text-[11px] text-[#8C9DB5]">
-                              Ziel: {d.targetModels} Mod. · {d.targetWounds} W · {d.targetPts} Pkt (Meta{' '}
-                              {d.metaPct.toFixed(1)} %)
+                              Ziel: {d.targetModels} Mod. · {d.targetWounds} W · {d.targetPts} Pkt
+                              {benchmarkComparison.isCustomTournament ? (
+                                <div className="font-mono mt-0.5 text-sky-300">
+                                  Turnier: {d.metaPct.toFixed(1)} % ({d.listSharePct} % d. Listen) · Meta:{' '}
+                                  {d.globalMetaPct.toFixed(1)} %
+                                </div>
+                              ) : (
+                                <> (Meta {d.metaPct.toFixed(1)} %)</>
+                              )}
                             </div>
                             <div className="font-mono tabular-nums space-y-0.5 pt-1 border-t border-[#1F2A3C]">
                               {d.killable ? (
@@ -1797,9 +2308,11 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                     <Bar dataKey="chartRatio" name="Einsatz-Faktor (× Zielwert)" radius={[0, 4, 4, 0]}>
                       {chartData.map((d) => {
                         const color =
-                          d.coverageStatus === 'strong'
+                          d.effectiveCoverageStatus === 'irrelevant'
+                            ? '#475569'
+                            : d.effectiveCoverageStatus === 'strong'
                             ? '#34D399'
-                            : d.coverageStatus === 'solid'
+                            : d.effectiveCoverageStatus === 'solid'
                             ? '#F59E0B'
                             : '#F87171';
                         return <Cell key={d.fullLabel} fill={color} />;
@@ -1816,13 +2329,21 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
 
           {/* Detail Sub-Tabs */}
           <div className="space-y-3">
-            <div className="flex items-center gap-1 bg-[#111827] border border-[#1F2A3C] rounded-lg p-1 w-fit">
+            <div className="flex items-center gap-1 bg-[#111827] border border-[#1F2A3C] rounded-lg p-1 w-fit overflow-x-auto max-w-full">
               {(
                 [
                   ['archetypes', `Kill-Pakete (${archetypes.length} Ziele)`],
+                  ...(benchmarkComparison.isCustomTournament
+                    ? ([
+                        [
+                          'field',
+                          `Turnier-Feld (${benchmarkComparison.opponentMatchups.length} Listen)`,
+                        ],
+                      ] as const)
+                    : []),
                   ['defense', 'Eigene Defensive vs. Meta'],
                   ['units', `Einheiten-Beiträge (${evaluation.unitRows.length})`],
-                ] as const
+                ] as Array<['archetypes' | 'field' | 'defense' | 'units', string]>
               ).map(([id, label]) => (
                 <button
                   key={id}
@@ -1838,6 +2359,145 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                 </button>
               ))}
             </div>
+
+            {detailTab === 'field' && benchmarkComparison.isCustomTournament && (
+              <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg overflow-hidden space-y-3 p-4">
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-xs font-semibold text-[#E6EDF5]">
+                        Reale Gegner-Listen im Feld: {benchmarkComparison.label}
+                      </h4>
+                      <p className="text-[11px] text-[#8C9DB5] mt-0.5">
+                        Bewertet deine aktuelle Liste direkt gegen die konkrete Einheiten-Mischung jeder einzelnen Turnierliste (anonymisiert).
+                      </p>
+                    </div>
+                    <div className="inline-flex bg-[#0A0F1A] p-0.5 rounded-lg border border-[#1E2B3E] text-[11px]">
+                      {(
+                        [
+                          ['all', `Alle (${benchmarkComparison.opponentMatchups.length})`],
+                          ['favorable', `Passend (${benchmarkComparison.favorableListsCount})`],
+                          ['even', `Ausgegl. (${benchmarkComparison.evenListsCount})`],
+                          ['tough', `Schwer (${benchmarkComparison.toughListsCount})`],
+                        ] as const
+                      ).map(([id, lbl]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => setFieldVerdictFilter(id)}
+                          className={`px-2 py-1 rounded-md font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                            fieldVerdictFilter === id
+                              ? 'bg-[#1E2B3E] text-amber-200'
+                              : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Faction Distribution Strip */}
+                  {benchmarkComparison.factionBreakdown.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      <span className="text-[10px] uppercase tracking-wider text-[#6E8099] mr-1">
+                        Fraktionen im Turnier:
+                      </span>
+                      {benchmarkComparison.factionBreakdown.slice(0, 10).map((fb) => (
+                        <span
+                          key={fb.label}
+                          className="px-2 py-0.5 rounded-full bg-[#0A0F1A] border border-[#1E2B3E] text-[10px] text-[#CBD5E1] font-mono tabular-nums"
+                        >
+                          {fb.count}× {fb.label} ({Math.round(fb.share * 100)} %)
+                        </span>
+                      ))}
+                      {benchmarkComparison.factionBreakdown.length > 10 && (
+                        <span className="text-[10px] text-[#6E8099]">
+                          +{benchmarkComparison.factionBreakdown.length - 10} weitere
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {entries.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-[#6E8099]">
+                    Füge links Einheiten hinzu, um die Matchup-Passung gegen alle Listen dieses Turniers zu berechnen.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto -mx-4 px-4">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-y border-[#1F2A3C] bg-[#0E1522] text-xs font-medium text-[#8C9DB5]">
+                          <th className="py-2 px-3">Platz</th>
+                          <th className="py-2 px-3">Gegner-Fraktion</th>
+                          <th className="py-2 px-3">Schwerpunkt der Gegner-Liste</th>
+                          <th className="py-2 px-3 text-right">Ø Trade</th>
+                          <th className="py-2 px-3 text-right">Passung</th>
+                          <th className="py-2 px-3 text-right">Einschätzung</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#1A2434] text-xs">
+                        {benchmarkComparison.opponentMatchups
+                          .filter(
+                            (m) =>
+                              fieldVerdictFilter === 'all' || m.verdict === fieldVerdictFilter
+                          )
+                          .map((m) => (
+                            <tr key={m.listId} className="hover:bg-[#162033]">
+                              <td className="py-2 px-3 font-mono tabular-nums whitespace-nowrap text-[#CBD5E1]">
+                                {m.placement ? `#${m.placement}` : '—'}
+                                {m.recordLabel !== '—' && (
+                                  <span className="text-[10px] text-[#6E8099] ml-1.5">
+                                    ({m.recordLabel})
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-2 px-3">
+                                <div className="font-medium text-[#E6EDF5]">{m.factionLabel}</div>
+                                {benchmarkComparison.eventsCount > 1 && (
+                                  <div className="text-[10px] text-[#6E8099] truncate max-w-[200px]">
+                                    {m.eventName}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2 px-3 text-[11px] text-[#94A3B8]">
+                                {m.topTargetArchLabel}{' '}
+                                <span className="font-mono text-[#6E8099]">
+                                  ({Math.round(m.topTargetShare * 100)} %)
+                                </span>
+                              </td>
+                              <td className="py-2 px-3 text-right font-mono tabular-nums text-[#CBD5E1]">
+                                {m.weightedTradeRatio.toFixed(2)}:1
+                              </td>
+                              <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-[#E6EDF5]">
+                                {m.fieldCoveragePct.toFixed(0)} %
+                              </td>
+                              <td className="py-2 px-3 text-right whitespace-nowrap">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full border text-[10px] font-semibold ${
+                                    m.verdict === 'favorable'
+                                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                      : m.verdict === 'even'
+                                      ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                                      : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                                  }`}
+                                >
+                                  {m.verdict === 'favorable'
+                                    ? 'Passend'
+                                    : m.verdict === 'even'
+                                    ? 'Ausgeglichen'
+                                    : 'Schwierig'}
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
 
             {detailTab === 'archetypes' && (
               <div className="bg-[#111827] border border-[#1F2A3C] rounded-lg overflow-hidden">
@@ -1875,15 +2535,30 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                     <tbody className="divide-y divide-[#1A2434] text-xs">
                       {evaluation.archetypeOutputs.map((row) => {
                         const isSingle = row.archetype.models <= 1;
+                        const deltaPct = (row.metaWeight - row.globalMetaWeight) * 100;
                         return (
-                          <tr key={row.archetype.id} className="hover:bg-[#162033]">
+                          <tr
+                            key={row.archetype.id}
+                            className={`hover:bg-[#162033] ${
+                              row.isRareInBenchmark ? 'opacity-60' : ''
+                            }`}
+                          >
                             <td className="py-2.5 px-4">
                               <div className="font-medium text-[#E6EDF5]">
                                 {row.archetype.label}
                               </div>
                               <div className="text-[11px] font-mono tabular-nums text-[#6E8099] mt-0.5">
                                 Ziel: {row.targetTotalWounds} W · {Math.round(row.targetTotalPts)}{' '}
-                                Pkt · Meta {(row.metaWeight * 100).toFixed(1)} %
+                                Pkt ·{' '}
+                                {benchmarkComparison.isCustomTournament ? (
+                                  <span className="text-sky-300/90">
+                                    Turnier {(row.metaWeight * 100).toFixed(1)} % (
+                                    {deltaPct >= 0 ? '+' : ''}
+                                    {deltaPct.toFixed(1)} % vs. Meta)
+                                  </span>
+                                ) : (
+                                  <>Meta {(row.metaWeight * 100).toFixed(1)} %</>
+                                )}
                               </div>
                             </td>
                             <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
@@ -1912,9 +2587,11 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                             <td className="py-2.5 px-3 text-right font-semibold whitespace-nowrap">
                               <span
                                 className={
-                                  row.coverageStatus === 'strong'
+                                  row.effectiveCoverageStatus === 'irrelevant'
+                                    ? 'text-[#7D8FA8]'
+                                    : row.effectiveCoverageStatus === 'strong'
                                     ? 'text-emerald-400'
-                                    : row.coverageStatus === 'solid'
+                                    : row.effectiveCoverageStatus === 'solid'
                                     ? 'text-amber-300'
                                     : 'text-red-400'
                                 }

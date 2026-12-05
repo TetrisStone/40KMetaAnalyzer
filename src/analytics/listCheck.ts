@@ -10,12 +10,15 @@ import {
 import {
   ArmyList,
   DatasheetFull,
+  Faction,
   ListAttachment,
   ListUnit,
   TargetArchetype,
   TournamentEvent,
   TournamentGame,
+  TournamentParticipant,
 } from '../types/domain';
+import { getEffectiveFaction } from './tournamentLists';
 import {
   AbilityMode,
   computeAttachedUnitDurability,
@@ -31,6 +34,53 @@ import {
 } from './mathhammer';
 
 export type ListCheckPhaseMode = 'both' | 'ranged' | 'melee';
+
+export interface ListBenchmarkOptions {
+  isCustomTournament: boolean;
+  scopedListUnits: ListUnit[];
+  scopedListsCount: number;
+}
+
+export interface TournamentOpponentMatchupRow {
+  listId: string;
+  eventId: string;
+  eventName: string;
+  factionLabel: string;
+  placement: number | null;
+  recordLabel: string;
+  topCut: boolean;
+  weightedTradeRatio: number;
+  fieldCoveragePct: number;
+  verdict: 'favorable' | 'even' | 'tough';
+  topTargetArchLabel: string;
+  topTargetShare: number;
+}
+
+export interface ListBenchmarkComparison {
+  isCustomTournament: boolean;
+  label: string;
+  eventsCount: number;
+  listsCount: number;
+  benchmarkFitPct: number;
+  globalMetaFitPct: number;
+  fitDeltaPct: number;
+  benchmarkEffPct: number;
+  globalMetaEffPct: number;
+  effDeltaPct: number;
+  topArchetypes: Array<{
+    id: string;
+    label: string;
+    share: number;
+    globalShare: number;
+    delta: number;
+  }>;
+  rareArchetypes: Array<{ id: string; label: string; share: number }>;
+  favorableListsCount: number;
+  evenListsCount: number;
+  toughListsCount: number;
+  opponentMatchups: TournamentOpponentMatchupRow[];
+  factionBreakdown: Array<{ label: string; count: number; share: number }>;
+}
 
 export interface DraftListEntry {
   uid: string;
@@ -54,6 +104,9 @@ export interface KillPackageItem {
 export interface ListArchetypeOutputRow {
   archetype: TargetArchetype;
   metaWeight: number;
+  globalMetaWeight: number;
+  benchmarkListShare: number;
+  isRareInBenchmark: boolean;
   targetTotalPts: number; // arch.pts_per_model * arch.models
   targetTotalWounds: number; // arch.w * arch.models
   // Optimal 1-Turn Kill-Package (how much of YOUR list must commit to kill 1 target unit cleanly)
@@ -71,6 +124,7 @@ export interface ListArchetypeOutputRow {
   expectedModelsKilled: number;
   expectedUnitsWiped: number; // totalPtsKilled / targetTotalPts
   coverageStatus: 'strong' | 'solid' | 'gap';
+  effectiveCoverageStatus: 'strong' | 'solid' | 'gap' | 'irrelevant';
   coverageLabel: string;
 }
 
@@ -137,6 +191,11 @@ export interface ListCheckEvaluation {
   metaMeleePtsPerTurn: number;
   metaTotalPtsPerTurn: number;
   metaEfficiencyPct: number;
+  globalMetaTotalPtsPerTurn: number;
+  globalMetaEfficiencyPct: number;
+  benchmarkFitPct: number;
+  globalMetaFitPct: number;
+  isCustomBenchmark: boolean;
   totalDurabilityEhp: number;
   avgDurabilityPerPt: number;
   archetypeOutputs: ListArchetypeOutputRow[];
@@ -387,10 +446,34 @@ export function evaluateArmyList(
   ctx: CombatContext,
   rules: RulesConfig,
   ptsLimit = 2000,
-  phaseMode: ListCheckPhaseMode = 'both'
+  phaseMode: ListCheckPhaseMode = 'both',
+  benchmarkOptions?: ListBenchmarkOptions
 ): ListCheckEvaluation {
   const dsMap = new Map(allDatasheets.map((d) => [d.id, d]));
-  const metaWeights = computeMetaArchetypeWeights(archetypes, allDatasheets, listUnits);
+  const globalMetaWeights = computeMetaArchetypeWeights(archetypes, allDatasheets, listUnits);
+  const isCustomBenchmark = Boolean(
+    benchmarkOptions?.isCustomTournament && benchmarkOptions.scopedListUnits.length > 0
+  );
+  const activeListUnits = isCustomBenchmark ? benchmarkOptions!.scopedListUnits : listUnits;
+  const metaWeights = isCustomBenchmark
+    ? computeMetaArchetypeWeights(archetypes, allDatasheets, activeListUnits)
+    : globalMetaWeights;
+
+  // Track how many distinct lists in the active benchmark contain >= 1 unit of each archetype
+  const benchListSets = new Map<string, Set<string>>();
+  for (const a of archetypes) benchListSets.set(a.id, new Set());
+  const allActiveListIds = new Set<string>();
+  for (const lu of activeListUnits) {
+    const ds = dsMap.get(lu.datasheet_id);
+    if (!ds) continue;
+    allActiveListIds.add(lu.list_id);
+    const archId = matchDatasheetToArchetypeId(ds, archetypes);
+    benchListSets.get(archId)?.add(lu.list_id);
+  }
+  const activeListsDenom = Math.max(
+    1,
+    isCustomBenchmark ? benchmarkOptions?.scopedListsCount || allActiveListIds.size : allActiveListIds.size
+  );
 
   const teqArch =
     archetypes.find((a) => a.id === 'teq_t5') ??
@@ -747,6 +830,11 @@ export function evaluateArmyList(
         : acc.combinedPts;
     const unitsWiped = totalOut / targetTotalPts;
 
+    const activeWeight = metaWeights[arch.id] ?? 0;
+    const globalWeight = globalMetaWeights[arch.id] ?? 0;
+    const benchmarkListShare = (benchListSets.get(arch.id)?.size ?? 0) / activeListsDenom;
+    const isRareInBenchmark = isCustomBenchmark && activeWeight < 0.025;
+
     // Honest tabletop coverage rating based on actual Kill-Package trade ratio & squad commitment
     let coverageStatus: 'strong' | 'solid' | 'gap';
     let coverageLabel: string;
@@ -764,9 +852,16 @@ export function evaluateArmyList(
       coverageLabel = 'Zu teuer';
     }
 
+    const effectiveCoverageStatus: 'strong' | 'solid' | 'gap' | 'irrelevant' = isRareInBenchmark
+      ? 'irrelevant'
+      : coverageStatus;
+
     return {
       archetype: arch,
-      metaWeight: metaWeights[arch.id] ?? 0,
+      metaWeight: activeWeight,
+      globalMetaWeight: globalWeight,
+      benchmarkListShare,
+      isRareInBenchmark,
       targetTotalPts,
       targetTotalWounds,
       killableInOneTurn: kp.killableInOneTurn,
@@ -782,9 +877,23 @@ export function evaluateArmyList(
       expectedModelsKilled: acc.modelsKilled,
       expectedUnitsWiped: unitsWiped,
       coverageStatus,
-      coverageLabel,
+      effectiveCoverageStatus,
+      coverageLabel: isRareInBenchmark ? `Selten (${(activeWeight * 100).toFixed(1)} %)` : coverageLabel,
     };
   });
+
+  // Compute Field-Fit scores (0..100%) weighted by active benchmark vs Global Meta
+  let benchmarkFitSum = 0;
+  let globalFitSum = 0;
+  let globalMetaTotalPtsPerTurn = 0;
+  for (const row of archetypeOutputs) {
+    const score = entries.length > 0 ? computeArchetypeReadinessScore(row) : 0;
+    benchmarkFitSum += row.metaWeight * score;
+    globalFitSum += row.globalMetaWeight * score;
+    globalMetaTotalPtsPerTurn += row.totalPtsKilled * row.globalMetaWeight;
+  }
+  const benchmarkFitPct = entries.length > 0 ? benchmarkFitSum * 100 : 0;
+  const globalMetaFitPct = entries.length > 0 ? globalFitSum * 100 : 0;
 
   const defenseBuckets: ListDefenseBucketRow[] = archetypes
     .map((arch) => {
@@ -801,7 +910,7 @@ export function evaluateArmyList(
     .filter((b) => b.ownPts > 0)
     .sort((a, b) => b.ownPts - a.ownPts);
 
-  // Build 5-Pillar Diagnostics grounded in REAL Kill-Package trade ratios!
+  // Build 5-Pillar Diagnostics grounded in REAL Kill-Package trade ratios & active benchmark shares!
   const hordeRow = archetypeOutputs.find((r) => r.archetype.id === 'horde_t3');
   const teqRow = archetypeOutputs.find((r) => r.archetype.id === teqArch?.id);
   const t12Row = archetypeOutputs.find((r) => r.archetype.id === t12Arch?.id);
@@ -810,7 +919,8 @@ export function evaluateArmyList(
 
   const formatPillarFromRow = (
     row: ListArchetypeOutputRow | undefined,
-    fallbackName: string
+    fallbackName: string,
+    overrideRareShare?: number
   ): { status: 'covered' | 'tight' | 'missing'; statusLabel: string; metric: string; detail: string } => {
     if (!row || entries.length === 0) {
       return {
@@ -820,6 +930,21 @@ export function evaluateArmyList(
         detail: `Noch keine Einheiten in der Liste gegen ${fallbackName}.`,
       };
     }
+
+    const sharePct = ((overrideRareShare ?? row.metaWeight) * 100).toFixed(1);
+    const fieldNote = isCustomBenchmark
+      ? ` Turnier-Anteil: ${sharePct} % (${Math.round(row.benchmarkListShare * 100)} % der Listen).`
+      : '';
+
+    if (isCustomBenchmark && (overrideRareShare ?? row.metaWeight) < 0.025) {
+      return {
+        status: 'covered',
+        statusLabel: 'Kaum im Turnier',
+        metric: `${sharePct} % im Turnier`,
+        detail: `${fallbackName} ist im gewählten Turnier kaum/nicht vertreten – keine kritische Lücke für dieses Feld.`,
+      };
+    }
+
     if (!row.killableInOneTurn) {
       const isSingle = row.archetype.models <= 1;
       const done = isSingle
@@ -829,7 +954,7 @@ export function evaluateArmyList(
         status: 'missing',
         statusLabel: 'Lücke',
         metric: `Kein 1-Rd.-Kill (${done})`,
-        detail: `Selbst deine ganze Liste schafft in 1 Runde keinen vollen Kill gegen ${row.archetype.label}.`,
+        detail: `Selbst deine ganze Liste schafft in 1 Runde keinen vollen Kill gegen ${row.archetype.label}.${fieldNote}`,
       };
     }
     const status =
@@ -854,20 +979,46 @@ export function evaluateArmyList(
       metric: `${row.killPackagePts} Pkt (${row.killPackageSquads} Einh. · Trade ${row.killTradeRatio.toFixed(2)}:1)`,
       detail: `1 Kill (${row.targetTotalPts} Pkt Ziel) benötigt: ${pkgSummary}${
         row.killPackageItems.length > 3 ? ' + …' : ''
-      }.`,
+      }.${fieldNote}`,
     };
   };
 
   const hordeCheck = formatPillarFromRow(hordeRow, 'T3 Horde');
   const teqCheck = formatPillarFromRow(teqRow, 'T6 Elite Terminator');
-  // For Anti-Heavy / T12 pillar, take the stricter of T12 Land Raider & T12 Knight
-  const t12CheckRow =
-    t12Row && knightRow
-      ? !t12Row.killableInOneTurn || (knightRow.killableInOneTurn && t12Row.killTradeRatio >= knightRow.killTradeRatio)
-        ? t12Row
-        : knightRow
-      : t12Row ?? knightRow;
-  const t12Check = formatPillarFromRow(t12CheckRow, 'T12 Land Raider / Knight');
+
+  // For Anti-Heavy / T12 pillar:
+  // In custom tournament mode, only evaluate against T12 profiles actually present in the tournament!
+  let t12CheckRow: ListArchetypeOutputRow | undefined;
+  let t12CombinedRareShare: number | undefined;
+  if (isCustomBenchmark && t12Row && knightRow) {
+    const lrW = t12Row.metaWeight;
+    const shW = knightRow.metaWeight;
+    if (lrW + shW < 0.025) {
+      t12CheckRow = lrW >= shW ? t12Row : knightRow;
+      t12CombinedRareShare = lrW + shW;
+    } else if (shW < 0.02) {
+      t12CheckRow = t12Row;
+    } else if (lrW < 0.02) {
+      t12CheckRow = knightRow;
+    } else {
+      t12CheckRow =
+        !t12Row.killableInOneTurn || (knightRow.killableInOneTurn && t12Row.killTradeRatio >= knightRow.killTradeRatio)
+          ? t12Row
+          : knightRow;
+    }
+  } else {
+    t12CheckRow =
+      t12Row && knightRow
+        ? !t12Row.killableInOneTurn || (knightRow.killableInOneTurn && t12Row.killTradeRatio >= knightRow.killTradeRatio)
+          ? t12Row
+          : knightRow
+        : t12Row ?? knightRow;
+  }
+  const t12Check = formatPillarFromRow(
+    t12CheckRow,
+    'T12 Land Raider / Knight',
+    t12CombinedRareShare
+  );
 
   const pillars: ListPillarCheck[] = [
     {
@@ -950,12 +1101,233 @@ export function evaluateArmyList(
     metaMeleePtsPerTurn,
     metaTotalPtsPerTurn,
     metaEfficiencyPct: totalPts > 0 ? (metaTotalPtsPerTurn / totalPts) * 100 : 0,
+    globalMetaTotalPtsPerTurn,
+    globalMetaEfficiencyPct: totalPts > 0 ? (globalMetaTotalPtsPerTurn / totalPts) * 100 : 0,
+    benchmarkFitPct,
+    globalMetaFitPct,
+    isCustomBenchmark,
     totalDurabilityEhp,
     avgDurabilityPerPt: avgDur,
     archetypeOutputs,
     defenseBuckets,
     pillars,
     unitRows,
+  };
+}
+
+/**
+ * Smooth 0..1 readiness score for an archetype row based on its 1-turn Kill-Package trade ratio.
+ */
+export function computeArchetypeReadinessScore(row: ListArchetypeOutputRow): number {
+  if (!row.killableInOneTurn) {
+    const frac =
+      row.archetype.models <= 1
+        ? row.killPackageWounds / Math.max(1, row.targetTotalWounds)
+        : row.killPackageModels / Math.max(1, row.archetype.models);
+    return Math.max(0, Math.min(0.25, frac * 0.25));
+  }
+  const tr = row.killTradeRatio;
+  if (tr <= 1.65) return 1.0;
+  if (tr <= 2.4) {
+    // 1.65 -> 0.88, 2.40 -> 0.58
+    return 0.88 - ((tr - 1.65) / 0.75) * 0.3;
+  }
+  // 2.40 -> 0.50, 4.00+ -> 0.15
+  const clamped = Math.min(4.0, tr);
+  return 0.5 - ((clamped - 2.4) / 1.6) * 0.35;
+}
+
+/**
+ * Compares the evaluated army list against a selected set of tournaments (or Global Meta),
+ * breaking down real tournament opponent lists by how well this list matches their unit composition.
+ */
+export function computeTournamentFieldComparison(
+  evaluation: ListCheckEvaluation,
+  selectedEventIds: string[],
+  events: TournamentEvent[],
+  participants: TournamentParticipant[],
+  lists: ArmyList[],
+  listUnits: ListUnit[],
+  factions: Faction[],
+  allDatasheets: DatasheetFull[],
+  archetypes: TargetArchetype[]
+): ListBenchmarkComparison {
+  const isCustomTournament = selectedEventIds.length > 0;
+  const selectedSet = new Set(selectedEventIds);
+  const scopedEvents = isCustomTournament
+    ? events.filter((e) => selectedSet.has(e.id))
+    : events;
+  const eventMap = new Map(events.map((e) => [e.id, e]));
+  const factionNameMap = new Map(factions.map((f) => [f.id, f.name]));
+  const dsMap = new Map(allDatasheets.map((d) => [d.id, d]));
+
+  const scopedLists = isCustomTournament
+    ? lists.filter((l) => selectedSet.has(l.event_id))
+    : lists;
+  const scopedListIds = new Set(scopedLists.map((l) => l.id));
+
+  const label = !isCustomTournament
+    ? `Gesamt-Meta (${events.length} Turniere)`
+    : scopedEvents.length === 1
+    ? scopedEvents[0].name.trim()
+    : `${scopedEvents.length} ausgewählte Turniere`;
+
+  const scoreByArch = new Map<string, number>();
+  const tradeByArch = new Map<string, number>();
+  const labelByArch = new Map<string, string>();
+  for (const r of evaluation.archetypeOutputs) {
+    scoreByArch.set(r.archetype.id, computeArchetypeReadinessScore(r));
+    tradeByArch.set(r.archetype.id, r.killableInOneTurn ? Math.min(4.0, r.killTradeRatio) : 4.0);
+    labelByArch.set(r.archetype.id, r.archetype.label.replace(/\s*\([^)]*\)/g, ''));
+  }
+
+  const topArchetypes = [...evaluation.archetypeOutputs]
+    .sort((a, b) => b.metaWeight - a.metaWeight)
+    .slice(0, 4)
+    .map((r) => ({
+      id: r.archetype.id,
+      label: r.archetype.label.replace(/\s*\([^)]*\)/g, ''),
+      share: r.metaWeight,
+      globalShare: r.globalMetaWeight,
+      delta: r.metaWeight - r.globalMetaWeight,
+    }));
+
+  const rareArchetypes = evaluation.archetypeOutputs
+    .filter((r) => r.metaWeight < 0.025)
+    .sort((a, b) => a.metaWeight - b.metaWeight)
+    .map((r) => ({
+      id: r.archetype.id,
+      label: r.archetype.label.replace(/\s*\([^)]*\)/g, ''),
+      share: r.metaWeight,
+    }));
+
+  // Faction breakdown in selected benchmark
+  const factionCounts = new Map<string, number>();
+  for (const l of scopedLists) {
+    const fLabel = getEffectiveFaction(l.faction_id, l.sub_faction, factionNameMap).label;
+    factionCounts.set(fLabel, (factionCounts.get(fLabel) ?? 0) + 1);
+  }
+  const totalScopedLists = Math.max(1, scopedLists.length);
+  const factionBreakdown = Array.from(factionCounts.entries())
+    .map(([lbl, count]) => ({ label: lbl, count, share: count / totalScopedLists }))
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'de'));
+
+  // Group list_units by list_id for scoped lists
+  const unitsByList = new Map<string, ListUnit[]>();
+  for (const lu of listUnits) {
+    if (!scopedListIds.has(lu.list_id)) continue;
+    const arr = unitsByList.get(lu.list_id);
+    if (arr) arr.push(lu);
+    else unitsByList.set(lu.list_id, [lu]);
+  }
+
+  const partMap = new Map<string, TournamentParticipant>();
+  for (const p of participants) {
+    if (isCustomTournament && !selectedSet.has(p.event_id)) continue;
+    partMap.set(`${p.event_id}|${p.player_hash}`, p);
+  }
+
+  // Evaluate our list against EVERY real parsed list in the selected benchmark
+  const opponentMatchups: TournamentOpponentMatchupRow[] = [];
+  let favorableListsCount = 0;
+  let evenListsCount = 0;
+  let toughListsCount = 0;
+
+  if (evaluation.unitRows.length > 0) {
+    for (const l of scopedLists) {
+      const lus = unitsByList.get(l.id);
+      if (!lus || lus.length === 0) continue;
+
+      const ptsByArch = new Map<string, number>();
+      let listTotalPts = 0;
+      for (const lu of lus) {
+        const ds = dsMap.get(lu.datasheet_id);
+        if (!ds) continue;
+        const archId = matchDatasheetToArchetypeId(ds, archetypes);
+        const pts = Math.max(1, lu.pts);
+        ptsByArch.set(archId, (ptsByArch.get(archId) ?? 0) + pts);
+        listTotalPts += pts;
+      }
+      if (listTotalPts <= 0) continue;
+
+      let weightedScore = 0;
+      let weightedTrade = 0;
+      let topArchId = '';
+      let topArchPts = 0;
+
+      for (const [archId, pts] of ptsByArch.entries()) {
+        const share = pts / listTotalPts;
+        weightedScore += share * (scoreByArch.get(archId) ?? 0);
+        weightedTrade += share * (tradeByArch.get(archId) ?? 4.0);
+        if (pts > topArchPts) {
+          topArchPts = pts;
+          topArchId = archId;
+        }
+      }
+
+      const fieldCoveragePct = weightedScore * 100;
+      const verdict: 'favorable' | 'even' | 'tough' =
+        fieldCoveragePct >= 75 ? 'favorable' : fieldCoveragePct >= 55 ? 'even' : 'tough';
+
+      if (verdict === 'favorable') favorableListsCount++;
+      else if (verdict === 'even') evenListsCount++;
+      else toughListsCount++;
+
+      // Only keep detailed per-list rows in memory when custom tournament(s) selected
+      if (isCustomTournament) {
+        const part = partMap.get(`${l.event_id}|${l.player_hash}`);
+        const ev = eventMap.get(l.event_id);
+        const placement = part && part.placement > 0 ? part.placement : null;
+        const recordLabel = part
+          ? part.draws > 0
+            ? `${part.wins}-${part.losses}-${part.draws}`
+            : `${part.wins}-${part.losses}`
+          : '—';
+        opponentMatchups.push({
+          listId: l.id,
+          eventId: l.event_id,
+          eventName: ev?.name.trim() ?? l.event_id,
+          factionLabel: getEffectiveFaction(l.faction_id, l.sub_faction, factionNameMap).label,
+          placement,
+          recordLabel,
+          topCut: Boolean(part?.top_cut),
+          weightedTradeRatio: weightedTrade,
+          fieldCoveragePct,
+          verdict,
+          topTargetArchLabel: labelByArch.get(topArchId) ?? topArchId,
+          topTargetShare: topArchPts / listTotalPts,
+        });
+      }
+    }
+  }
+
+  opponentMatchups.sort((a, b) => {
+    const evDiff = a.eventName.localeCompare(b.eventName, 'de');
+    if (evDiff !== 0) return evDiff;
+    const pa = a.placement ?? Number.MAX_SAFE_INTEGER;
+    const pb = b.placement ?? Number.MAX_SAFE_INTEGER;
+    if (pa !== pb) return pa - pb;
+    return b.fieldCoveragePct - a.fieldCoveragePct;
+  });
+
+  return {
+    isCustomTournament,
+    label,
+    eventsCount: scopedEvents.length,
+    listsCount: scopedLists.length,
+    benchmarkFitPct: evaluation.benchmarkFitPct,
+    globalMetaFitPct: evaluation.globalMetaFitPct,
+    fitDeltaPct: evaluation.benchmarkFitPct - evaluation.globalMetaFitPct,
+    benchmarkEffPct: evaluation.metaEfficiencyPct,
+    globalMetaEffPct: evaluation.globalMetaEfficiencyPct,
+    effDeltaPct: evaluation.metaEfficiencyPct - evaluation.globalMetaEfficiencyPct,
+    topArchetypes,
+    rareArchetypes,
+    favorableListsCount,
+    evenListsCount,
+    toughListsCount,
+    opponentMatchups,
+    factionBreakdown,
   };
 }
 
