@@ -688,5 +688,126 @@ export function runMandatoryEngineTests(
     });
   }
 
+  // T20: Knight Ion Shield (5++ ranged-only, no invuln in melee)
+  {
+    const knightTarget: TargetProfile = {
+      t: 11,
+      sv: 3,
+      inv: 5,
+      inv_ranged: 5,
+      inv_melee: null,
+      inv_conditional: false,
+      w: 26,
+      models: 1,
+      keywords: ['Vehicle', 'Titanic'],
+      pts_per_model: 400,
+    };
+    const rangedAp4: WeaponProfile = {
+      name: 'Melta Probe',
+      melee: false,
+      range_in: 18,
+      attacks: constDist(6),
+      skill: null, // auto-hit (Torrent)
+      s: 12, // wounds T11 on 3+ (4/6)
+      ap: 4, // Sv 3+ -> 7+ (no armor save), 5++ ranged applies -> 4/6 unsaved
+      damage: constDist(1),
+      kws: [{ kw: 'Torrent' }],
+      count: 1,
+    };
+    const meleeAp4: WeaponProfile = {
+      ...rangedAp4,
+      name: 'Melee AP-4 Probe',
+      melee: true,
+      range_in: 0,
+    };
+    const rRanged = crunch([rangedAp4], knightTarget, EMPTY_MODS, DEFAULT_CTX, rules);
+    const rMelee = crunch([meleeAp4], knightTarget, EMPTY_MODS, DEFAULT_CTX, rules);
+    const expRanged = 6 * (4 / 6) * (4 / 6); // 2.6667 (5++ active)
+    const expMelee = 6 * (4 / 6) * 1.0; // 4.0000 (no invuln in melee)
+    const pass =
+      approx(rRanged.expectedDamage, expRanged, 1e-4) &&
+      approx(rMelee.expectedDamage, expMelee, 1e-4);
+    results.push({
+      id: 'T20',
+      name: 'Knight Ionenschild: 5++ nur im Fernkampf, nicht im Nahkampf',
+      expected: `Fernk. ${expRanged.toFixed(3)} Dmg (5++) · Nahk. ${expMelee.toFixed(3)} Dmg (kein Inv)`,
+      actual: `Fernk. ${rRanged.expectedDamage.toFixed(3)} Dmg · Nahk. ${rMelee.expectedDamage.toFixed(3)} Dmg`,
+      passed: pass,
+    });
+  }
+
+  // T21: Split-phase (Howling Banshees 5++/4++ NK), melee-only (Judiciar 4++ NK) & conditional (Archon 2++*)
+  {
+    const bansheeTarget: TargetProfile = {
+      t: 3,
+      sv: 4,
+      inv: 5,
+      inv_ranged: 5,
+      inv_melee: 4,
+      inv_conditional: false,
+      w: 1,
+      models: 10,
+      keywords: ['Infantry'],
+    };
+    const judiciarTarget: TargetProfile = {
+      t: 5,
+      sv: 3,
+      inv: 4,
+      inv_ranged: null,
+      inv_melee: 4,
+      inv_conditional: false,
+      w: 4,
+      models: 1,
+      keywords: ['Infantry', 'Character'],
+    };
+    const archonTarget: TargetProfile = {
+      t: 3,
+      sv: 4,
+      inv: 2,
+      inv_ranged: 2,
+      inv_melee: 2,
+      inv_conditional: true,
+      w: 4,
+      models: 1,
+      keywords: ['Infantry', 'Character'],
+    };
+    const rangedProbe: WeaponProfile = {
+      name: 'Ranged AP-3',
+      melee: false,
+      range_in: 24,
+      attacks: constDist(1),
+      skill: null,
+      s: 6,
+      ap: 3,
+      damage: constDist(1),
+      kws: [{ kw: 'Torrent' }],
+      count: 1,
+    };
+    const meleeProbe: WeaponProfile = { ...rangedProbe, name: 'Melee AP-3', melee: true, range_in: 0 };
+
+    const bR = crunch([rangedProbe], bansheeTarget, EMPTY_MODS, DEFAULT_CTX, rules).weaponBreakdowns[0].effectiveSaveChance;
+    const bM = crunch([meleeProbe], bansheeTarget, EMPTY_MODS, DEFAULT_CTX, rules).weaponBreakdowns[0].effectiveSaveChance;
+    const jR = crunch([rangedProbe], judiciarTarget, EMPTY_MODS, DEFAULT_CTX, rules).weaponBreakdowns[0].effectiveSaveChance;
+    const jM = crunch([meleeProbe], judiciarTarget, EMPTY_MODS, DEFAULT_CTX, rules).weaponBreakdowns[0].effectiveSaveChance;
+    const aOff = crunch([rangedProbe], archonTarget, EMPTY_MODS, DEFAULT_CTX, rules).weaponBreakdowns[0].effectiveSaveChance;
+    const aOn = crunch([rangedProbe], archonTarget, EMPTY_MODS, { ...DEFAULT_CTX, target_inv_active: true }, rules).weaponBreakdowns[0].effectiveSaveChance;
+
+    const pass =
+      approx(bR, 2 / 6, 1e-6) &&
+      approx(bM, 3 / 6, 1e-6) &&
+      approx(jR, 1 / 6, 1e-6) &&
+      approx(jM, 3 / 6, 1e-6) &&
+      approx(aOff, 0, 1e-6) &&
+      approx(aOn, 5 / 6, 1e-6);
+
+    results.push({
+      id: 'T21',
+      name: 'Phasen-Retter (Banshee 5++/4++NK, Judiciar 4++NK) & Bedingter Invul (Archon 2++*)',
+      expected: 'Banshee 33/50% · Judiciar 17/50% · Archon 0/83%',
+      actual: `Banshee ${(bR * 100).toFixed(0)}/${(bM * 100).toFixed(0)}% · Judiciar ${(jR * 100).toFixed(0)}/${(jM * 100).toFixed(0)}% · Archon ${(aOff * 100).toFixed(0)}/${(aOn * 100).toFixed(0)}%`,
+      passed: pass,
+    });
+  }
+
   return results;
 }

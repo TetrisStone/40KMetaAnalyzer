@@ -26,6 +26,7 @@ import type {
   HeraldTournamentSummary,
   ParsedListResult,
 } from '../server/importers';
+import { SearchableUnitSelect } from './SearchableUnitSelect';
 
 interface DataCareViewProps {
   activeSnapshot: string;
@@ -1135,20 +1136,20 @@ export const DataCareView: React.FC<DataCareViewProps> = ({
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
-                    <select
-                      value={aliasDrafts[a.raw_name] ?? a.datasheet_id ?? ''}
-                      onChange={(e) =>
-                        setAliasDrafts((prev) => ({ ...prev, [a.raw_name]: e.target.value }))
-                      }
-                      className="bg-[#0B111B] border border-[#253347] rounded px-2 py-1 text-xs text-[#E6EDF5] max-w-48"
-                    >
-                      <option value="">— Auswählen —</option>
-                      {datasheets.map((d) => (
-                        <option key={d.id} value={d.id}>
-                          {d.faction_id}: {d.name}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="w-56">
+                      <SearchableUnitSelect
+                        datasheets={datasheets}
+                        value={aliasDrafts[a.raw_name] ?? a.datasheet_id ?? ''}
+                        onChange={(id) =>
+                          setAliasDrafts((prev) => ({ ...prev, [a.raw_name]: id }))
+                        }
+                        emptyLabel="— Auswählen —"
+                        ariaLabel={`Datasheet für ${a.raw_name} zuordnen`}
+                        placeholder="Datasheet suchen…"
+                        size="sm"
+                        alignRight
+                      />
+                    </div>
                     <button
                       type="button"
                       disabled={busy}
@@ -1215,17 +1216,20 @@ export const DataCareView: React.FC<DataCareViewProps> = ({
                 Weise Einheiten ohne Ausrüstung ein manuelles Loadout zu oder hinterlege FNP / Damage Reduction / eingebaute Modifikatoren
               </p>
             </div>
-            <select
-              value={overrideDsId}
-              onChange={(e) => selectOverrideDs(e.target.value)}
-              className="bg-[#0B111B] border border-[#253347] rounded px-3 py-1.5 text-xs text-[#E6EDF5]"
-            >
-              {datasheets.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.faction_id}: {d.name} {d.loadouts.length === 0 ? '(Ausrüstung fehlt!)' : ''}
-                </option>
-              ))}
-            </select>
+            <div className="w-full sm:w-80">
+              <SearchableUnitSelect
+                datasheets={datasheets}
+                value={overrideDsId}
+                onChange={(id) => selectOverrideDs(id)}
+                ariaLabel="Datasheet für Loadout- und Defensiv-Override auswählen"
+                placeholder="Datasheet suchen…"
+                alignRight
+                size="sm"
+                formatOptionMeta={(d) =>
+                  d.loadouts.length === 0 ? 'Ausrüstung fehlt!' : null
+                }
+              />
+            </div>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

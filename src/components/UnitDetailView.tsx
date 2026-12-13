@@ -10,6 +10,8 @@ import {
   YAxis,
 } from 'recharts';
 import { ChartContainer } from './ChartContainer';
+import { SearchableUnitSelect } from './SearchableUnitSelect';
+import { formatInvShort, formatInvTooltip } from '../lib/invFormat';
 import {
   ArrowDown,
   ArrowLeft,
@@ -860,17 +862,17 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
               </div>
             )}
 
-            <select
-              value={datasheet.id}
-              onChange={(e) => onSelectUnit(e.target.value)}
-              className="bg-[#0B111B] border border-[#253347] rounded-md px-3 py-1.5 text-xs text-[#E6EDF5] focus:outline-none focus:border-amber-500"
-            >
-              {allDatasheets.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.faction_name} — {d.name}
-                </option>
-              ))}
-            </select>
+            <div className="w-full sm:w-72">
+              <SearchableUnitSelect
+                datasheets={allDatasheets}
+                value={datasheet.id}
+                onChange={(id) => onSelectUnit(id)}
+                ariaLabel="Einheit wechseln"
+                placeholder="Einheit wechseln (Name, Fraktion)…"
+                alignRight
+                size="sm"
+              />
+            </div>
           </div>
         </div>
 
@@ -878,13 +880,13 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
         {model && (
           <div className="grid grid-cols-4 sm:grid-cols-8 gap-2 pt-3 border-t border-[#1F2A3C]">
             {[
-              ['M', `${model.m}"`],
-              ['T', `${model.t}`],
-              ['Sv', `${model.sv}+`],
-              ['Inv', model.inv ? `${model.inv}++${model.inv_conditional ? '*' : ''}` : '—'],
-              ['W', `${model.w}`],
-              ['Ld', `${model.ld}+`],
-              ['OC', `${model.oc}`],
+              ['M', `${model.m}"`, undefined],
+              ['T', `${model.t}`, undefined],
+              ['Sv', `${model.sv}+`, undefined],
+              ['Inv', formatInvShort(model) ?? '—', formatInvTooltip(model)],
+              ['W', `${model.w}`, undefined],
+              ['Ld', `${model.ld}+`, undefined],
+              ['OC', `${model.oc}`, undefined],
               [
                 'FNP / DR',
                 `${datasheet.defenseOverride?.fnp ?? datasheet.inferredFnp ? `${datasheet.defenseOverride?.fnp ?? datasheet.inferredFnp}+` : '—'} / ${
@@ -892,9 +894,14 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
                     ? `−${datasheet.defenseOverride?.damage_reduction ?? datasheet.inferredDr}D`
                     : '—'
                 }`,
+                undefined,
               ],
-            ].map(([label, val]) => (
-              <div key={label} className="bg-[#0B111B] border border-[#1A2434] rounded px-3 py-2">
+            ].map(([label, val, tip]) => (
+              <div
+                key={label}
+                title={tip}
+                className="bg-[#0B111B] border border-[#1A2434] rounded px-3 py-2"
+              >
                 <div className="text-[11px] text-[#6E8099]">{label}</div>
                 <div className="font-mono tabular-nums text-sm font-semibold text-[#E6EDF5] mt-0.5">
                   {val}
@@ -964,22 +971,21 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
                 )}
               </div>
 
-              <select
+              <SearchableUnitSelect
+                datasheets={legalLeaders}
                 value={selectedLeaderId ?? ''}
-                onChange={(e) => setSelectedLeaderId(e.target.value || null)}
-                className="w-full bg-[#0B111B] border border-[#253347] rounded-md px-3 py-2 text-xs text-[#E6EDF5] focus:outline-none focus:border-violet-400"
-              >
-                <option value="">Kein Leader (Solo — {liveUnitPts} Pkt)</option>
-                {legalLeaders.map((l) => {
+                onChange={(id) => setSelectedLeaderId(id || null)}
+                emptyLabel={`Kein Leader (Solo — ${liveUnitPts} Pkt)`}
+                ariaLabel="Leader auswählen"
+                placeholder="Leader suchen…"
+                showFaction={false}
+                showStats={false}
+                formatOptionMeta={(l) => {
                   const pts = getDatasheetBasePts(l, 1);
                   const buffs = getLeaderUnitBuffBadges(l, 'all');
-                  return (
-                    <option key={l.id} value={l.id}>
-                      {l.name} (+{pts} Pkt){buffs.length > 0 ? ` · ${buffs.slice(0, 2).join(', ')}` : ''}
-                    </option>
-                  );
-                })}
-              </select>
+                  return `+${pts} Pkt${buffs.length > 0 ? ` · ${buffs.slice(0, 2).join(', ')}` : ''}`;
+                }}
+              />
 
               {attachedLeaderDs ? (
                 <div className="space-y-2.5 pt-2 border-t border-[#1F2A3C]">
@@ -1246,23 +1252,29 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
                 ))}
               </select>
             ) : (
-              <select
+              <SearchableUnitSelect
+                datasheets={allDatasheets}
                 value={selectedTargetDsId}
-                onChange={(e) => setSelectedTargetDsId(e.target.value)}
-                className="w-full bg-[#0B111B] border border-[#253347] rounded-md px-3 py-2 text-xs text-[#E6EDF5]"
-              >
-                {allDatasheets.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.faction_name} — {d.name}
-                  </option>
-                ))}
-              </select>
+                onChange={(id) => setSelectedTargetDsId(id)}
+                ariaLabel="Ziel-Datasheet auswählen"
+                placeholder="Ziel-Datasheet, Fraktion oder Keyword suchen…"
+              />
             )}
 
-            <div className="text-xs font-mono tabular-nums text-[#8C9DB5]">
-              Zielprofil: {activeTarget.models}× T{activeTarget.t} · Sv {activeTarget.sv}+
-              {activeTarget.inv ? ` / ${activeTarget.inv}++` : ''} · W{activeTarget.w}
-              {activeTarget.fnp ? ` · FNP ${activeTarget.fnp}+` : ''}
+            <div
+              className="text-xs font-mono tabular-nums text-[#8C9DB5]"
+              title={formatInvTooltip(activeTarget)}
+            >
+              {(() => {
+                const invLabel = formatInvShort(activeTarget);
+                return (
+                  <>
+                    Zielprofil: {activeTarget.models}× T{activeTarget.t} · Sv {activeTarget.sv}+
+                    {invLabel ? ` / ${invLabel}` : ''} · W{activeTarget.w}
+                    {activeTarget.fnp ? ` · FNP ${activeTarget.fnp}+` : ''}
+                  </>
+                );
+              })()}
             </div>
           </div>
 

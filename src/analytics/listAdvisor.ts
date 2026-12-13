@@ -1,5 +1,6 @@
 import { CombatContext, Modifiers } from '../engine/crunch';
 import { RulesConfig } from '../engine/rules';
+import { formatInvShort } from '../lib/invFormat';
 import {
   ArmyList,
   DatasheetFull,
@@ -659,7 +660,8 @@ function scoreSingleRole(
         if (s.totalOC >= 6) {
           reasons.push(`Starkes Primary-OC (${s.totalOC} OC)`);
         } else {
-          reasons.push(`Hält Primary (${s.totalOC} OC · T${s.t} ${s.sv}+${s.inv ? `/${s.inv}++` : ''})`);
+          const invLabel = formatInvShort(s.datasheet.models[0]);
+          reasons.push(`Hält Primary (${s.totalOC} OC · T${s.t} ${s.sv}+${invLabel ? `/${invLabel}` : ''})`);
         }
 
         if (s.metaUsageRate >= 0.12) {

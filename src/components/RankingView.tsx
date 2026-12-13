@@ -37,7 +37,9 @@ import {
 } from '../analytics/mathhammer';
 import { DatasheetFull, ListUnit, LoadoutSource, TargetArchetype } from '../types/domain';
 import { AddToListPayload } from '../lib/draftListStore';
+import { formatInvShort, formatInvTooltip } from '../lib/invFormat';
 import { getActiveModifierChips, ModifierPanel } from './ModifierPanel';
+import { SearchableUnitSelect } from './SearchableUnitSelect';
 import { SlideOverDrawer } from './SlideOverDrawer';
 import { UnitBuffModal } from './UnitBuffModal';
 
@@ -1618,17 +1620,13 @@ export const RankingView: React.FC<RankingViewProps> = ({
                       <span className="text-[10px] font-semibold uppercase tracking-wider text-[#6E8099] block">
                         Konkretes Ziel-Datasheet
                       </span>
-                      <select
+                      <SearchableUnitSelect
+                        datasheets={allDatasheets}
                         value={selectedTargetDsId}
-                        onChange={(e) => onChangeViewState({ selectedTargetDsId: e.target.value })}
-                        className="w-full bg-[#0A0F1A] border border-[#253347] rounded-lg px-3 py-2 text-xs text-[#E6EDF5] focus:outline-none focus:border-amber-500"
-                      >
-                        {allDatasheets.map((d) => (
-                          <option key={d.id} value={d.id}>
-                            {d.name} ({d.faction_name} · T{d.models[0]?.t ?? '-'} Sv{d.models[0]?.sv ?? '-'}+ W{d.models[0]?.w ?? '-'})
-                          </option>
-                        ))}
-                      </select>
+                        onChange={(id) => onChangeViewState({ selectedTargetDsId: id })}
+                        ariaLabel="Konkretes Ziel-Datasheet auswählen"
+                        placeholder="Ziel-Datasheet, Fraktion oder Keyword suchen…"
+                      />
                     </>
                   )}
                 </div>
@@ -2448,10 +2446,30 @@ export const RankingView: React.FC<RankingViewProps> = ({
                           : `${fmtDe(row.durabilityPtsToKill, 0)} Pkt`}
                       </td>
                     ) : (
-                      <td className="hidden lg:table-cell py-2 px-3 text-right font-mono tabular-nums text-xs text-[#94A3B8]">
-                        T{row.t} · {row.sv}+{row.inv ? `/${row.inv}++` : ''} · W{row.w}
-                        {row.fnp ? ` · FNP ${row.fnp}+` : ''}
-                        {row.damageReduction > 0 ? ` · −${row.damageReduction}D` : ''}
+                      <td
+                        className="hidden lg:table-cell py-2 px-3 text-right font-mono tabular-nums text-xs text-[#94A3B8]"
+                        title={formatInvTooltip({
+                          inv: row.inv,
+                          inv_ranged: row.invRanged,
+                          inv_melee: row.invMelee,
+                          inv_conditional: row.invConditional,
+                        })}
+                      >
+                        {(() => {
+                          const invLabel = formatInvShort({
+                            inv: row.inv,
+                            inv_ranged: row.invRanged,
+                            inv_melee: row.invMelee,
+                            inv_conditional: row.invConditional,
+                          });
+                          return (
+                            <>
+                              T{row.t} · {row.sv}+{invLabel ? `/${invLabel}` : ''} · W{row.w}
+                              {row.fnp ? ` · FNP ${row.fnp}+` : ''}
+                              {row.damageReduction > 0 ? ` · −${row.damageReduction}D` : ''}
+                            </>
+                          );
+                        })()}
                       </td>
                     )}
 

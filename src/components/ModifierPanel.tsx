@@ -511,7 +511,7 @@ export const ModifierPanel: React.FC<ModifierPanelProps> = ({
                 ['target_stealth', 'Stealth (−1 BS)'],
                 ['plunging_fire', 'Plunging Fire (+1 BS)'],
                 ['indirect_spotted', 'Indirect Spotter (4+)'],
-                ['target_inv_active', 'Bedingter Invul aktiv'],
+                ['target_inv_active', 'Bedingter Invul aktiv (z. B. Shadowfield)'],
               ] as Array<[keyof CombatContext, string]>
             ).map(([key, label]) => {
               const active = Boolean(ctx[key]);

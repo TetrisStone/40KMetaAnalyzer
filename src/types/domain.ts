@@ -55,6 +55,8 @@ export interface DatasheetModel {
   t: number;
   sv: number;
   inv: number | null;
+  inv_ranged?: number | null;
+  inv_melee?: number | null;
   inv_conditional: boolean;
   w: number;
   ld: number;

@@ -33,6 +33,7 @@ import {
 import { getDatasheetBasePts, getDatasheetSubFaction } from '../analytics/mathhammer';
 import { getUnitBuffChips, UnitBuffs } from '../engine/unitBuffs';
 import { matchUnitSearch } from '../lib/unitSearch';
+import { formatInvShort, formatInvTooltip } from '../lib/invFormat';
 import { usePersistedState } from '../lib/viewStateStore';
 
 interface BuffFinderViewProps {
@@ -600,10 +601,20 @@ export const BuffFinderView: React.FC<BuffFinderViewProps> = ({
                 )}
               </div>
               {primaryModel && (
-                <div className="font-mono text-[11px] text-[#94A3B8] tabular-nums">
-                  M{primaryModel.m}" · T{primaryModel.t} · Sv{primaryModel.sv}+
-                  {primaryModel.inv ? `/${primaryModel.inv}++` : ''} · W{primaryModel.w} · OC
-                  {primaryModel.oc}
+                <div
+                  className="font-mono text-[11px] text-[#94A3B8] tabular-nums"
+                  title={formatInvTooltip(primaryModel)}
+                >
+                  {(() => {
+                    const invLabel = formatInvShort(primaryModel);
+                    return (
+                      <>
+                        M{primaryModel.m}" · T{primaryModel.t} · Sv{primaryModel.sv}+
+                        {invLabel ? `/${invLabel}` : ''} · W{primaryModel.w} · OC
+                        {primaryModel.oc}
+                      </>
+                    );
+                  })()}
                 </div>
               )}
             </div>

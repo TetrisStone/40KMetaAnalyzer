@@ -39,6 +39,8 @@ export interface TargetProfile {
   t: number;
   sv: number;
   inv: number | null;
+  inv_ranged?: number | null;
+  inv_melee?: number | null;
   inv_conditional?: boolean;
   w: number;
   models: number;
@@ -217,6 +219,29 @@ export function woundTargetNumber(strength: number, toughness: number): number {
   if (strength === toughness) return 4;
   if (strength * 2 <= toughness) return 6;
   return 5;
+}
+
+/**
+ * Resolves the effective invulnerable save of a target against a specific attack phase (ranged vs melee).
+ * - If phase-specific invulns (`inv_ranged` / `inv_melee`) are provided, uses the matching phase value
+ *   (e.g. Imperial/Chaos Knights have `inv_ranged: 5, inv_melee: null` -> 5++ vs shooting, no invuln in melee).
+ * - Falls back to `target.inv` when phase fields are omitted (e.g. generic TargetArchetypes).
+ * - Suppresses truly conditional invulns (`inv_conditional: true`, e.g. Shadowfield) unless `ctx.target_inv_active`.
+ */
+export function resolveTargetInv(
+  target: TargetProfile,
+  isMelee: boolean,
+  ctx: CombatContext
+): number | null {
+  if (target.inv_conditional && !ctx.target_inv_active) {
+    return null;
+  }
+  const hasExplicitPhases =
+    target.inv_ranged !== undefined || target.inv_melee !== undefined;
+  if (hasExplicitPhases) {
+    return isMelee ? (target.inv_melee ?? null) : (target.inv_ranged ?? null);
+  }
+  return target.inv;
 }
 
 /**
@@ -862,11 +887,8 @@ function evaluateSingleWeaponVariant(
   const pWoundNormalRoll = hasDev ? pNormalWound : pNormalWound + pCritWound;
   const pDevRoll = hasDev ? pCritWound : 0;
 
-  // 4. Save probability
-  const activeInv =
-    target.inv !== null && (!target.inv_conditional || ctx.target_inv_active)
-      ? target.inv
-      : null;
+  // 4. Save probability (phase-aware: ranged-only / melee-only / split invulns)
+  const activeInv = resolveTargetInv(target, weapon.melee, ctx);
   const { pSave } = computeSaveProbability(
     target.sv,
     activeInv,

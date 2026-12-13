@@ -551,8 +551,8 @@ export function seedIfEmpty(force = false): void {
       `INSERT OR REPLACE INTO datasheets (snapshot, id, name, faction_id, role, virtual, link) VALUES (?, ?, ?, ?, ?, '', '')`
     );
     const insModel = db.prepare(
-      `INSERT INTO models (snapshot, datasheet_id, line, model, m, t, sv, inv, inv_conditional, w, ld, oc, base_size)
-       VALUES (?, ?, '1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO models (snapshot, datasheet_id, line, model, m, t, sv, inv, inv_ranged, inv_melee, inv_conditional, w, ld, oc, base_size)
+       VALUES (?, ?, '1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     const insWeapon = db.prepare(
       `INSERT INTO weapons (snapshot, datasheet_id, line, line_in_wargear, name, melee, range_in, bs_ws, s, ap, a_mean, a_min, a_max, a_dist, a_raw, d_mean, d_min, d_max, d_dist, d_raw)
@@ -588,6 +588,8 @@ export function seedIfEmpty(force = false): void {
           u.m,
           u.t,
           u.sv,
+          u.inv,
+          u.inv,
           u.inv,
           u.invCond ? 1 : 0,
           u.w,

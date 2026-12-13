@@ -94,6 +94,74 @@ function parsePlusNumber(raw: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
+export interface ParsedInvulnSpec {
+  inv: number | null;
+  inv_ranged: number | null;
+  inv_melee: number | null;
+  inv_conditional: boolean;
+}
+
+/**
+ * Parses Wahapedia Datasheets_models.csv `inv_sv` + `inv_sv_descr` into phase-specific
+ * invulnerable saves (`inv_ranged`, `inv_melee`) and `inv_conditional`.
+ */
+export function parseInvulnSpec(
+  invRaw: string | null | undefined,
+  descrRaw: string | null | undefined
+): ParsedInvulnSpec {
+  const inv = parsePlusNumber(invRaw ?? '');
+  if (inv === null) {
+    return { inv: null, inv_ranged: null, inv_melee: null, inv_conditional: false };
+  }
+
+  const descr = stripHtml(descrRaw ?? '').trim();
+  if (!descr) {
+    return { inv, inv_ranged: inv, inv_melee: inv, inv_conditional: false };
+  }
+
+  const low = descr.toLowerCase();
+
+  // Base invuln + improved melee invuln (e.g. Howling Banshees 5++/4++ melee, Wyches 6++/4++ melee)
+  const meleeImproved = low.match(/([2-6])\+\s*against\s+melee\s+attacks/);
+  if (meleeImproved) {
+    return {
+      inv,
+      inv_ranged: inv,
+      inv_melee: Number(meleeImproved[1]),
+      inv_conditional: false,
+    };
+  }
+
+  // Base invuln + improved ranged invuln
+  const rangedImproved = low.match(/([2-6])\+\s*against\s+ranged\s+attacks/);
+  if (rangedImproved) {
+    return {
+      inv,
+      inv_ranged: Number(rangedImproved[1]),
+      inv_melee: inv,
+      inv_conditional: false,
+    };
+  }
+
+  // Ranged-only invuln (Imperial Knights, Chaos Knights, Armigers, War Dogs, Titans, Astraeus, Rangers, Shroud Runners)
+  if (/\branged\s+attacks\s+only\b|\bagainst\s+ranged\s+attacks\b/.test(low)) {
+    return { inv, inv_ranged: inv, inv_melee: null, inv_conditional: false };
+  }
+
+  // Melee-only invuln (e.g. Judiciar 4++ against melee attacks only)
+  if (/\bmelee\s+attacks\s+only\b|\bagainst\s+melee\s+attacks\b/.test(low)) {
+    return { inv, inv_ranged: null, inv_melee: inv, inv_conditional: false };
+  }
+
+  // Minor token exclusion (e.g. "*Excluding the Cyber-mastiff.")
+  if (/^[\*\s]*excluding\b/.test(low)) {
+    return { inv, inv_ranged: inv, inv_melee: inv, inv_conditional: false };
+  }
+
+  // Truly conditional or single-model-only invuln (e.g. Archon Shadowfield, Ibram Gaunt only)
+  return { inv, inv_ranged: inv, inv_melee: inv, inv_conditional: true };
+}
+
 function parseWeaponKeywords(
   htmlDesc: string,
   snapshot: string,
@@ -662,16 +730,15 @@ export function rebuildWahapediaFromRaw(
     }
 
     const insModel = db.prepare(
-      `INSERT INTO models (snapshot, datasheet_id, line, model, m, t, sv, inv, inv_conditional, w, ld, oc, base_size)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO models (snapshot, datasheet_id, line, model, m, t, sv, inv, inv_ranged, inv_melee, inv_conditional, w, ld, oc, base_size)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     for (const r of modelRows) {
       if (!allowedDsIds.has(r.datasheet_id)) continue;
       const mVal = parsePlusNumber(r.M) ?? 6;
       const tVal = parsePlusNumber(r.T) ?? 4;
       const svVal = parsePlusNumber(r.Sv) ?? 4;
-      const invVal = parsePlusNumber(r.inv_sv);
-      const invCond = r.inv_sv_descr && r.inv_sv_descr.trim().length > 0 ? 1 : 0;
+      const invSpec = parseInvulnSpec(r.inv_sv, r.inv_sv_descr);
       const wVal = parsePlusNumber(r.W) ?? 1;
       const ldVal = parsePlusNumber(r.Ld) ?? 7;
       const ocVal = parsePlusNumber(r.OC) ?? 1;
@@ -683,8 +750,10 @@ export function rebuildWahapediaFromRaw(
         mVal,
         tVal,
         svVal,
-        invVal,
-        invCond,
+        invSpec.inv,
+        invSpec.inv_ranged,
+        invSpec.inv_melee,
+        invSpec.inv_conditional ? 1 : 0,
         wVal,
         ldVal,
         ocVal,

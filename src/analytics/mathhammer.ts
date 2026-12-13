@@ -6,10 +6,12 @@ import {
   DEFAULT_CTX,
   EMPTY_MODS,
   Modifiers,
+  resolveTargetInv,
   TargetProfile,
   WeaponEvalBatch,
   WeaponProfile,
 } from '../engine/crunch';
+import { resolvePhaseInv } from '../lib/invFormat';
 import { constDist, distStats, parseDiceExpr, shiftDist } from '../engine/dice';
 import { DEFAULT_11TH_RULES, RulesConfig } from '../engine/rules';
 import {
@@ -124,6 +126,9 @@ export interface UnitRankingRow {
   t: number;
   sv: number;
   inv: number | null;
+  invRanged: number | null;
+  invMelee: number | null;
+  invConditional: boolean;
   w: number;
   oc: number;
   fnp: number | null;
@@ -1008,12 +1013,15 @@ export function datasheetToTarget(
     t: 4,
     sv: 3,
     inv: null,
+    inv_ranged: null,
+    inv_melee: null,
     inv_conditional: false,
     w: 2,
     m: 6,
     oc: 1,
     ld: 6,
   };
+  const { invRanged, invMelee, invConditional } = resolvePhaseInv(m);
   const validCosts = [...ds.costs].filter((c) => c.pts > 0).sort((a, b) => a.models - b.models);
   const cost =
     (selectedSize ? validCosts.find((c) => c.models === selectedSize) : undefined) ??
@@ -1030,7 +1038,9 @@ export function datasheetToTarget(
     t: m.t,
     sv: m.sv,
     inv: m.inv,
-    inv_conditional: m.inv_conditional,
+    inv_ranged: invRanged,
+    inv_melee: invMelee,
+    inv_conditional: invConditional,
     w: m.w,
     models,
     keywords: ds.keywords,
@@ -1252,7 +1262,7 @@ export function computeUnitDurability(
     let extraSaveMod = 0;
     let extraDr = 0;
     let halveDamage = false;
-    let bestInv = baseTarget.inv;
+    let bestInv = resolveTargetInv(baseTarget, isMeleeAtk, ctx);
     let bestFnp = baseTarget.fnp ?? null;
     let hasStealth = false;
 
@@ -1293,6 +1303,9 @@ export function computeUnitDurability(
       ...baseTarget,
       models: probeModels,
       inv: bestInv,
+      inv_ranged: bestInv,
+      inv_melee: bestInv,
+      inv_conditional: false,
       fnp: bestFnp,
       damage_reduction: Math.max(baseTarget.damage_reduction ?? 0, extraDr),
       halve_damage: halveDamage,
@@ -1463,9 +1476,13 @@ export function computeFactionRankings(
       t: 4,
       sv: 3,
       inv: null,
+      inv_ranged: null,
+      inv_melee: null,
+      inv_conditional: false,
       w: 2,
       oc: 1,
     };
+    const mInv = resolvePhaseInv(m);
 
     const dsEffects = getActiveAbilityEffects(ds, abilityMode);
     const availableLeaderIds = (ds.leaderIds ?? []).filter((lid) => dsById.has(lid));
@@ -1670,6 +1687,9 @@ export function computeFactionRankings(
             t: m.t,
             sv: m.sv,
             inv: m.inv,
+            invRanged: mInv.invRanged,
+            invMelee: mInv.invMelee,
+            invConditional: mInv.invConditional,
             w: m.w,
             oc: m.oc,
             fnp: ds.defenseOverride?.fnp ?? (abilityMode !== 'off' ? ds.inferredFnp : null) ?? null,
@@ -1808,6 +1828,9 @@ export function computeFactionRankings(
           t: m.t,
           sv: m.sv,
           inv: m.inv,
+          invRanged: mInv.invRanged,
+          invMelee: mInv.invMelee,
+          invConditional: mInv.invConditional,
           w: m.w,
           oc: m.oc,
           fnp: ds.defenseOverride?.fnp ?? (abilityMode !== 'off' ? ds.inferredFnp : null) ?? null,
@@ -2088,6 +2111,9 @@ export function computeFactionRankings(
               t: m.t,
               sv: m.sv,
               inv: m.inv,
+              invRanged: mInv.invRanged,
+              invMelee: mInv.invMelee,
+              invConditional: mInv.invConditional,
               w: m.w,
               oc: m.oc,
               fnp: ds.defenseOverride?.fnp ?? (abilityMode !== 'off' ? ds.inferredFnp : null) ?? null,

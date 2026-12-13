@@ -47,6 +47,8 @@ import {
   getDatasheetBasePts,
   getDatasheetSubFaction,
 } from '../analytics/mathhammer';
+import { formatInvShort, formatInvTooltip } from '../lib/invFormat';
+import { SearchableUnitSelect } from './SearchableUnitSelect';
 import {
   buildTournamentTemplates,
   computeTournamentFieldComparison,
@@ -1408,23 +1410,24 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                               {eligibleLeaders.length > 0 && (
                                 <div className="flex items-center gap-1 min-w-0">
                                   <UserPlus className="w-3 h-3 text-amber-400/80 shrink-0" />
-                                  <select
-                                    value={entry.leaderId ?? ''}
-                                    onChange={(e) =>
-                                      handleUpdateEntry(entry.uid, {
-                                        leaderId: e.target.value || null,
-                                      })
-                                    }
-                                    aria-label="Leader anhängen"
-                                    className="bg-[#0B111B] border border-[#253347] rounded px-2 py-1 text-[11px] text-[#CBD5E1] max-w-[200px] focus:outline-none focus:border-amber-500"
-                                  >
-                                    <option value="">Kein Leader</option>
-                                    {eligibleLeaders.map((ld) => (
-                                      <option key={ld.id} value={ld.id}>
-                                        + {ld.name} ({getDatasheetBasePts(ld)} Pkt)
-                                      </option>
-                                    ))}
-                                  </select>
+                                  <div className="w-48">
+                                    <SearchableUnitSelect
+                                      datasheets={eligibleLeaders}
+                                      value={entry.leaderId ?? ''}
+                                      onChange={(id) =>
+                                        handleUpdateEntry(entry.uid, {
+                                          leaderId: id || null,
+                                        })
+                                      }
+                                      emptyLabel="Kein Leader"
+                                      ariaLabel="Leader anhängen"
+                                      placeholder="Leader suchen…"
+                                      showFaction={false}
+                                      showStats={false}
+                                      size="sm"
+                                      formatOptionMeta={(ld) => `+${getDatasheetBasePts(ld)} Pkt`}
+                                    />
+                                  </div>
                                 </div>
                               )}
                             </div>
@@ -1693,9 +1696,16 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                           <div className="text-[10px] text-[#6E8099] font-mono tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                             <span>{sf}</span>
                             <span aria-hidden="true">·</span>
-                            <span>
-                              M{s.moveIn}&quot; T{s.t} {s.sv}+{s.inv ? `/${s.inv}++` : ''} W
-                              {s.datasheet.models[0]?.w ?? 1} · {s.totalOC} OC
+                            <span title={formatInvTooltip(s.datasheet.models[0])}>
+                              {(() => {
+                                const invLabel = formatInvShort(s.datasheet.models[0]);
+                                return (
+                                  <>
+                                    M{s.moveIn}&quot; T{s.t} {s.sv}+{invLabel ? `/${invLabel}` : ''} W
+                                    {s.datasheet.models[0]?.w ?? 1} · {s.totalOC} OC
+                                  </>
+                                );
+                              })()}
                             </span>
                             <span className="sm:hidden" aria-hidden="true">
                               ·
@@ -1841,10 +1851,16 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                                 </span>
                               )}
                             </div>
-                            <div className="text-[11px] text-[#8C9DB5] font-mono tabular-nums">
+                            <div
+                              className="text-[11px] text-[#8C9DB5] font-mono tabular-nums"
+                              title={formatInvTooltip(m)}
+                            >
                               {sf} · {basePts} Pkt
                               {m
-                                ? ` · M${m.m}" T${m.t} ${m.sv}+${m.inv ? `/${m.inv}++` : ''} W${m.w}`
+                                ? (() => {
+                                    const invLabel = formatInvShort(m);
+                                    return ` · M${m.m}" T${m.t} ${m.sv}+${invLabel ? `/${invLabel}` : ''} W${m.w}`;
+                                  })()
                                 : ''}
                               {inListCount > 0 ? ` · ${inListCount}× in Liste` : ''}
                             </div>

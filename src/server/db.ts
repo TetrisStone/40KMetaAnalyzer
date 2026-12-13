@@ -129,6 +129,8 @@ function initSchema(db: Database.Database): void {
       t INTEGER NOT NULL,
       sv INTEGER NOT NULL,
       inv INTEGER,
+      inv_ranged INTEGER,
+      inv_melee INTEGER,
       inv_conditional INTEGER NOT NULL DEFAULT 0,
       w INTEGER NOT NULL,
       ld INTEGER NOT NULL,
@@ -417,6 +419,19 @@ function initSchema(db: Database.Database): void {
   `);
 
   // Idempotent column migrations for existing databases
+  const modelCols = db.prepare(`PRAGMA table_info(models)`).all() as Array<{ name: string }>;
+  const addedInvPhaseCols = !modelCols.some((c) => c.name === 'inv_ranged');
+  if (addedInvPhaseCols) {
+    db.exec(`ALTER TABLE models ADD COLUMN inv_ranged INTEGER`);
+  }
+  if (!modelCols.some((c) => c.name === 'inv_melee')) {
+    db.exec(`ALTER TABLE models ADD COLUMN inv_melee INTEGER`);
+  }
+  if (addedInvPhaseCols) {
+    db.exec(
+      `UPDATE models SET inv_ranged = inv, inv_melee = inv WHERE inv IS NOT NULL AND inv_ranged IS NULL AND inv_melee IS NULL`
+    );
+  }
   const abilityCols = db.prepare(`PRAGMA table_info(abilities)`).all() as Array<{ name: string }>;
   if (!abilityCols.some((c) => c.name === 'effect_json')) {
     db.exec(`ALTER TABLE abilities ADD COLUMN effect_json TEXT NOT NULL DEFAULT ''`);
@@ -913,7 +928,13 @@ export function getBootstrapPayload(requestedSnapshot?: string): BootstrapPayloa
 
   const modelRows = db
     .prepare(`SELECT * FROM models WHERE snapshot = ?`)
-    .all(activeSnapshot) as Array<Omit<DatasheetModel, 'inv_conditional'> & { inv_conditional: number }>;
+    .all(activeSnapshot) as Array<
+    Omit<DatasheetModel, 'inv_conditional' | 'inv_ranged' | 'inv_melee'> & {
+      inv_ranged: number | null;
+      inv_melee: number | null;
+      inv_conditional: number;
+    }
+  >;
 
   const weaponRows = db
     .prepare(`SELECT * FROM weapons WHERE snapshot = ?`)
@@ -1001,7 +1022,12 @@ export function getBootstrapPayload(requestedSnapshot?: string): BootstrapPayloa
   const modelsByDs = new Map<string, DatasheetModel[]>();
   for (const m of modelRows) {
     const arr = modelsByDs.get(m.datasheet_id) ?? [];
-    arr.push({ ...m, inv_conditional: Boolean(m.inv_conditional) });
+    arr.push({
+      ...m,
+      inv_ranged: m.inv_ranged ?? null,
+      inv_melee: m.inv_melee ?? null,
+      inv_conditional: Boolean(m.inv_conditional),
+    });
     modelsByDs.set(m.datasheet_id, arr);
   }
 
