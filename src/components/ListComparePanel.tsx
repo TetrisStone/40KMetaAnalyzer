@@ -1001,13 +1001,25 @@ export const ListComparePanel: React.FC<ListComparePanelProps> = ({
                 <tbody className="divide-y divide-[#1A2434] text-xs">
                   {compareEvaluation.unitRows.map((u) => {
                     const rolePillClass =
-                      u.tacticalRole === 'Bruiser'
+                      u.tacticalRole === 'Hammer & Anvil'
                         ? 'bg-indigo-500/15 text-indigo-200 border-indigo-400/35'
                         : u.tacticalRole === 'Hammer'
                         ? 'bg-amber-500/15 text-amber-300 border-amber-400/35'
                         : u.tacticalRole === 'Anvil'
                         ? 'bg-emerald-500/15 text-emerald-300 border-emerald-400/35'
+                        : u.tacticalRole === 'Bruiser'
+                        ? 'bg-sky-500/15 text-sky-300 border-sky-400/35'
                         : 'bg-slate-500/15 text-slate-300 border-slate-500/35';
+                    const roleTooltip =
+                      u.tacticalRole === 'Hammer & Anvil'
+                        ? 'Centerpiece / Brick: hoher absoluter Schaden und echter Tank (≥ 600–850 EHP)'
+                        : u.tacticalRole === 'Hammer'
+                        ? 'Schadensdealer / Panzer- oder Elite-Jäger'
+                        : u.tacticalRole === 'Anvil'
+                        ? 'Primary-Blocker / Tank (≥ 600 EHP + hohe Haltbarkeit/Pkt)'
+                        : u.tacticalRole === 'Bruiser'
+                        ? 'Mittlere Kampf- & Trade-Einheit (Druck & solide Haltbarkeit)'
+                        : 'Scoring, Screening, Support oder Transporter';
                     return (
                       <tr key={u.uid} className="hover:bg-[#141E30]/60">
                         <td className="py-2 px-4">
@@ -1034,6 +1046,7 @@ export const ListComparePanel: React.FC<ListComparePanelProps> = ({
                         </td>
                         <td className="py-2 px-3 whitespace-nowrap">
                           <span
+                            title={roleTooltip}
                             className={`inline-block text-[10px] font-semibold px-1.5 py-0.2 rounded border ${rolePillClass}`}
                           >
                             {u.tacticalRole}

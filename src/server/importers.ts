@@ -910,7 +910,9 @@ export function rebuildWahapediaFromRaw(
       s
         .toLowerCase()
         .replace(/['’`]/g, '')
+        .replace(/[–—\u2011]/g, '-')
         .replace(/[^a-z0-9\s-]/g, ' ')
+        .replace(/\s*-\s*/g, ' - ')
         .replace(/\s+/g, ' ')
         .trim();
 
@@ -991,37 +993,44 @@ export function rebuildWahapediaFromRaw(
           for (const item of items) {
             const m = item.match(/^(\d+)\s+(.+)$/);
             const perModelCount = m ? Number(m[1]) : 1;
-            const rawWepName = (m ? m[2] : item).replace(/\.$/, '').trim();
+            const rawWepName = (m ? m[2] : item)
+              .replace(/^(?:a|an)\s+/i, '')
+              .replace(/\.$/, '')
+              .trim();
             const targetNorm = normWep(rawWepName);
             if (!targetNorm) continue;
+            const singularNorm = targetNorm.endsWith('s') ? targetNorm.slice(0, -1) : targetNorm;
 
             // Match exact weapon name or base name before " - " (avoid double-counting Strike+Sweep profiles)
             const matches = dsWeapons.filter(
               (w) =>
                 w.norm === targetNorm ||
-                w.norm === targetNorm.replace(/s$/, '') ||
-                w.norm.startsWith(`${targetNorm} -`) ||
-                w.norm.startsWith(`${targetNorm} –`)
+                w.norm === singularNorm ||
+                w.norm.startsWith(`${targetNorm} - `) ||
+                w.norm.startsWith(`${singularNorm} - `)
             );
 
             if (matches.length === 0) continue;
 
-            // Keep at most one profile per melee/ranged type for multi-profile weapons
-            // Prefer "Ranged" over "Close Quarters" (Close Quarters omits Blast!), otherwise prefer sub === '1'
+            // Keep at most one profile per melee/ranged type for multi-profile weapons.
+            // Prefer Ranged over Close Quarters (Close Quarters omits Blast!), Strike over Sweep,
+            // Standard over Supercharge, High Intensity over Low Intensity, otherwise lowest sub.
+            const profilePriority = (w: typeof matches[number]): number => {
+              if (/-\s*close[\s-]*quarters/.test(w.norm)) return 0;
+              if (/-\s*ranged$/.test(w.norm)) return 100;
+              if (w.melee === 1 && /-\s*strike$/.test(w.norm)) return 95;
+              if (w.melee === 1 && /-\s*sweep$/.test(w.norm)) return 40;
+              if (/-\s*standard$/.test(w.norm)) return 90;
+              if (/-\s*high intensity$/.test(w.norm)) return 90;
+              if (/-\s*supercharge$/.test(w.norm)) return 45;
+              if (/-\s*low intensity$/.test(w.norm)) return 45;
+              return w.sub === '1' ? 60 : 50;
+            };
+
             const chosenByMode = new Map<number, typeof matches[number]>();
-            const isCloseQuartersProfile = (norm: string) => /-\s*close[\s-]*quarters/.test(norm);
-            const isRangedProfile = (norm: string) => /-\s*ranged$/.test(norm);
             for (const w of matches) {
               const existing = chosenByMode.get(w.melee);
-              if (!existing) {
-                chosenByMode.set(w.melee, w);
-              } else if (isCloseQuartersProfile(existing.norm) && !isCloseQuartersProfile(w.norm)) {
-                chosenByMode.set(w.melee, w);
-              } else if (
-                !isCloseQuartersProfile(w.norm) &&
-                ((isRangedProfile(w.norm) && !isRangedProfile(existing.norm)) ||
-                  (!isRangedProfile(existing.norm) && existing.sub !== '1' && w.sub === '1'))
-              ) {
+              if (!existing || profilePriority(w) > profilePriority(existing)) {
                 chosenByMode.set(w.melee, w);
               }
             }

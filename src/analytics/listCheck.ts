@@ -151,7 +151,7 @@ export interface ListPillarCheck {
   subMetrics?: string;
 }
 
-export type TacticalUnitRole = 'Bruiser' | 'Hammer' | 'Anvil' | 'Utility';
+export type TacticalUnitRole = 'Hammer & Anvil' | 'Hammer' | 'Anvil' | 'Bruiser' | 'Utility';
 
 export interface EvaluatedListUnitRow {
   uid: string;
@@ -796,16 +796,6 @@ export function evaluateArmyList(
       defBucket.units.push(qty > 1 ? `${qty}× ${displayName}` : displayName);
     }
 
-    const isUtility =
-      (singleEntryPts <= 105 && !leaderDs) ||
-      hasBoardControlKeyword(ds) ||
-      ds.keywords.some((k) => k.toLowerCase() === 'dedicated transport');
-
-    if (isUtility) {
-      utilityUnitsCount += qty;
-      utilityPts += entryTotalPts;
-    }
-
     const unitMetaTotal =
       phaseMode === 'ranged'
         ? unitMetaRanged
@@ -814,27 +804,74 @@ export function evaluateArmyList(
         : unitMetaCombined;
     const eff = entryTotalPts > 0 ? unitMetaTotal / entryTotalPts : 0;
     const bestRoleEff = entryTotalPts > 0 ? bestArchPtsKilled / entryTotalPts : 0;
+    const singleMetaDmg = qty > 0 ? unitMetaTotal / qty : unitMetaTotal;
+    const singleBestArchDmg = qty > 0 ? bestArchPtsKilled / qty : bestArchPtsKilled;
+    const singleVsT12Pts = qty > 0 ? vsT12Pts / qty : vsT12Pts;
+    const singleVsTeqPts = qty > 0 ? vsTeqPts / qty : vsTeqPts;
+
+    const isDedicatedTransport = ds.keywords.some(
+      (k) => k.toLowerCase() === 'dedicated transport'
+    );
+    const hasLoneOp =
+      ds.keywords.some((k) => k.toLowerCase().includes('lone operative')) ||
+      ds.abilities.some((a) => /lone\s+operative/i.test(a.name));
+    const hasBoardControl = hasBoardControlKeyword(ds);
+
     // Structural attrition factor: single-model vehicles/monsters fire at full strength until death;
     // multi-model squads lose models & output gradually as they take fire.
     const attritionFactor = unitModelsCount <= 1 ? 1.0 : 0.72;
     const unitCombatPower = eff * dur.durabilityPerPt * attritionFactor;
 
-    const isAnvil = dur.durabilityPerPt >= 2.75 && dur.ptsToKill >= 500;
-    const isCheapUtility = singleEntryPts <= 85 && isUtility;
+    // 1. Anvil: true Primary/Centerpiece tank (high efficient EHP >= 600 OR massive absolute EHP >= 850)
+    const isAnvil =
+      !isDedicatedTransport &&
+      ((dur.durabilityPerPt >= 2.75 && dur.ptsToKill >= 600) ||
+        (dur.ptsToKill >= 850 && dur.durabilityPerPt >= 2.2));
+
+    // 2. Utility-only: genuine cheap scoring/action/Lone-Op/support units & transports (NEVER a catch-all for heavy combat units)
+    const isUtilityOnly =
+      (isDedicatedTransport && singleMetaDmg < 55) ||
+      (singleEntryPts <= 115 &&
+        !leaderDs &&
+        (singleMetaDmg < 55 || (hasLoneOp && singleMetaDmg < 70))) ||
+      (singleEntryPts <= 150 && !leaderDs && singleMetaDmg < 30 && dur.ptsToKill < 350);
+
+    // 3. Hammer: genuine damage dealer / heavy anti-tank or anti-elite threat (requires meaningful absolute output)
     const isDedicatedHeavyPlatform =
-      singleEntryPts >= 120 &&
-      (vsT12Pts >= entryTotalPts * 0.34 || vsTeqPts >= entryTotalPts * 0.36);
-    const isHammer = isCheapUtility
-      ? eff >= 0.42
-      : eff >= 0.33 || bestRoleEff >= 0.48 || isDedicatedHeavyPlatform;
+      singleEntryPts >= 150 &&
+      (singleVsT12Pts >= singleEntryPts * 0.34 || singleVsTeqPts >= singleEntryPts * 0.36);
+    const isHammer =
+      !isUtilityOnly &&
+      (singleMetaDmg >= 90 ||
+        (eff >= 0.32 && singleMetaDmg >= 55) ||
+        (bestRoleEff >= 0.48 && singleBestArchDmg >= 85) ||
+        isDedicatedHeavyPlatform);
+
+    // 4. Five clear tactical roles:
+    //    - Hammer & Anvil: centerpiece / heavy brick that both tanks and hits hard
+    //    - Hammer: high-output damage dealer / specialist killer
+    //    - Anvil: durable primary holder / blocker
+    //    - Bruiser: mid-weight combat & trade units (e.g. Armigers, medium tanks/squads)
+    //    - Utility: cheap scoring, screening, Lone-Op action monkeys & transports
     const tacticalRole: TacticalUnitRole =
       isAnvil && isHammer
-        ? 'Bruiser'
+        ? 'Hammer & Anvil'
         : isAnvil
         ? 'Anvil'
         : isHammer
         ? 'Hammer'
-        : 'Utility';
+        : isUtilityOnly
+        ? 'Utility'
+        : 'Bruiser';
+
+    const isUtility =
+      tacticalRole === 'Utility' ||
+      (singleEntryPts <= 125 && !leaderDs && (hasBoardControl || isDedicatedTransport));
+
+    if (isUtility) {
+      utilityUnitsCount += qty;
+      utilityPts += entryTotalPts;
+    }
 
     if (unitOcCount > maxUnitOC) {
       maxUnitOC = unitOcCount;
@@ -858,8 +895,10 @@ export function evaluateArmyList(
       primaryRole = 'Anti-T6 / Elite';
     } else if (vsHordePts >= entryTotalPts * 0.58 && vsHordePts > vsTeqPts * 1.5) {
       primaryRole = 'Anti-Horde / Clear';
-    } else if (isAnvil || (dur.durabilityPerPt >= 3.0 && unitOcCount >= 4)) {
+    } else if (isAnvil || (dur.durabilityPerPt >= 3.0 && unitOcCount >= 4 && dur.ptsToKill >= 600)) {
       primaryRole = 'Primary / Anvil';
+    } else if (tacticalRole === 'Bruiser') {
+      primaryRole = 'Trade / Druck';
     } else if (isUtility) {
       primaryRole = 'Scoring / Utility';
     }
