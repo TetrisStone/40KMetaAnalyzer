@@ -204,8 +204,14 @@ export const ListComparePanel: React.FC<ListComparePanelProps> = ({
       }
     }
 
+    const hasParticipants = partByHash.size > 0;
     return lists
-      .filter((l) => l.event_id === effectiveEventId && (unitCountByListId.get(l.id) ?? 0) > 0)
+      .filter(
+        (l) =>
+          l.event_id === effectiveEventId &&
+          (unitCountByListId.get(l.id) ?? 0) > 0 &&
+          (!hasParticipants || partByHash.has(l.player_hash))
+      )
       .map((l) => {
         const part = partByHash.get(l.player_hash);
         const placement = part && part.placement > 0 ? part.placement : null;

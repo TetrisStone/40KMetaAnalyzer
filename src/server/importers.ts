@@ -2880,16 +2880,30 @@ const SKIP_UNIT_HEADERS = new Set([
   'incursion',
   'onslaught',
   'combat patrol',
+  'einsatzverband',
+  'aufmarsch',
+  'ansturm',
+  'kampfpatrouille',
   'characters',
   'character',
+  'charaktermodelle',
   'battleline',
+  'linientruppen',
   'dedicated transports',
   'dedicated transport',
+  'angeschlossene transportfahrzeuge',
   'other datasheets',
+  'weitere datenblätter',
   'allied units',
+  'verbündete einheiten',
+  'attached units',
+  'angeschlossene einheiten',
   'epic hero',
   'epic heroes',
+  'epische helden',
   'fortifications',
+  'befestigungen',
+  'battle size',
   'total',
   'army',
 ]);
@@ -2899,7 +2913,7 @@ export function normalizeForceDisposition(raw: string): ForceDisposition | '' {
     .replace(/\u00a0/g, ' ')
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/[^a-z0-9äöüß]+/g, ' ')
     .trim();
   if (!norm) return '';
   if (
@@ -2910,12 +2924,33 @@ export function normalizeForceDisposition(raw: string): ForceDisposition | '' {
   ) {
     return 'Take and Hold';
   }
-  if (norm.includes('purge the foe')) return 'Purge the Foe';
-  if (norm.includes('disruption')) return 'Disruption';
-  if (norm.includes('reconnaissance') || norm.includes('reconnaisance') || norm === 'recon') {
+  if (
+    norm.includes('purge the foe') ||
+    norm.includes('lösche den feind aus') ||
+    norm.includes('den feind auslöschen') ||
+    norm.includes('den feind vernichten')
+  ) {
+    return 'Purge the Foe';
+  }
+  if (
+    norm.includes('disruption') ||
+    norm.includes('störung') ||
+    norm.includes('zerrüttung')
+  ) {
+    return 'Disruption';
+  }
+  if (
+    norm.includes('reconnaissance') ||
+    norm.includes('reconnaisance') ||
+    norm === 'recon' ||
+    norm.includes('auskundschaften') ||
+    norm.includes('aufklärung')
+  ) {
     return 'Reconnaissance';
   }
-  if (norm.includes('priority assets')) return 'Priority Assets';
+  if (norm.includes('priority assets') || norm.includes('prioritätsziele')) {
+    return 'Priority Assets';
+  }
   return '';
 }
 
@@ -2931,13 +2966,14 @@ export function parseArmyListText(
   const rawLines = cleanRawText.split(/\r?\n/);
 
   // Format detection
-  const format: ParsedListResult['format'] = cleanRawText.includes('++')
-    ? 'new-recruit'
-    : /\(\d+\s*Points?\)/i.test(cleanRawText)
-    ? 'gw-app'
-    : 'generic';
+  const format: ParsedListResult['format'] =
+    cleanRawText.includes('++') || /\[\d+\s*pts\]/i.test(cleanRawText)
+      ? 'new-recruit'
+      : /\([\d.,]+\s*(?:Points?|Punkte?)\)/i.test(cleanRawText)
+      ? 'gw-app'
+      : 'generic';
 
-  // Detect Force Disposition in list header (all 5 official 11th Ed dispositions)
+  // Detect Force Disposition in list header (all 5 official 11th Ed dispositions, EN + DE)
   let disposition: ForceDisposition | '' = '';
   const headerBlock = rawLines.slice(0, 18).join('\n');
   for (const disp of FORCE_DISPOSITIONS) {
@@ -2960,34 +2996,54 @@ export function parseArmyListText(
     }
   }
 
-  // Detect faction: trust explicit faction names in the list's own header FIRST (sorted longest-first
-  // so "Chaos Space Marines" / "Thousand Sons" beat "Space Marines" and override misregistered Herald dropdowns!)
+  // Detect faction LINE-BY-LINE from top to bottom (skipping Show/Hide Options & Allies lines!)
+  // so line 1 "Chaos - Death Guard" ALWAYS beats line 6 "Show/Hide Options: Chaos Knights are visible".
   const factions = db
     .prepare(`SELECT id, name FROM factions WHERE snapshot = ?`)
     .all(snapshot) as Array<{ id: string; name: string }>;
   const sortedFactions = [...factions].sort((a, b) => b.name.length - a.name.length);
-  const headerLower = rawLines.slice(0, 14).join('\n').toLowerCase();
+  const headerAliases: Array<[RegExp, string]> = [
+    [/\bimperiale\s+ritter\b/, 'QI'],
+    [/\bchaos[\s-]?ritter\b/, 'QT'],
+    [/\bhäretiker[\s-]?astartes\b/, 'CSM'],
+    [/\bkonglomerate\s+der\s+votann\b/, 'LoV'],
+    [/\bsternenreich\s+der\s+t['’]?au\b|\bt['’]?au[\s-]?reich\b/, 'TAU'],
+    [/\bagenten\s+des\s+imperiums\b|\bimperial\s+agents\b/, 'AoI'],
+    [/\bsymbiokulte?\b/, 'GSC'],
+    [/\badeptus\s+astartes\b/, 'SM'],
+    [/\bt['’]?au\s+empire\b/, 'TAU'],
+    [/\bemperor['’]?s\s+children\b/, 'EC'],
+    [/\bdark\s+angels\b|\bblood\s+angels\b|\bspace\s+wolves\b|\bblack\s+templars\b|\bdeathwatch\b/, 'SM'],
+  ];
+
   let detectedFromHeader: string | null = null;
-  for (const f of sortedFactions) {
-    if (headerLower.includes(f.name.toLowerCase())) {
-      detectedFromHeader = f.id;
-      break;
+  for (const rawLine of rawLines.slice(0, 14)) {
+    const lineLower = rawLine.trim().toLowerCase();
+    if (!lineLower) continue;
+    if (
+      lineLower.startsWith('show/hide') ||
+      lineLower.startsWith('allies') ||
+      lineLower.startsWith('allied') ||
+      lineLower.startsWith('army enhancements') ||
+      lineLower.startsWith('enhancements') ||
+      lineLower.includes('are visible')
+    ) {
+      continue;
     }
-  }
-  if (!detectedFromHeader) {
-    const headerAliases: Array<[RegExp, string]> = [
-      [/\badeptus astartes\b/, 'SM'],
-      [/\bt['’]?au empire\b/, 'TAU'],
-      [/\bemperor['’]?s children\b/, 'EC'],
-      [/\bimperial agents\b/, 'AoI'],
-      [/\bdark angels\b|\bblood angels\b|\bspace wolves\b|\bblack templars\b|\bdeathwatch\b/, 'SM'],
-    ];
+    for (const f of sortedFactions) {
+      if (lineLower.includes(f.name.toLowerCase())) {
+        detectedFromHeader = f.id;
+        break;
+      }
+    }
+    if (detectedFromHeader) break;
     for (const [re, fid] of headerAliases) {
-      if (re.test(headerLower)) {
+      if (re.test(lineLower)) {
         detectedFromHeader = fid;
         break;
       }
     }
+    if (detectedFromHeader) break;
   }
   const factionId = detectedFromHeader || hints?.hintFactionId || factions[0]?.id || 'SM';
 
@@ -3035,30 +3091,50 @@ export function parseArmyListText(
   let inAlliedSection = false;
   let seenSectionHeader = false;
 
-  // Match lines like "Hellblaster Squad (230 Points)" or "Exocrine (135 pts)" or "10x Genestealers [150pts]"
+  // Match lines like "Hellblaster Squad (230 Points)", "Cerastus Knight Lancer (430 Punkte)",
+  // "Char2: 1x Shield-Captain (185 pts)", or "Great Unclean One [270 pts]: ..."
   const unitLineRegex =
-    /^(?:[•*\-]\s*)?(\d+x?\s+)?([A-Za-z0-9’'’‘\-\u2010-\u2015&,.\s]+?)\s*(?:\(|\[)(\d+)\s*(?:pts?|points?)(?:\)|\])/i;
+    /^(?:[•*\-]\s*)?(?:(?:char|epic|hero|battleline|infantry|vehicle|monster)\d*:\s*)?(\d+x?\s+)?([A-Za-z0-9ÄÖÜäöüß’'’‘\-\u2010-\u2015&,.\s]+?)\s*(?:\(|\[)([\d.,]+)\s*(?:pts?|points?|punkte?|pkt)(?:\)|\])/i;
 
   for (let idx = 0; idx < rawLines.length; idx++) {
     const rawLine = rawLines[idx];
     const line = rawLine.trim();
     if (!line) continue;
 
-    // Track GW App / New Recruit section headers
-    const upperLine = line.replace(/[^A-Z\s]/g, '').trim();
+    // Track NewRecruit markdown headers (## Character [270 pts], ## Allies: Chaos Knights [380 pts])
+    if (line.startsWith('#')) {
+      seenSectionHeader = true;
+      if (/allie|verbündet/i.test(line)) {
+        inAlliedSection = true;
+      } else if (/^##\s/.test(line) && !/configuration/i.test(line)) {
+        inAlliedSection = false;
+      }
+      continue;
+    }
+
+    // Track GW App (EN + DE) section headers
+    const upperLine = line.replace(/[^A-ZÄÖÜß\s]/g, '').trim();
     if (
       upperLine === 'CHARACTERS' ||
+      upperLine === 'CHARAKTERMODELLE' ||
       upperLine === 'BATTLELINE' ||
+      upperLine === 'LINIENTRUPPEN' ||
       upperLine === 'DEDICATED TRANSPORTS' ||
+      upperLine === 'ANGESCHLOSSENE TRANSPORTFAHRZEUGE' ||
       upperLine === 'OTHER DATASHEETS' ||
+      upperLine === 'WEITERE DATENBLÄTTER' ||
       upperLine === 'EPIC HEROES' ||
-      upperLine === 'FORTIFICATIONS'
+      upperLine === 'EPISCHE HELDEN' ||
+      upperLine === 'FORTIFICATIONS' ||
+      upperLine === 'BEFESTIGUNGEN' ||
+      upperLine === 'ATTACHED UNITS' ||
+      upperLine === 'ANGESCHLOSSENE EINHEITEN'
     ) {
       seenSectionHeader = true;
       inAlliedSection = false;
       continue;
     }
-    if (upperLine === 'ALLIED UNITS') {
+    if (upperLine === 'ALLIED UNITS' || upperLine === 'VERBÜNDETE EINHEITEN') {
       seenSectionHeader = true;
       inAlliedSection = true;
       continue;
@@ -3067,12 +3143,16 @@ export function parseArmyListText(
     if (
       line.startsWith('Faction:') ||
       line.startsWith('Detachment:') ||
+      line.startsWith('Detachment [') ||
       line.startsWith('Force Disposition:') ||
+      line.startsWith('Battle Size:') ||
+      line.startsWith('Show/Hide Options:') ||
       line.startsWith('Exported with') ||
+      line.startsWith('Created with') ||
       line.startsWith('+') ||
-      line.startsWith('#') ||
       line.startsWith('===') ||
-      line.startsWith('---')
+      line.startsWith('---') ||
+      /detachment\s+points|kontingentspunkte|point\s+limit/i.test(line)
     ) {
       continue;
     }
@@ -3080,18 +3160,21 @@ export function parseArmyListText(
     const isIndented = /^\s{2,}/.test(rawLine) || /^[◦▪▫]/.test(line);
     const isSubBullet = /^[•◦▪▫\-*]\s/.test(line);
 
-    // Sub-lines belonging to the previous unit (Warlord, Enhancement, model bullets)
-    if (units.length > 0 && (isIndented || (format === 'gw-app' && isSubBullet))) {
+    // Sub-lines belonging to the previous unit (Warlord, Enhancement, model bullets in GW App & NewRecruit)
+    if (
+      units.length > 0 &&
+      (isIndented || ((format === 'gw-app' || format === 'new-recruit') && isSubBullet))
+    ) {
       const prev = units[units.length - 1];
-      if (/\bwarlord\b/i.test(line)) {
+      if (/\b(?:warlord|kriegsherr)\b/i.test(line)) {
         prev.isWarlord = true;
       }
-      const enhMatch = line.match(/enhancements?\s*:\s*([^(+\[\n]+)/i);
+      const enhMatch = line.match(/(?:enhancements?|verbesserungen?)\s*:\s*([^(+\[\n]+)/i);
       if (enhMatch) {
         prev.enhancement = enhMatch[1].trim();
         continue;
       }
-      // Don't parse indented wargear/enhancement bullets as new units
+      // Don't parse indented wargear/enhancement/model sub-bullets as new units
       continue;
     }
 
@@ -3100,18 +3183,26 @@ export function parseArmyListText(
 
     const rawName = m[2].trim();
     const lowerRawName = rawName.toLowerCase();
-    const pts = Number(m[3]);
+    // Parse points cleanly (strip thousands dot/comma like "2.000" or "1,995")
+    const pts = Number(m[3].replace(/[.,]/g, ''));
+    if (!Number.isFinite(pts) || pts <= 0) continue;
 
-    // Skip army-header total lines (e.g. "Strike Force (2000 Points)", "My List (2000 Points)")
+    // Skip army-header total lines (e.g. "Strike Force (2000 Points)", "Einsatzverband (2.000 Punkte)")
     if (SKIP_UNIT_HEADERS.has(lowerRawName)) continue;
-    if (/^enhancements?:/i.test(rawName)) {
+    if (/^(?:enhancements?|verbesserungen?):/i.test(rawName)) {
       if (units.length > 0) {
-        units[units.length - 1].enhancement = rawName.replace(/^enhancements?:/i, '').trim();
+        units[units.length - 1].enhancement = rawName
+          .replace(/^(?:enhancements?|verbesserungen?):/i, '')
+          .trim();
       }
       continue;
     }
-    // Skip top-of-list army title line before first section header if points >= 950
-    if (!seenSectionHeader && idx <= 4 && pts >= 950 && format === 'gw-app') {
+    // Skip top-of-list army title line before first section header if points >= 900 (any format: GW App, NewRecruit, etc.)
+    if (!seenSectionHeader && idx <= 5 && pts >= 900) {
+      continue;
+    }
+    // Skip malformed giant army-total lines anywhere in header
+    if (pts >= 1500 && !allDatasheets.some((d) => normalizeUnitName(d.name) === normalizeUnitName(rawName))) {
       continue;
     }
 
