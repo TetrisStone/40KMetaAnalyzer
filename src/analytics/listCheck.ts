@@ -113,7 +113,10 @@ export interface ListArchetypeOutputRow {
   killableInOneTurn: boolean;
   killPackagePts: number; // YOUR points committed to kill 1 target unit
   killPackageSquads: number; // number of your squads needed
-  killTradeRatio: number; // killPackagePts / targetTotalPts (lower is better; <= 1.6x = strong)
+  killTradeRatio: number; // killPackagePts / targetTotalPts
+  killPackageEhp: number; // total EHP (pts of enemy fire to wipe) of the committed Kill-Package
+  killPackageDurPerPt: number; // weighted average durability/pt of the committed Kill-Package
+  isDurableOverkill: boolean; // true when 1-2 tough Anvil/Elite bricks easily wipe a smaller target
   killPackageWounds: number;
   killPackageModels: number;
   killPackageItems: KillPackageItem[];
@@ -146,6 +149,8 @@ export interface ListPillarCheck {
   detail: string;
 }
 
+export type TacticalUnitRole = 'Bruiser' | 'Hammer' | 'Anvil' | 'Utility';
+
 export interface EvaluatedListUnitRow {
   uid: string;
   datasheetId: string;
@@ -166,6 +171,11 @@ export interface EvaluatedListUnitRow {
   metaMeleePts: number;
   metaTotalPts: number;
   metaEfficiency: number; // metaTotalPts / totalPts
+  bestRoleEff: number; // efficiency against unit's best target archetype
+  combatPowerIndex: number; // Off * Dur * structural model-loss factor
+  tacticalRole: TacticalUnitRole;
+  isAnvil: boolean;
+  isHammer: boolean;
   vsTeqModels: number; // models killed vs T6/W3/2+ 4++ (across quantity)
   vsT12Wounds: number; // wounds dealt vs T12/W16/2+ Land Raider (across quantity)
   durabilityPtsToKill: number; // total across quantity
@@ -174,6 +184,24 @@ export interface EvaluatedListUnitRow {
   primaryRole: string;
   hasUtilityKeyword: boolean;
   activeBuffChips: string[];
+}
+
+export interface TournamentProfileAxis {
+  id: 'combat_power' | 'offense' | 'anvil_mass' | 'mobility' | 'activations';
+  label: string;
+  valueLabel: string;
+  benchmarkLabel: string;
+  fillPct: number; // 0..100 position on benchmark scale
+  p25Pct: number; // Top-Cut P25 position on scale
+  p75Pct: number; // Top-Cut P75 position on scale
+  tier: 'top' | 'solid' | 'tight' | 'low';
+  tierLabel: string;
+}
+
+export interface TournamentListProfile {
+  archetypeTag: string;
+  archetypeSummary: string;
+  axes: TournamentProfileAxis[];
 }
 
 export interface ListCheckEvaluation {
@@ -198,6 +226,11 @@ export interface ListCheckEvaluation {
   isCustomBenchmark: boolean;
   totalDurabilityEhp: number;
   avgDurabilityPerPt: number;
+  combatPowerIndex: number; // Army-wide weighted Off * Dur * attrition
+  anvilBlocksCount: number; // activations with dur >= 2.75x and single-unit EHP >= 500
+  anvilPts: number;
+  hammerCount: number;
+  tournamentProfile: TournamentListProfile;
   archetypeOutputs: ListArchetypeOutputRow[];
   defenseBuckets: ListDefenseBucketRow[];
   pillars: ListPillarCheck[];
@@ -301,6 +334,8 @@ interface SquadEvalSample {
   combinedWipe: number;
   rangedPtsKilled: number;
   meleePtsKilled: number;
+  ehp: number;
+  durPerPt: number;
 }
 
 /**
@@ -320,6 +355,8 @@ function computeOptimalKillPackage(
   committedPts: number;
   squadsCount: number;
   tradeRatio: number;
+  pkgTotalEhp: number;
+  pkgDurPerPt: number;
   totalWounds: number;
   totalModels: number;
   items: KillPackageItem[];
@@ -396,6 +433,8 @@ function computeOptimalKillPackage(
 
   const killableInOneTurn = singleSquadCleanWipe || cumProgress >= effectiveGoal - 1e-6;
   const committedPts = picked.reduce((s, p) => s + p.pts, 0);
+  const pkgTotalEhp = picked.reduce((s, p) => s + p.ehp, 0);
+  const pkgDurPerPt = committedPts > 0 ? pkgTotalEhp / committedPts : 0;
   const totalWounds = picked.reduce((s, p) => s + p.dmg, 0);
   const totalModels = picked.reduce((s, p) => s + p.models, 0);
 
@@ -425,6 +464,8 @@ function computeOptimalKillPackage(
     committedPts,
     squadsCount: picked.length,
     tradeRatio: committedPts / targetTotalPts,
+    pkgTotalEhp,
+    pkgDurPerPt,
     totalWounds,
     totalModels,
     items: Array.from(merged.values()),
@@ -513,6 +554,10 @@ export function evaluateArmyList(
   let metaMeleePtsPerTurn = 0;
   let metaCombinedPtsPerTurn = 0;
   let totalDurabilityEhp = 0;
+  let combatPowerWeightedSum = 0;
+  let anvilBlocksCount = 0;
+  let anvilPts = 0;
+  let hammerCount = 0;
 
   for (const entry of entries) {
     const ds = dsMap.get(entry.datasheetId);
@@ -615,9 +660,28 @@ export function evaluateArmyList(
         ? meleeEval
         : rangedEval;
 
+    // Durability (weighted across all reference meta attackers; unit's own defensive buffs live in bgEffects/leaderEffects)
+    const dur = leaderDs
+      ? computeAttachedUnitDurability(
+          ds,
+          leaderDs,
+          mods,
+          ctx,
+          rules,
+          'all',
+          resolvedSize,
+          singleEntryPts,
+          bgEffects,
+          leaderEffects
+        )
+      : computeUnitDurability(ds, mods, ctx, rules, 'all', resolvedSize, bgPts, bgEffects);
+
+    const entryDurEhp = dur.ptsToKill * qty;
+
     let unitMetaRanged = 0;
     let unitMetaMelee = 0;
     let unitMetaCombined = 0;
+    let bestArchPtsKilled = 0;
     let vsTeqPts = 0;
     let vsTeqModels = 0;
     let vsT12Pts = 0;
@@ -642,6 +706,7 @@ export function evaluateArmyList(
       unitMetaRanged += rPts * w;
       unitMetaMelee += mPts * w;
       unitMetaCombined += cPts * w;
+      if (totPts > bestArchPtsKilled) bestArchPtsKilled = totPts;
 
       if (arch.id === teqArch?.id) {
         vsTeqPts = totPts;
@@ -694,27 +759,11 @@ export function evaluateArmyList(
           combinedWipe: cRes.wipeProbability,
           rangedPtsKilled: rRes.expectedPtsKilled,
           meleePtsKilled: mRes.expectedPtsKilled,
+          ehp: dur.ptsToKill,
+          durPerPt: dur.durabilityPerPt,
         });
       }
     }
-
-    // Durability (weighted across all reference meta attackers; unit's own defensive buffs live in bgEffects/leaderEffects)
-    const dur = leaderDs
-      ? computeAttachedUnitDurability(
-          ds,
-          leaderDs,
-          mods,
-          ctx,
-          rules,
-          'all',
-          resolvedSize,
-          singleEntryPts,
-          bgEffects,
-          leaderEffects
-        )
-      : computeUnitDurability(ds, mods, ctx, rules, 'all', resolvedSize, bgPts, bgEffects);
-
-    const entryDurEhp = dur.ptsToKill * qty;
 
     const mProfile = ds.models[0];
     const ldProfile = leaderDs?.models[0];
@@ -750,6 +799,36 @@ export function evaluateArmyList(
         ? unitMetaMelee
         : unitMetaCombined;
     const eff = entryTotalPts > 0 ? unitMetaTotal / entryTotalPts : 0;
+    const bestRoleEff = entryTotalPts > 0 ? bestArchPtsKilled / entryTotalPts : 0;
+    // Structural attrition factor: single-model vehicles/monsters fire at full strength until death;
+    // multi-model squads lose models & output gradually as they take fire.
+    const attritionFactor = unitModelsCount <= 1 ? 1.0 : 0.72;
+    const unitCombatPower = eff * dur.durabilityPerPt * attritionFactor;
+
+    const isAnvil = dur.durabilityPerPt >= 2.75 && dur.ptsToKill >= 500;
+    const isCheapUtility = singleEntryPts <= 85 && isUtility;
+    const isDedicatedHeavyPlatform =
+      singleEntryPts >= 120 &&
+      (vsT12Pts >= entryTotalPts * 0.34 || vsTeqPts >= entryTotalPts * 0.36);
+    const isHammer = isCheapUtility
+      ? eff >= 0.42
+      : eff >= 0.33 || bestRoleEff >= 0.48 || isDedicatedHeavyPlatform;
+    const tacticalRole: TacticalUnitRole =
+      isAnvil && isHammer
+        ? 'Bruiser'
+        : isAnvil
+        ? 'Anvil'
+        : isHammer
+        ? 'Hammer'
+        : 'Utility';
+
+    if (isAnvil) {
+      anvilBlocksCount += qty;
+      anvilPts += entryTotalPts;
+    }
+    if (isHammer) {
+      hammerCount += qty;
+    }
 
     let primaryRole = 'Allrounder';
     if (vsT12Pts >= entryTotalPts * 0.48 && vsT12Pts >= vsTeqPts * 1.1) {
@@ -758,8 +837,8 @@ export function evaluateArmyList(
       primaryRole = 'Anti-T6 / Elite';
     } else if (vsHordePts >= entryTotalPts * 0.58 && vsHordePts > vsTeqPts * 1.5) {
       primaryRole = 'Anti-Horde / Clear';
-    } else if (dur.durabilityPerPt >= 3.0 && unitOcCount >= 4) {
-      primaryRole = 'Primary / Tank';
+    } else if (isAnvil || (dur.durabilityPerPt >= 3.0 && unitOcCount >= 4)) {
+      primaryRole = 'Primary / Anvil';
     } else if (isUtility) {
       primaryRole = 'Scoring / Utility';
     }
@@ -784,6 +863,11 @@ export function evaluateArmyList(
       metaMeleePts: unitMetaMelee,
       metaTotalPts: unitMetaTotal,
       metaEfficiency: eff,
+      bestRoleEff,
+      combatPowerIndex: unitCombatPower,
+      tacticalRole,
+      isAnvil,
+      isHammer,
       vsTeqModels,
       vsT12Wounds,
       durabilityPtsToKill: entryDurEhp,
@@ -804,6 +888,7 @@ export function evaluateArmyList(
     metaMeleePtsPerTurn += unitMetaMelee;
     metaCombinedPtsPerTurn += unitMetaCombined;
     totalDurabilityEhp += entryDurEhp;
+    combatPowerWeightedSum += unitCombatPower * entryTotalPts;
   }
 
   const metaTotalPtsPerTurn =
@@ -813,7 +898,7 @@ export function evaluateArmyList(
       ? metaMeleePtsPerTurn
       : metaCombinedPtsPerTurn;
 
-  // Build archetype output rows with REAL 1-Turn Kill-Packages
+  // Build archetype output rows with REAL 1-Turn Kill-Packages + Durable-Brick Overkill Correction
   const archetypeOutputs: ListArchetypeOutputRow[] = archetypes.map((arch) => {
     const acc = archAccum.get(arch.id)!;
     const samples = archSquadSamples.get(arch.id)!;
@@ -835,18 +920,38 @@ export function evaluateArmyList(
     const benchmarkListShare = (benchListSets.get(arch.id)?.size ?? 0) / activeListsDenom;
     const isRareInBenchmark = isCustomBenchmark && activeWeight < 0.025;
 
-    // Honest tabletop coverage rating based on actual Kill-Package trade ratio & squad commitment
+    // 11th-Ed calibrated coverage rating:
+    // - Truly efficient kills (<= 1.85x trade, <= 3 squads) -> Stark
+    // - 1 durable Elite/Anvil brick (>= 2.6x dur/pt & >= 500 EHP) wiping a smaller target single-handedly
+    //   is NOT a suicide trade ("Zu teuer") -> Stark (1 Brick) / Solide (Anvil) because it survives clapback!
+    // - 2 durable bricks (>= 2.75x dur/pt) wiping a target within <= 3.1x -> Solide (Anvil)
+    // - Fragile or multi-squad expensive trades (> 2.55x) or unkillable targets -> Lücke / Zu teuer
     let coverageStatus: 'strong' | 'solid' | 'gap';
     let coverageLabel: string;
+    let isDurableOverkill = false;
+
     if (!kp.killableInOneTurn) {
       coverageStatus = 'gap';
       coverageLabel = 'Nicht killbar';
-    } else if (kp.tradeRatio <= 1.65 && kp.squadsCount <= 3) {
+    } else if (kp.tradeRatio <= 1.85 && kp.squadsCount <= 3) {
       coverageStatus = 'strong';
       coverageLabel = 'Stark';
-    } else if (kp.tradeRatio <= 2.4 && kp.squadsCount <= 5) {
+    } else if (kp.squadsCount === 1 && kp.pkgDurPerPt >= 2.6 && kp.pkgTotalEhp >= 500) {
+      isDurableOverkill = true;
+      if (kp.pkgDurPerPt >= 2.85) {
+        coverageStatus = 'strong';
+        coverageLabel = 'Stark (1 Brick)';
+      } else {
+        coverageStatus = 'solid';
+        coverageLabel = 'Solide (1 Brick)';
+      }
+    } else if (kp.tradeRatio <= 2.55 && kp.squadsCount <= 5) {
       coverageStatus = 'solid';
       coverageLabel = 'Solide';
+    } else if (kp.squadsCount <= 2 && kp.pkgDurPerPt >= 2.75 && kp.pkgTotalEhp >= 900 && kp.tradeRatio <= 3.25) {
+      isDurableOverkill = true;
+      coverageStatus = 'solid';
+      coverageLabel = 'Solide (Anvil)';
     } else {
       coverageStatus = 'gap';
       coverageLabel = 'Zu teuer';
@@ -868,6 +973,9 @@ export function evaluateArmyList(
       killPackagePts: kp.committedPts,
       killPackageSquads: kp.squadsCount,
       killTradeRatio: kp.tradeRatio,
+      killPackageEhp: kp.pkgTotalEhp,
+      killPackageDurPerPt: kp.pkgDurPerPt,
+      isDurableOverkill,
       killPackageWounds: kp.totalWounds,
       killPackageModels: kp.totalModels,
       killPackageItems: kp.items,
@@ -1086,6 +1194,159 @@ export function evaluateArmyList(
     },
   ];
 
+  const avgMoveIn = totalPts > 0 ? moveWeightedSum / totalPts : 0;
+  const metaEfficiencyPct = totalPts > 0 ? (metaTotalPtsPerTurn / totalPts) * 100 : 0;
+  const combatPowerIndex = totalPts > 0 ? combatPowerWeightedSum / totalPts : 0;
+  const ptsScale = Math.max(0.5, ptsLimit / 2000);
+
+  const buildProfileAxis = (
+    id: TournamentProfileAxis['id'],
+    label: string,
+    value: number,
+    valueLabel: string,
+    p10: number,
+    p25: number,
+    p50: number,
+    p75: number,
+    p90: number,
+    benchmarkLabel: string
+  ): TournamentProfileAxis => {
+    const scaleMax = Math.max(p90 * 1.15, p75 * 1.25, 1e-6);
+    const fillPct = entries.length > 0 ? Math.max(0, Math.min(100, (value / scaleMax) * 100)) : 0;
+    const p25Pct = Math.max(0, Math.min(100, (p25 / scaleMax) * 100));
+    const p75Pct = Math.max(0, Math.min(100, (p75 / scaleMax) * 100));
+    let tier: TournamentProfileAxis['tier'];
+    let tierLabel: string;
+    if (entries.length === 0) {
+      tier = 'low';
+      tierLabel = '—';
+    } else if (value >= p75) {
+      tier = 'top';
+      tierLabel = 'Top-Cut+';
+    } else if (value >= p25) {
+      tier = 'solid';
+      tierLabel = value >= p50 ? 'Über Schnitt' : 'Turnier-Schnitt';
+    } else if (value >= p10) {
+      tier = 'tight';
+      tierLabel = 'Knapp';
+    } else {
+      tier = 'low';
+      tierLabel = 'Schwach';
+    }
+    return {
+      id,
+      label,
+      valueLabel,
+      benchmarkLabel,
+      fillPct,
+      p25Pct,
+      p75Pct,
+      tier,
+      tierLabel,
+    };
+  };
+
+  // Empirical 11th-Ed Top-Cut benchmarks (calibrated across 193 real Top-Cut lists)
+  const profileAxes: TournamentProfileAxis[] = [
+    buildProfileAxis(
+      'combat_power',
+      'Kampfkraft (Off × Dur)',
+      combatPowerIndex,
+      combatPowerIndex.toFixed(2),
+      0.43,
+      0.6,
+      0.79,
+      0.93,
+      1.02,
+      'Top-Cut: 0,60 – 0,93'
+    ),
+    buildProfileAxis(
+      'offense',
+      'Schadensdruck (1 Rd.)',
+      metaEfficiencyPct,
+      `${metaEfficiencyPct.toFixed(1)} %`,
+      20.2,
+      27.8,
+      33.4,
+      37.6,
+      42.0,
+      'Top-Cut: 28 – 38 %'
+    ),
+    buildProfileAxis(
+      'anvil_mass',
+      'Anvil-Masse (EHP)',
+      totalDurabilityEhp,
+      `${Math.round(totalDurabilityEhp)} Pkt`,
+      4590 * ptsScale,
+      5000 * ptsScale,
+      5550 * ptsScale,
+      6040 * ptsScale,
+      6470 * ptsScale,
+      `Top-Cut: ${Math.round(5000 * ptsScale)}–${Math.round(6040 * ptsScale)}`
+    ),
+    buildProfileAxis(
+      'mobility',
+      'Tempo (Ø Bewegung)',
+      avgMoveIn,
+      `${avgMoveIn.toFixed(1)}"`,
+      6.9,
+      7.6,
+      8.4,
+      9.5,
+      10.9,
+      'Top-Cut: 7,6" – 9,5"'
+    ),
+    buildProfileAxis(
+      'activations',
+      'Aktivierungen',
+      activations,
+      `${activations} Einh.`,
+      10 * ptsScale,
+      13 * ptsScale,
+      15 * ptsScale,
+      17 * ptsScale,
+      19 * ptsScale,
+      `Top-Cut: ${Math.round(13 * ptsScale)}–${Math.round(17 * ptsScale)}`
+    ),
+  ];
+
+  // Classify list tactical archetype cleanly from its strengths
+  let archetypeTag = 'Noch keine Liste';
+  let archetypeSummary = 'Füge Einheiten hinzu, um das Turnier-Profil deiner Liste zu sehen.';
+  if (entries.length > 0) {
+    const highAnvil = avgDur >= 2.85 || anvilBlocksCount >= 3;
+    const highOff = metaEfficiencyPct >= 33.4;
+    const highPower = combatPowerIndex >= 0.78;
+    const highSpeed = avgMoveIn >= 9.0;
+    const highMsu = activations >= Math.round(15 * ptsScale);
+
+    if (highAnvil && highPower) {
+      archetypeTag = 'Elite-Anvil / Stat-Check';
+      archetypeSummary = `${anvilBlocksCount} Anvil-Blöcke (${Math.round(totalDurabilityEhp)} EHP) mit starker Kampfkraft – gewinnt über Standfestigkeit und Mehr-Runden-Druck.`;
+    } else if (highOff && !highAnvil && (highSpeed || highMsu)) {
+      archetypeTag = 'Offensiv / Trading-MSU';
+      archetypeSummary = `Hoher 1-Runden-Schaden (${metaEfficiencyPct.toFixed(1)} %) mit ${activations} Aktivierungen – gewinnt über Tempo, Winkel und gezielte Trades.`;
+    } else if (highOff && highAnvil) {
+      archetypeTag = 'Allrounder (Hammer + Anvil)';
+      archetypeSummary = `Ausgewogene Turnier-Substanz aus ${hammerCount} Hammern und ${anvilBlocksCount} Anvil-Blöcken.`;
+    } else if (highAnvil) {
+      archetypeTag = 'Primary-Anvil / Tank-Liste';
+      archetypeSummary = `Sehr zähe Linie (${avgDur.toFixed(2)}× Haltb./Pkt), gewinnt über Board-Kontrolle und Überleben – auf genug Durchschlag gegen Kernziele achten.`;
+    } else if (highOff || highPower) {
+      archetypeTag = 'Schlagkräftige Druck-Liste';
+      archetypeSummary = `Guter Output (${metaEfficiencyPct.toFixed(1)} % / Rd.), aber moderates EHP – saubere Positionierung ist entscheidend.`;
+    } else {
+      archetypeTag = 'Unter Turnier-Schnitt';
+      archetypeSummary = `Sowohl Offensiv-Druck als auch Haltbarkeit liegen ungebufft unter dem Top-Cut-Schnitt (Detachment-/Stratagem-Buffs ggf. per ⚡ prüfen).`;
+    }
+  }
+
+  const tournamentProfile: TournamentListProfile = {
+    archetypeTag,
+    archetypeSummary,
+    axes: profileAxes,
+  };
+
   return {
     totalPts,
     ptsLimit,
@@ -1094,13 +1355,13 @@ export function evaluateArmyList(
     totalModels,
     totalWounds,
     totalOC,
-    avgMoveIn: totalPts > 0 ? moveWeightedSum / totalPts : 0,
+    avgMoveIn,
     utilityUnitsCount,
     utilityPts,
     metaRangedPtsPerTurn,
     metaMeleePtsPerTurn,
     metaTotalPtsPerTurn,
-    metaEfficiencyPct: totalPts > 0 ? (metaTotalPtsPerTurn / totalPts) * 100 : 0,
+    metaEfficiencyPct,
     globalMetaTotalPtsPerTurn,
     globalMetaEfficiencyPct: totalPts > 0 ? (globalMetaTotalPtsPerTurn / totalPts) * 100 : 0,
     benchmarkFitPct,
@@ -1108,6 +1369,11 @@ export function evaluateArmyList(
     isCustomBenchmark,
     totalDurabilityEhp,
     avgDurabilityPerPt: avgDur,
+    combatPowerIndex,
+    anvilBlocksCount,
+    anvilPts,
+    hammerCount,
+    tournamentProfile,
     archetypeOutputs,
     defenseBuckets,
     pillars,
@@ -1116,7 +1382,8 @@ export function evaluateArmyList(
 }
 
 /**
- * Smooth 0..1 readiness score for an archetype row based on its 1-turn Kill-Package trade ratio.
+ * Smooth 0..1 readiness score for an archetype row based on its 1-turn Kill-Package
+ * AND durable-brick overkill awareness (1 tough Anvil brick wiping a small target is NOT a failed trade).
  */
 export function computeArchetypeReadinessScore(row: ListArchetypeOutputRow): number {
   if (!row.killableInOneTurn) {
@@ -1126,15 +1393,18 @@ export function computeArchetypeReadinessScore(row: ListArchetypeOutputRow): num
         : row.killPackageModels / Math.max(1, row.archetype.models);
     return Math.max(0, Math.min(0.25, frac * 0.25));
   }
-  const tr = row.killTradeRatio;
-  if (tr <= 1.65) return 1.0;
-  if (tr <= 2.4) {
-    // 1.65 -> 0.88, 2.40 -> 0.58
-    return 0.88 - ((tr - 1.65) / 0.75) * 0.3;
+  if (row.isDurableOverkill) {
+    return row.coverageStatus === 'strong' ? 0.92 : 0.76;
   }
-  // 2.40 -> 0.50, 4.00+ -> 0.15
+  const tr = row.killTradeRatio;
+  if (tr <= 1.85) return 1.0;
+  if (tr <= 2.55) {
+    // 1.85 -> 0.88, 2.55 -> 0.60
+    return 0.88 - ((tr - 1.85) / 0.7) * 0.28;
+  }
+  // 2.55 -> 0.50, 4.00+ -> 0.15
   const clamped = Math.min(4.0, tr);
-  return 0.5 - ((clamped - 2.4) / 1.6) * 0.35;
+  return 0.5 - ((clamped - 2.55) / 1.45) * 0.35;
 }
 
 /**

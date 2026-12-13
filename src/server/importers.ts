@@ -3037,7 +3037,7 @@ export function parseArmyListText(
 
   // Match lines like "Hellblaster Squad (230 Points)" or "Exocrine (135 pts)" or "10x Genestealers [150pts]"
   const unitLineRegex =
-    /^(?:[•*\-]\s*)?(\d+x?\s+)?([A-Za-z0-9’'’‘\-–&,.\s]+?)\s*(?:\(|\[)(\d+)\s*(?:pts?|points?)(?:\)|\])/i;
+    /^(?:[•*\-]\s*)?(\d+x?\s+)?([A-Za-z0-9’'’‘\-\u2010-\u2015&,.\s]+?)\s*(?:\(|\[)(\d+)\s*(?:pts?|points?)(?:\)|\])/i;
 
   for (let idx = 0; idx < rawLines.length; idx++) {
     const rawLine = rawLines[idx];

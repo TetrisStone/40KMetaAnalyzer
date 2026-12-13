@@ -148,7 +148,7 @@ function normName(raw: string): string {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[’'`´]/g, '')
-    .replace(/[-–—_/.,:;()[\]+]/g, ' ')
+    .replace(/[\-\u2010-\u2015_/.,:;()[\]+]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }

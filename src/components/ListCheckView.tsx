@@ -697,6 +697,9 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
           committedPts: r.killPackagePts,
           squads: r.killPackageSquads,
           tradeRatio: Number(r.killTradeRatio.toFixed(2)),
+          pkgEhp: Math.round(r.killPackageEhp),
+          pkgDurPerPt: Number(r.killPackageDurPerPt.toFixed(2)),
+          isDurableOverkill: r.isDurableOverkill,
           chartRatio: cappedRatio,
           coverageStatus: r.coverageStatus,
           effectiveCoverageStatus: r.effectiveCoverageStatus,
@@ -2115,6 +2118,95 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
             </div>
           </div>
 
+          {/* Turnier-Profil: Hammer & Anvil vs. reale Top-Cut-Listen */}
+          {entries.length > 0 && (
+            <div className="bg-[#101826] border border-[#1E2B3E] rounded-xl p-3.5 sm:p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold text-[#E6EDF5]">
+                    Turnier-Profil (Hammer &amp; Anvil vs. Top-Cut)
+                  </span>
+                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-indigo-500/15 border border-indigo-400/35 text-indigo-200">
+                    {evaluation.tournamentProfile.archetypeTag}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono tabular-nums text-[#8C9DB5]">
+                  <span>
+                    <strong className="text-emerald-300">{evaluation.anvilBlocksCount}</strong> Anvil-Blöcke ({evaluation.anvilPts} Pkt)
+                  </span>
+                  <span>
+                    <strong className="text-amber-300">{evaluation.hammerCount}</strong> Hammer
+                  </span>
+                  <span>
+                    Kampfkraft <strong className="text-sky-300">{evaluation.combatPowerIndex.toFixed(2)}</strong>
+                  </span>
+                </div>
+              </div>
+              <p className="text-[11px] text-[#94A3B8] leading-snug">
+                {evaluation.tournamentProfile.archetypeSummary}
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+                {evaluation.tournamentProfile.axes.map((ax) => {
+                  const tierBadge =
+                    ax.tier === 'top'
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                      : ax.tier === 'solid'
+                      ? 'bg-sky-500/15 text-sky-300 border-sky-500/35'
+                      : ax.tier === 'tight'
+                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                      : 'bg-rose-500/15 text-rose-300 border-rose-500/35';
+                  const barColor =
+                    ax.tier === 'top'
+                      ? 'bg-emerald-400'
+                      : ax.tier === 'solid'
+                      ? 'bg-sky-400'
+                      : ax.tier === 'tight'
+                      ? 'bg-amber-400'
+                      : 'bg-rose-400';
+                  return (
+                    <div
+                      key={ax.id}
+                      className="rounded-lg bg-[#0B1220] border border-[#1B2638] p-2.5 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="text-[11px] font-medium text-[#CBD5E1] truncate">
+                          {ax.label}
+                        </span>
+                        <span
+                          className={`text-[10px] font-semibold px-1.5 py-0.2 rounded border shrink-0 ${tierBadge}`}
+                        >
+                          {ax.tierLabel}
+                        </span>
+                      </div>
+                      <div className="text-sm font-bold font-mono tabular-nums text-[#E6EDF5]">
+                        {ax.valueLabel}
+                      </div>
+                      <div
+                        className="relative h-1.5 w-full rounded-full bg-[#182235] overflow-hidden"
+                        title={`Schattierter Bereich = mittlerer Top-Cut-Korridor (P25–P75) · ${ax.benchmarkLabel}`}
+                      >
+                        <div
+                          className="absolute top-0 bottom-0 bg-slate-400/25 border-x border-slate-400/40"
+                          style={{
+                            left: `${Math.max(0, Math.min(100, ax.p25Pct))}%`,
+                            width: `${Math.max(2, Math.min(100 - ax.p25Pct, ax.p75Pct - ax.p25Pct))}%`,
+                          }}
+                        />
+                        <div
+                          className={`relative h-full rounded-full transition-all ${barColor}`}
+                          style={{ width: `${Math.max(2, Math.min(100, ax.fillPct))}%` }}
+                        />
+                      </div>
+                      <div className="text-[10px] font-mono tabular-nums text-[#6E8099] truncate">
+                        {ax.benchmarkLabel}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* 5-Pillar Competitive Checklist (Traffic-Light Dashboard Grid) */}
           <CollapsibleSection
             title={
@@ -2195,8 +2287,8 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
             title="Benötigter Einsatz für 1 Ziel-Kill (Trade-Faktor)"
             subtitle={
               benchmarkComparison.isCustomTournament
-                ? 'Kürzere Balken sind besser: ≤ 1,65× = Stark · ≤ 2,40× = Solide · Grau = Im gewählten Turnier selten (< 2,5 %)'
-                : 'Kürzere Balken sind besser: ≤ 1,65× = Stark · ≤ 2,40× = Solide · > 2,40× = Zu teuer / Lücke'
+                ? 'Kürzere Balken sind besser: ≤ 1,85× = Stark · ≤ 2,55× = Solide · 1 zäher Anvil-Brick = Abgedeckt · Grau = Selten (< 2,5 %)'
+                : 'Kürzere Balken sind besser: ≤ 1,85× = Stark · ≤ 2,55× = Solide · 1 zäher Anvil-Brick = Abgedeckt'
             }
             defaultOpen={true}
             headerActions={
@@ -2245,8 +2337,8 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                       stroke="#CBD5E1"
                       tick={{ fontSize: 11 }}
                     />
-                    <ReferenceLine x={1.65} stroke="#34D399" strokeDasharray="3 3" strokeOpacity={0.5} />
-                    <ReferenceLine x={2.4} stroke="#F87171" strokeDasharray="3 3" strokeOpacity={0.5} />
+                    <ReferenceLine x={1.85} stroke="#34D399" strokeDasharray="3 3" strokeOpacity={0.5} />
+                    <ReferenceLine x={2.55} stroke="#F87171" strokeDasharray="3 3" strokeOpacity={0.5} />
                     <Tooltip
                       cursor={{ fill: 'rgba(148, 163, 184, 0.08)' }}
                       content={({ active, payload }) => {
@@ -2273,7 +2365,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                                   <div>
                                     Dein Einsatz:{' '}
                                     <span className="text-amber-300 font-semibold">
-                                      {d.committedPts} Pkt ({d.squads} Einheiten)
+                                      {d.committedPts} Pkt ({d.squads} {d.squads === 1 ? 'Einheit' : 'Einheiten'})
                                     </span>
                                   </div>
                                   <div>
@@ -2282,6 +2374,19 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                                       {d.tradeRatio.toFixed(2)}:1 ({d.coverageLabel})
                                     </span>
                                   </div>
+                                  {d.pkgEhp > 0 && (
+                                    <div>
+                                      Paket-Haltbarkeit:{' '}
+                                      <span className="text-emerald-300 font-semibold">
+                                        {d.pkgEhp} Pkt EHP ({d.pkgDurPerPt.toFixed(2)}×)
+                                      </span>
+                                    </div>
+                                  )}
+                                  {d.isDurableOverkill && (
+                                    <div className="font-sans text-[11px] text-emerald-300/90 pt-0.5 leading-snug">
+                                      Zäher Elite-/Anvil-Brick: überlebt Gegenschlag statt Wegwerf-Trade.
+                                    </div>
+                                  )}
                                 </>
                               ) : (
                                 <div className="text-red-400 font-semibold">
@@ -2713,6 +2818,9 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                         <th className="py-2.5 px-3">Rolle</th>
                         <th className="py-2.5 px-3 text-right">Pkt</th>
                         <th className="py-2.5 px-3 text-right">Meta-Eff.</th>
+                        <th className="py-2.5 px-3 text-right" title="Lanchester-Kampfkraft: Meta-Schaden × Haltbarkeit × Modellverlust-Faktor">
+                          Kampfkraft
+                        </th>
                         <th className="py-2.5 px-3 text-right">vs. T6/Term.</th>
                         <th className="py-2.5 px-3 text-right">vs. T12 Land R.</th>
                         <th className="py-2.5 px-3 text-right">Haltb./Pkt</th>
@@ -2721,68 +2829,93 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                     <tbody className="divide-y divide-[#1A2434] text-xs">
                       {evaluation.unitRows.length === 0 ? (
                         <tr>
-                          <td colSpan={7} className="py-8 text-center text-[#6E8099]">
+                          <td colSpan={8} className="py-8 text-center text-[#6E8099]">
                             Noch keine Einheiten in der Liste.
                           </td>
                         </tr>
                       ) : (
-                        evaluation.unitRows.map((u) => (
-                          <tr key={u.uid} className="hover:bg-[#162033]">
-                            <td className="py-2 px-4">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onSelectUnit(
-                                    u.datasheetId,
-                                    u.unitSize,
-                                    undefined,
-                                    u.variantLabel !== 'Standard' ? u.variantLabel : undefined,
-                                    u.leaderId
-                                  )
-                                }
-                                className="font-medium text-[#E6EDF5] hover:text-amber-300 text-left cursor-pointer"
-                              >
-                                {u.quantity > 1 ? `${u.quantity}× ` : ''}
-                                {u.name}
-                                {u.leaderName ? ` + ${u.leaderName}` : ''}
-                              </button>
-                              <div className="text-[10px] font-mono text-[#6E8099]">
-                                {u.unitSize} Mod. · {u.totalOC} OC · M{u.moveIn}"
-                                {u.variantLabel !== 'Standard' ? ` · ${u.variantLabel}` : ''}
-                              </div>
-                              {u.activeBuffChips.length > 0 && (
-                                <div className="flex flex-wrap gap-1 mt-0.5">
-                                  {u.activeBuffChips.map((chip) => (
-                                    <span
-                                      key={chip}
-                                      className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-cyan-500/15 border border-cyan-400/40 text-cyan-200"
-                                    >
-                                      ⚡ {chip}
-                                    </span>
-                                  ))}
+                        evaluation.unitRows.map((u) => {
+                          const rolePillClass =
+                            u.tacticalRole === 'Bruiser'
+                              ? 'bg-indigo-500/15 text-indigo-200 border-indigo-400/35'
+                              : u.tacticalRole === 'Hammer'
+                              ? 'bg-amber-500/15 text-amber-300 border-amber-400/35'
+                              : u.tacticalRole === 'Anvil'
+                              ? 'bg-emerald-500/15 text-emerald-300 border-emerald-400/35'
+                              : 'bg-slate-500/15 text-slate-300 border-slate-500/35';
+                          return (
+                            <tr key={u.uid} className="hover:bg-[#162033]">
+                              <td className="py-2 px-4">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onSelectUnit(
+                                      u.datasheetId,
+                                      u.unitSize,
+                                      undefined,
+                                      u.variantLabel !== 'Standard' ? u.variantLabel : undefined,
+                                      u.leaderId
+                                    )
+                                  }
+                                  className="font-medium text-[#E6EDF5] hover:text-amber-300 text-left cursor-pointer"
+                                >
+                                  {u.quantity > 1 ? `${u.quantity}× ` : ''}
+                                  {u.name}
+                                  {u.leaderName ? ` + ${u.leaderName}` : ''}
+                                </button>
+                                <div className="text-[10px] font-mono text-[#6E8099]">
+                                  {u.unitSize} Mod. · {u.totalOC} OC · M{u.moveIn}"
+                                  {u.variantLabel !== 'Standard' ? ` · ${u.variantLabel}` : ''}
                                 </div>
-                              )}
-                            </td>
-                            <td className="py-2 px-3 text-[#94A3B8] whitespace-nowrap">
-                              {u.primaryRole}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums text-[#E6EDF5]">
-                              {u.totalPts}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums text-amber-300 font-semibold">
-                              {(u.metaEfficiency * 100).toFixed(1)} %
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums text-[#CBD5E1]">
-                              {u.vsTeqModels.toFixed(1)} Mod.
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums text-[#CBD5E1]">
-                              {u.vsT12Wounds.toFixed(1)} W
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums text-emerald-400">
-                              {u.durabilityPerPt.toFixed(2)}×
-                            </td>
-                          </tr>
-                        ))
+                                {u.activeBuffChips.length > 0 && (
+                                  <div className="flex flex-wrap gap-1 mt-0.5">
+                                    {u.activeBuffChips.map((chip) => (
+                                      <span
+                                        key={chip}
+                                        className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-cyan-500/15 border border-cyan-400/40 text-cyan-200"
+                                      >
+                                        ⚡ {chip}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2 px-3 whitespace-nowrap">
+                                <span
+                                  className={`inline-block text-[10px] font-semibold px-1.5 py-0.2 rounded border ${rolePillClass}`}
+                                >
+                                  {u.tacticalRole}
+                                </span>
+                                <div className="text-[10px] text-[#8C9DB5] mt-0.5">
+                                  {u.primaryRole}
+                                </div>
+                              </td>
+                              <td className="py-2 px-3 text-right font-mono tabular-nums text-[#E6EDF5]">
+                                {u.totalPts}
+                              </td>
+                              <td className="py-2 px-3 text-right font-mono tabular-nums text-amber-300 font-semibold">
+                                {(u.metaEfficiency * 100).toFixed(1)} %
+                              </td>
+                              <td className="py-2 px-3 text-right font-mono tabular-nums text-sky-300 font-semibold">
+                                {u.combatPowerIndex.toFixed(2)}
+                              </td>
+                              <td className="py-2 px-3 text-right font-mono tabular-nums text-[#CBD5E1]">
+                                {u.vsTeqModels.toFixed(1)} Mod.
+                              </td>
+                              <td className="py-2 px-3 text-right font-mono tabular-nums text-[#CBD5E1]">
+                                {u.vsT12Wounds.toFixed(1)} W
+                              </td>
+                              <td className="py-2 px-3 text-right font-mono tabular-nums">
+                                <div className="text-emerald-400 font-semibold">
+                                  {u.durabilityPerPt.toFixed(2)}×
+                                </div>
+                                <div className="text-[10px] text-[#6E8099]">
+                                  {Math.round(u.durabilityPtsToKill)} EHP
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
                       )}
                     </tbody>
                   </table>
