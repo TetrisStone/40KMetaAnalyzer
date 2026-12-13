@@ -699,12 +699,20 @@ export const ListComparePanel: React.FC<ListComparePanelProps> = ({
                         </span>
                       </div>
                       <div className="text-[11px] text-[#8C9DB5] leading-snug">{myP.detail}</div>
+                      {myP.subMetrics && (
+                        <div className="text-[10px] font-mono tabular-nums text-[#CBD5E1]/90">
+                          {myP.subMetrics}
+                        </div>
+                      )}
                     </div>
 
                     {/* Center: Pillar Title + Advantage */}
                     <div className="md:col-span-4 flex md:flex-col items-center justify-between md:justify-center gap-1.5 py-1 md:py-0 border-y md:border-y-0 border-[#1A2434]/70">
-                      <div className="text-xs font-semibold text-[#E6EDF5] text-center">
-                        {myP.title}
+                      <div className="text-center">
+                        <div className="text-[9px] uppercase tracking-wider text-[#6E8099]">
+                          {myP.category === 'own' ? 'Eigene Liste' : 'Gegner-Check'}
+                        </div>
+                        <div className="text-xs font-semibold text-[#E6EDF5]">{myP.title}</div>
                       </div>
                       <span
                         className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${edgeClass}`}
@@ -728,6 +736,11 @@ export const ListComparePanel: React.FC<ListComparePanelProps> = ({
                         </span>
                       </div>
                       <div className="text-[11px] text-[#8C9DB5] leading-snug">{cmpP.detail}</div>
+                      {cmpP.subMetrics && (
+                        <div className="text-[10px] font-mono tabular-nums text-[#CBD5E1]/90">
+                          {cmpP.subMetrics}
+                        </div>
+                      )}
                     </div>
                   </div>
                 );

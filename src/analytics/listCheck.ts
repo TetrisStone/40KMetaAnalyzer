@@ -142,11 +142,13 @@ export interface ListDefenseBucketRow {
 
 export interface ListPillarCheck {
   id: 'scoring' | 'anti_horde' | 'anti_teq' | 'anti_t12' | 'primary';
+  category: 'own' | 'target';
   title: string;
   status: 'covered' | 'tight' | 'missing';
   statusLabel: string;
   metricValue: string;
   detail: string;
+  subMetrics?: string;
 }
 
 export type TacticalUnitRole = 'Bruiser' | 'Hammer' | 'Anvil' | 'Utility';
@@ -1025,6 +1027,7 @@ export function evaluateArmyList(
 
   // Build 5-Pillar Diagnostics grounded in REAL Kill-Package trade ratios & active benchmark shares!
   const hordeRow = archetypeOutputs.find((r) => r.archetype.id === 'horde_t3');
+  const skirmishRow = archetypeOutputs.find((r) => r.archetype.id === 'skirmish_t3');
   const teqRow = archetypeOutputs.find((r) => r.archetype.id === teqArch?.id);
   const eliteT7Row = archetypeOutputs.find((r) => r.archetype.id === 'elite_t7');
   const custodesTermT8Row = archetypeOutputs.find((r) => r.archetype.id === 'custodes_term_t8');
@@ -1038,7 +1041,13 @@ export function evaluateArmyList(
     fallbackName: string,
     overrideRareShare?: number,
     comparisonSuffix?: string
-  ): { status: 'covered' | 'tight' | 'missing'; statusLabel: string; metric: string; detail: string } => {
+  ): {
+    status: 'covered' | 'tight' | 'missing';
+    statusLabel: string;
+    metric: string;
+    detail: string;
+    subMetrics?: string;
+  } => {
     if (!row || entries.length === 0) {
       return {
         status: 'missing',
@@ -1052,7 +1061,6 @@ export function evaluateArmyList(
     const fieldNote = isCustomBenchmark
       ? ` Turnier-Anteil: ${sharePct} % (${Math.round(row.benchmarkListShare * 100)} % der Listen).`
       : '';
-    const suffix = comparisonSuffix ? ` [${comparisonSuffix}]` : '';
 
     if (isCustomBenchmark && (overrideRareShare ?? row.metaWeight) < 0.025) {
       return {
@@ -1072,7 +1080,8 @@ export function evaluateArmyList(
         status: 'missing',
         statusLabel: 'Lücke',
         metric: `Kein 1-Rd.-Kill (${done})`,
-        detail: `Selbst deine ganze Liste schafft in 1 Runde keinen vollen Kill gegen ${row.archetype.label}.${fieldNote}${suffix}`,
+        detail: `Selbst deine ganze Liste schafft in 1 Runde keinen vollen Kill gegen ${row.archetype.label}.${fieldNote}`,
+        subMetrics: comparisonSuffix || undefined,
       };
     }
     const status =
@@ -1097,7 +1106,8 @@ export function evaluateArmyList(
       metric: `${row.killPackagePts} Pkt (${row.killPackageSquads} Einh. · Trade ${row.killTradeRatio.toFixed(2)}:1)`,
       detail: `1 Kill (${row.targetTotalPts} Pkt Ziel) benötigt: ${pkgSummary}${
         row.killPackageItems.length > 3 ? ' + …' : ''
-      }.${fieldNote}${suffix}`,
+      }.${fieldNote}`,
+      subMetrics: comparisonSuffix || undefined,
     };
   };
 
@@ -1155,7 +1165,17 @@ export function evaluateArmyList(
     return { chosen, combinedRareShare: undefined, comparisonSummary };
   };
 
-  const hordeCheck = formatPillarFromRow(hordeRow, 'T3 Horde');
+  // Säule 2: Anti-Horde & Skirmisher (20× T3 5+ Horde + 10× T3 4+ Skirmisher)
+  const hordeGroup = pickPillarGroupBottleneck([
+    { row: hordeRow, shortTag: 'T3 Horde' },
+    { row: skirmishRow, shortTag: 'Skirmisher' },
+  ]);
+  const hordeCheck = formatPillarFromRow(
+    hordeGroup.chosen?.row,
+    'T3 Horde / Skirmisher',
+    hordeGroup.combinedRareShare,
+    hordeGroup.comparisonSummary
+  );
 
   // Säule 3: Anti-Elite across T6 Terminators, T7 Custodes/Death Guard (W5 2+/4++), and T8 Custodes Termis (W6 2+/4++)
   const eliteGroup = pickPillarGroupBottleneck([
@@ -1186,6 +1206,7 @@ export function evaluateArmyList(
   const pillars: ListPillarCheck[] = [
     {
       id: 'scoring',
+      category: 'own',
       title: 'Scoring, Screens & Aktivierungen',
       status:
         activations >= 10 && utilityUnitsCount >= 3
@@ -1207,30 +1228,37 @@ export function evaluateArmyList(
     },
     {
       id: 'anti_horde',
-      title: 'Anti-Horde (20× T3 / W1 / 5+)',
+      category: 'target',
+      title: `Anti-Horde & Skirm. (${hordeGroup.chosen?.shortTag ?? 'T3'})`,
       status: hordeCheck.status,
       statusLabel: hordeCheck.statusLabel,
       metricValue: hordeCheck.metric,
       detail: hordeCheck.detail,
+      subMetrics: hordeCheck.subMetrics,
     },
     {
       id: 'anti_teq',
+      category: 'target',
       title: `Anti-Elite (${eliteGroup.chosen?.shortTag ?? 'T6–T8 Termi / Cust. / DG'})`,
       status: teqCheck.status,
       statusLabel: teqCheck.statusLabel,
       metricValue: teqCheck.metric,
       detail: teqCheck.detail,
+      subMetrics: teqCheck.subMetrics,
     },
     {
       id: 'anti_t12',
+      category: 'target',
       title: `Anti-Armor / Knights (${heavyGroup.chosen?.shortTag ?? 'T9 War Dog / T12'})`,
       status: t12Check.status,
       statusLabel: t12Check.statusLabel,
       metricValue: t12Check.metric,
       detail: t12Check.detail,
+      subMetrics: t12Check.subMetrics,
     },
     {
       id: 'primary',
+      category: 'own',
       title: 'Primary-Haltbarkeit & OC',
       status:
         avgDur >= 2.35 && totalOC >= 42

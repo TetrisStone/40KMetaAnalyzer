@@ -2330,12 +2330,12 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
             title={
               benchmarkComparison.isCustomTournament
                 ? `5-Säulen-Check gegen ${benchmarkComparison.label}`
-                : '5-Säulen-Check (Optimaler 1-Runden-Kill-Einsatz)'
+                : '5-Säulen-Check (Struktur & Gegner-Abdeckung)'
             }
             subtitle={
               benchmarkComparison.isCustomTournament
-                ? 'Seltene Zielprofile (< 2,5 % im gewählten Turnier) werden automatisch entschärft'
-                : 'Minimal nötige Punkte deiner Liste, um 1 gegnerische Ziel-Einheit in 1 Runde sauber rauszunehmen'
+                ? 'Säule 1 & 5 = deine eigene Liste · Säule 2–4 = 1-Runden-Kill-Einsatz (seltene Turnier-Profile < 2,5 % entschärft)'
+                : 'Säule 1 & 5 = deine eigene Liste · Säule 2–4 = minimal nötiger 1-Runden-Kill-Einsatz gegen Kern-Zielprofile'
             }
             badge={`${coveredPillarsCount} / 5 abgedeckt`}
             badgeTone={coveredPillarsCount >= 4 ? 'emerald' : coveredPillarsCount >= 2 ? 'amber' : 'neutral'}
@@ -2356,35 +2356,49 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                     : p.status === 'tight'
                     ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
                     : 'bg-red-500/15 text-red-300 border-red-500/35';
+                const catBadgeColor =
+                  p.category === 'own'
+                    ? 'bg-sky-500/10 text-sky-300/90 border-sky-500/25'
+                    : 'bg-slate-700/30 text-[#94A3B8] border-[#253347]';
                 return (
                   <button
                     key={p.id}
                     type="button"
                     onClick={() => handleJumpToPillarRole(p.id)}
                     className={`rounded-lg border p-3 flex flex-col justify-between gap-2 text-left transition-colors hover:border-amber-500/50 cursor-pointer ${borderColor}`}
-                    title={`${p.detail} — Klicken für passende Einheiten-Empfehlungen`}
+                    title={`${p.detail}${p.subMetrics ? ` (${p.subMetrics})` : ''} — Klicken für passende Einheiten-Empfehlungen`}
                   >
                     <div className="space-y-1">
-                      <div className="flex items-center justify-between gap-1.5">
+                      <div className="flex items-center justify-between gap-1.5 flex-wrap">
                         <span
                           className={`text-[10px] font-semibold px-1.5 py-0.2 rounded border ${statusBadgeColor}`}
                         >
                           {p.statusLabel}
+                        </span>
+                        <span
+                          className={`text-[9px] font-medium px-1.5 py-0.2 rounded border ${catBadgeColor}`}
+                        >
+                          {p.category === 'own' ? 'Eigene Liste' : 'Gegner-Check'}
                         </span>
                       </div>
                       <div className="text-xs font-semibold text-[#E6EDF5] leading-snug">
                         {p.title}
                       </div>
                     </div>
-                    <div className="space-y-1">
-                      <div className="text-base font-bold font-mono tabular-nums text-[#E6EDF5]">
+                    <div className="space-y-1.5">
+                      <div className="text-sm sm:text-base font-bold font-mono tabular-nums text-[#E6EDF5] leading-tight">
                         {p.metricValue}
                       </div>
-                      <div className="text-[11px] text-[#8C9DB5] leading-snug line-clamp-3">
+                      <div className="text-[11px] text-[#8C9DB5] leading-snug">
                         {p.detail}
                       </div>
+                      {p.subMetrics && (
+                        <div className="text-[10px] font-mono tabular-nums text-[#CBD5E1]/90 bg-[#0A0F1A]/75 border border-[#1E2B3E] rounded px-1.5 py-1 leading-relaxed">
+                          {p.subMetrics}
+                        </div>
+                      )}
                       <div
-                        className={`pt-1 inline-flex items-center gap-1 text-[11px] font-medium ${
+                        className={`pt-0.5 inline-flex items-center gap-1 text-[11px] font-medium ${
                           p.status === 'covered' ? 'text-[#8C9DB5]' : 'text-amber-300'
                         }`}
                       >
