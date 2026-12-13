@@ -56,7 +56,7 @@ export const ADVISOR_ROLES: AdvisorRoleMeta[] = [
     label: 'Lücken füllen',
     shortLabel: 'Lücken',
     description: 'Automatische Empfehlungen für offene oder knappe Säulen deiner aktuellen Liste.',
-    criteriaHint: 'Basierend auf deinem 5-Säulen-Check',
+    criteriaHint: 'Basierend auf deinem 6-Säulen-Check',
   },
   {
     id: 'anti_tank',
@@ -846,12 +846,14 @@ export function mapPillarToAdvisorRole(
       return 'anti_tank';
     case 'primary':
       return 'anvil';
+    case 'oc_control':
+      return 'obj_stealer';
   }
 }
 
 /**
  * Returns ranked recommendations for the chosen role (or automatic gap-filling recommendations
- * based on the current list's 5-Pillar evaluation).
+ * based on the current list's 6-Pillar evaluation).
  */
 export function getRoleRecommendations(
   snapshots: CatalogVariantSnapshot[],
@@ -885,7 +887,7 @@ export function getRoleRecommendations(
   }> = [];
 
   if (openPillars.length === 0) {
-    // All 5 pillars covered -> suggest top upgrades across efficient allrounders & obj-stealers
+    // All 6 pillars covered -> suggest top upgrades across efficient allrounders & obj-stealers
     targetBuckets.push(
       { role: 'efficient', gapLabel: 'Upgrade: Punkte-Effizienz', limit: 5 },
       { role: 'obj_stealer', gapLabel: 'Upgrade: Objective-Stealer', limit: 4 },
@@ -898,12 +900,14 @@ export function getRoleRecommendations(
         p.id === 'scoring'
           ? 'Scoring & Screens'
           : p.id === 'anti_horde'
-          ? 'Anti-Horde'
+          ? 'Anti-Horde & Skirm.'
           : p.id === 'anti_teq'
-          ? 'Anti-Terminator'
+          ? 'Anti-Elite (T6–T8)'
           : p.id === 'anti_t12'
-          ? 'Anti-Heavy (T12)'
-          : 'Primary / Anvil';
+          ? 'Anti-Armor / Knights'
+          : p.id === 'oc_control'
+          ? 'Marker-Kontrolle (OC)'
+          : 'Primary-Haltbarkeit';
       targetBuckets.push({
         role: mappedRole,
         gapLabel: `${p.status === 'missing' ? 'Lücke' : 'Knapp'}: ${shortName}`,

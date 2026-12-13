@@ -1042,7 +1042,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                   ? setAnalysisMode('overview')
                   : handleOpenCompare()
               }
-              title="Deine Liste direkt 1:1 mit einer einzelnen Turnierliste (5 Säulen, Hammer & Anvil, Matchup) vergleichen"
+              title="Deine Liste direkt 1:1 mit einer einzelnen Turnierliste (6 Säulen, Hammer & Anvil, Matchup) vergleichen"
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
                 analysisMode === 'compare'
                   ? 'bg-indigo-500/20 border-indigo-400 text-indigo-100 font-semibold'
@@ -1154,7 +1154,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
               : 'text-[#94A3B8] hover:text-[#E6EDF5]'
           }`}
         >
-          Auswertung ({coveredPillarsCount}/5 Säulen)
+          Auswertung ({coveredPillarsCount}/{evaluation.pillars.length} Säulen)
         </button>
       </div>
 
@@ -1947,7 +1947,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                       : 'text-[#94A3B8] hover:text-[#E6EDF5]'
                   }`}
                 >
-                  Listen-Auswertung ({coveredPillarsCount}/5 Säulen)
+                  Listen-Auswertung ({coveredPillarsCount}/{evaluation.pillars.length} Säulen)
                 </button>
                 <button
                   type="button"
@@ -2216,9 +2216,12 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
             </div>
 
             <div className="bg-[#101826] border border-[#1E2B3E] rounded-xl px-4 py-3">
-              <div className="text-[11px] text-[#8C9DB5]">Board-Kontrolle</div>
+              <div className="text-[11px] text-[#8C9DB5]">Board-Kontrolle &amp; OC</div>
               <div className="text-lg font-bold font-mono tabular-nums text-[#E6EDF5] mt-0.5">
-                {evaluation.totalOC} OC
+                {evaluation.totalOC} OC{' '}
+                <span className="text-xs font-normal text-[#8C9DB5]">
+                  (Max {evaluation.maxUnitOC})
+                </span>
               </div>
               <div className="text-[11px] font-mono tabular-nums text-[#8C9DB5] mt-0.5">
                 {evaluation.activations} Aktivierungen · {evaluation.utilityUnitsCount} Utility
@@ -2263,7 +2266,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
               <p className="text-[11px] text-[#94A3B8] leading-snug">
                 {evaluation.tournamentProfile.archetypeSummary}
               </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                 {evaluation.tournamentProfile.axes.map((ax) => {
                   const tierBadge =
                     ax.tier === 'top'
@@ -2325,24 +2328,24 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
             </div>
           )}
 
-          {/* 5-Pillar Competitive Checklist (Traffic-Light Dashboard Grid) */}
+          {/* 6-Pillar Competitive Checklist (Traffic-Light Dashboard Grid) */}
           <CollapsibleSection
             title={
               benchmarkComparison.isCustomTournament
-                ? `5-Säulen-Check gegen ${benchmarkComparison.label}`
-                : '5-Säulen-Check (Struktur & Gegner-Abdeckung)'
+                ? `${evaluation.pillars.length}-Säulen-Check gegen ${benchmarkComparison.label}`
+                : `${evaluation.pillars.length}-Säulen-Check (Struktur & Gegner-Abdeckung)`
             }
             subtitle={
               benchmarkComparison.isCustomTournament
-                ? 'Säule 1 & 5 = deine eigene Liste · Säule 2–4 = 1-Runden-Kill-Einsatz (seltene Turnier-Profile < 2,5 % entschärft)'
-                : 'Säule 1 & 5 = deine eigene Liste · Säule 2–4 = minimal nötiger 1-Runden-Kill-Einsatz gegen Kern-Zielprofile'
+                ? 'Eigene Liste (Scoring, Haltbarkeit, Marker-OC) & Gegner-Check (seltene Turnier-Profile < 2,5 % entschärft)'
+                : 'Eigene Liste (Scoring, Haltbarkeit, Marker-OC) & Gegner-Check (minimal nötiger 1-Runden-Kill-Einsatz)'
             }
-            badge={`${coveredPillarsCount} / 5 abgedeckt`}
-            badgeTone={coveredPillarsCount >= 4 ? 'emerald' : coveredPillarsCount >= 2 ? 'amber' : 'neutral'}
+            badge={`${coveredPillarsCount} / ${evaluation.pillars.length} abgedeckt`}
+            badgeTone={coveredPillarsCount >= 5 ? 'emerald' : coveredPillarsCount >= 3 ? 'amber' : 'neutral'}
             defaultOpen={true}
             noPadding
           >
-            <div className="p-3 sm:p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+            <div className="p-3 sm:p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
               {evaluation.pillars.map((p) => {
                 const borderColor =
                   p.status === 'covered'

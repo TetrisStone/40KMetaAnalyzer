@@ -141,7 +141,7 @@ export interface ListDefenseBucketRow {
 }
 
 export interface ListPillarCheck {
-  id: 'scoring' | 'anti_horde' | 'anti_teq' | 'anti_t12' | 'primary';
+  id: 'scoring' | 'anti_horde' | 'anti_teq' | 'anti_t12' | 'primary' | 'oc_control';
   category: 'own' | 'target';
   title: string;
   status: 'covered' | 'tight' | 'missing';
@@ -189,7 +189,7 @@ export interface EvaluatedListUnitRow {
 }
 
 export interface TournamentProfileAxis {
-  id: 'combat_power' | 'offense' | 'anvil_mass' | 'mobility' | 'activations';
+  id: 'combat_power' | 'offense' | 'anvil_mass' | 'oc_control' | 'mobility' | 'activations';
   label: string;
   valueLabel: string;
   benchmarkLabel: string;
@@ -214,6 +214,9 @@ export interface ListCheckEvaluation {
   totalModels: number;
   totalWounds: number;
   totalOC: number;
+  maxUnitOC: number; // highest OC of any single unit/activation
+  highOcUnitsCount: number; // activations with >= 8 OC
+  anvilOC: number; // total OC across Anvil/Bruiser blocks
   avgMoveIn: number;
   utilityUnitsCount: number;
   utilityPts: number;
@@ -554,6 +557,9 @@ export function evaluateArmyList(
   let totalModels = 0;
   let totalWounds = 0;
   let totalOC = 0;
+  let maxUnitOC = 0;
+  let highOcUnitsCount = 0;
+  let anvilOC = 0;
   let moveWeightedSum = 0;
   let utilityUnitsCount = 0;
   let utilityPts = 0;
@@ -829,9 +835,16 @@ export function evaluateArmyList(
         ? 'Hammer'
         : 'Utility';
 
+    if (unitOcCount > maxUnitOC) {
+      maxUnitOC = unitOcCount;
+    }
+    if (unitOcCount >= 8) {
+      highOcUnitsCount += qty;
+    }
     if (isAnvil) {
       anvilBlocksCount += qty;
       anvilPts += entryTotalPts;
+      anvilOC += unitOcCount * qty;
     }
     if (isHammer) {
       hammerCount += qty;
@@ -1259,22 +1272,66 @@ export function evaluateArmyList(
     {
       id: 'primary',
       category: 'own',
-      title: 'Primary-Haltbarkeit & OC',
+      title: 'Primary-Haltbarkeit',
       status:
-        avgDur >= 2.35 && totalOC >= 42
+        (avgDur >= 2.35 && totalDurabilityEhp >= 4800 * Math.max(0.5, ptsLimit / 2000)) ||
+        anvilBlocksCount >= 2
           ? 'covered'
-          : avgDur >= 1.85 && totalOC >= 28
+          : avgDur >= 1.95 && totalDurabilityEhp >= 3800 * Math.max(0.5, ptsLimit / 2000)
           ? 'tight'
           : 'missing',
       statusLabel:
-        avgDur >= 2.35 && totalOC >= 42
+        (avgDur >= 2.35 && totalDurabilityEhp >= 4800 * Math.max(0.5, ptsLimit / 2000)) ||
+        anvilBlocksCount >= 2
           ? 'Abgedeckt'
-          : avgDur >= 1.85 && totalOC >= 28
+          : avgDur >= 1.95 && totalDurabilityEhp >= 3800 * Math.max(0.5, ptsLimit / 2000)
           ? 'Knapp'
           : 'Lücke',
-      metricValue: `${avgDur.toFixed(2)}× Haltb./Pkt · ${totalOC} OC · ${totalWounds} W`,
-      detail: `Meta-EHP gesamt: ${Math.round(totalDurabilityEhp)} Pkt gegen das gemischte Offensiv-Meta.`,
+      metricValue: `${avgDur.toFixed(2)}× Haltb./Pkt · ${Math.round(totalDurabilityEhp)} EHP`,
+      detail: `${anvilBlocksCount} Anvil-Blöcke (${anvilPts} Pkt) · ${totalWounds} Wunden gegen das Offensiv-Meta.`,
     },
+    (() => {
+      const s = Math.max(0.5, ptsLimit / 2000);
+      const ocGood = Math.round(58 * s);
+      const ocTight = Math.round(45 * s);
+      const ocP25 = Math.round(59 * s);
+      const ocP75 = Math.round(92 * s);
+      const isCovered = totalOC >= ocGood && maxUnitOC >= 8;
+      const isTight = !isCovered && totalOC >= ocTight && maxUnitOC >= 6;
+      const status: ListPillarCheck['status'] = isCovered
+        ? 'covered'
+        : isTight
+        ? 'tight'
+        : 'missing';
+      const statusLabel = isCovered
+        ? 'Abgedeckt'
+        : isTight
+        ? 'Knapp'
+        : entries.length > 0 && maxUnitOC < 6
+        ? 'Marker-Klau-Risiko'
+        : 'Lücke';
+      const detail =
+        entries.length === 0
+          ? 'Noch keine Einheiten in der Liste.'
+          : maxUnitOC < 8
+          ? `Anfällig für Marker-Klau: stärkster Trupp hat nur ${maxUnitOC} OC (Top-Cut: Max 10–20 OC).`
+          : totalOC < ocGood
+          ? `Gute Einzel-OC (Max ${maxUnitOC}), aber Gesamt-OC liegt unter dem Top-Cut-Korridor.`
+          : `Stabile Marker-Kontrolle (${highOcUnitsCount} Trupps ≥ 8 OC · ${anvilOC} OC auf Anvils).`;
+      return {
+        id: 'oc_control' as const,
+        category: 'own' as const,
+        title: 'Marker-Kontrolle (OC)',
+        status,
+        statusLabel,
+        metricValue: `${totalOC} OC · Max ${maxUnitOC}/Trupp`,
+        detail,
+        subMetrics:
+          entries.length > 0
+            ? `Top-Cut: ${ocP25}–${ocP75} OC · Anvil-OC: ${anvilOC}`
+            : undefined,
+      };
+    })(),
   ];
 
   const avgMoveIn = totalPts > 0 ? moveWeightedSum / totalPts : 0;
@@ -1368,6 +1425,18 @@ export function evaluateArmyList(
       `Top-Cut: ${Math.round(5000 * ptsScale)}–${Math.round(6040 * ptsScale)}`
     ),
     buildProfileAxis(
+      'oc_control',
+      'Marker-OC (Gesamt)',
+      totalOC,
+      `${totalOC} OC (Max ${maxUnitOC})`,
+      50 * ptsScale,
+      59 * ptsScale,
+      73 * ptsScale,
+      92 * ptsScale,
+      122 * ptsScale,
+      `Top-Cut: ${Math.round(59 * ptsScale)}–${Math.round(92 * ptsScale)} OC`
+    ),
+    buildProfileAxis(
       'mobility',
       'Tempo (Ø Bewegung)',
       avgMoveIn,
@@ -1438,6 +1507,9 @@ export function evaluateArmyList(
     totalModels,
     totalWounds,
     totalOC,
+    maxUnitOC,
+    highOcUnitsCount,
+    anvilOC,
     avgMoveIn,
     utilityUnitsCount,
     utilityPts,

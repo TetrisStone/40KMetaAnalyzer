@@ -346,10 +346,13 @@ export const ListComparePanel: React.FC<ListComparePanelProps> = ({
         eps: 0,
       },
       {
-        label: 'Board-Kontrolle (OC)',
+        label: 'Marker-Kontrolle (OC)',
         myVal: myEvaluation.totalOC,
         cmpVal: compareEvaluation.totalOC,
-        fmt: (v: number) => `${v} OC`,
+        fmt: (_v: number, isMine: boolean) =>
+          isMine
+            ? `${myEvaluation.totalOC} OC (Max ${myEvaluation.maxUnitOC})`
+            : `${compareEvaluation.totalOC} OC (Max ${compareEvaluation.maxUnitOC})`,
         fmtDelta: (d: number) => `${d >= 0 ? '+' : ''}${d} OC`,
         eps: 2,
       },
@@ -529,7 +532,7 @@ export const ListComparePanel: React.FC<ListComparePanelProps> = ({
             Wähle oben ein Turnier und eine Liste für den 1:1 Vergleich
           </div>
           <p className="text-[11px] text-[#8C9DB5] max-w-md mx-auto">
-            Du siehst sofort die Abdeckung aller 5 Säulen nebeneinander, das Hammer-&amp;-Anvil-Profil
+            Du siehst sofort die Abdeckung aller 6 Säulen nebeneinander, das Hammer-&amp;-Anvil-Profil
             mit Deltas sowie das direkte Matchup zwischen deiner Liste und der Turnierliste.
           </p>
         </div>
@@ -544,7 +547,7 @@ export const ListComparePanel: React.FC<ListComparePanelProps> = ({
                   Deine Liste
                 </span>
                 <span className="text-xs font-mono tabular-nums text-amber-300 font-semibold">
-                  {myEvaluation.totalPts} Pkt · {myCoveredCount}/5 Säulen
+                  {myEvaluation.totalPts} Pkt · {myCoveredCount}/{myEvaluation.pillars.length} Säulen
                 </span>
               </div>
               <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -556,7 +559,7 @@ export const ListComparePanel: React.FC<ListComparePanelProps> = ({
               <div className="text-[11px] font-mono tabular-nums text-[#8C9DB5]">
                 Kampfkraft <strong className="text-sky-300">{myEvaluation.combatPowerIndex.toFixed(2)}</strong> ·{' '}
                 {myEvaluation.anvilBlocksCount} Anvils · {Math.round(myEvaluation.totalDurabilityEhp)} EHP ·{' '}
-                {myEvaluation.activations} Einh.
+                {myEvaluation.totalOC} OC
               </div>
             </div>
 
@@ -569,7 +572,7 @@ export const ListComparePanel: React.FC<ListComparePanelProps> = ({
                   {selectedListMeta.record !== '—' ? ` · ${selectedListMeta.record}` : ''}
                 </span>
                 <span className="text-xs font-mono tabular-nums text-indigo-200 font-semibold">
-                  {compareEvaluation.totalPts} Pkt · {cmpCoveredCount}/5 Säulen
+                  {compareEvaluation.totalPts} Pkt · {cmpCoveredCount}/{compareEvaluation.pillars.length} Säulen
                 </span>
               </div>
               <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -594,7 +597,7 @@ export const ListComparePanel: React.FC<ListComparePanelProps> = ({
                   </strong>{' '}
                   · {compareEvaluation.anvilBlocksCount} Anvils ·{' '}
                   {Math.round(compareEvaluation.totalDurabilityEhp)} EHP ·{' '}
-                  {compareEvaluation.activations} Einh.
+                  {compareEvaluation.totalOC} OC
                 </span>
                 {onLoadIntoMyList && compareEntries.length > 0 && (
                   <button
@@ -623,20 +626,20 @@ export const ListComparePanel: React.FC<ListComparePanelProps> = ({
             </div>
           )}
 
-          {/* CORE BLOCK 1: 5-Säulen-Abdeckung 1:1 Side-by-Side */}
+          {/* CORE BLOCK 1: 6-Säulen-Abdeckung 1:1 Side-by-Side */}
           <CollapsibleSection
-            title="5-Säulen-Abdeckung im 1:1 Vergleich"
+            title={`${myEvaluation.pillars.length}-Säulen-Abdeckung im 1:1 Vergleich`}
             subtitle={
               selectedEvent
-                ? `Deine Liste (${myCoveredCount}/5) vs. ${selectedListMeta.factionLabel} (${cmpCoveredCount}/5) · ${selectedEvent.name}`
-                : `Deine Liste (${myCoveredCount}/5) vs. Turnierliste (${cmpCoveredCount}/5)`
+                ? `Deine Liste (${myCoveredCount}/${myEvaluation.pillars.length}) vs. ${selectedListMeta.factionLabel} (${cmpCoveredCount}/${compareEvaluation.pillars.length}) · ${selectedEvent.name}`
+                : `Deine Liste (${myCoveredCount}/${myEvaluation.pillars.length}) vs. Turnierliste (${cmpCoveredCount}/${compareEvaluation.pillars.length})`
             }
             badge={
               myCoveredCount > cmpCoveredCount
                 ? `Du +${myCoveredCount - cmpCoveredCount} Säule${myCoveredCount - cmpCoveredCount > 1 ? 'n' : ''}`
                 : myCoveredCount < cmpCoveredCount
                 ? `Turnierliste +${cmpCoveredCount - myCoveredCount}`
-                : `Gleichauf (${myCoveredCount}/5)`
+                : `Gleichauf (${myCoveredCount}/${myEvaluation.pillars.length})`
             }
             badgeTone={
               myCoveredCount > cmpCoveredCount
