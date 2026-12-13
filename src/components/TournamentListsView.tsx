@@ -1119,6 +1119,7 @@ export const TournamentListsView: React.FC<TournamentListsViewProps> = ({
               {(
                 [
                   [null, 'Alle'],
+                  [12, '12+'],
                   [16, '16+'],
                   [32, '32+'],
                   [64, '64+'],

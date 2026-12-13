@@ -72,7 +72,7 @@ export function buildFactionMarkdownReport(
     factionId: activeFactionId,
     startDate: '2026-06-01',
     endDate: '2027-12-31',
-    minPlayers: 16,
+    minPlayers: 12,
     minRounds: 3,
     minListCoverage: 0.7,
     country: 'ALL',

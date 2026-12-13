@@ -83,7 +83,7 @@ export const DataCareView: React.FC<DataCareViewProps> = ({
   const [searchStart, setSearchStart] = useState('2026-06-01');
   const [searchEnd, setSearchEnd] = useState(() => new Date().toISOString().slice(0, 10));
   const [searchMinRounds, setSearchMinRounds] = useState(3);
-  const [searchMinPlayers, setSearchMinPlayers] = useState(16);
+  const [searchMinPlayers, setSearchMinPlayers] = useState(12);
   const [searchCountry, setSearchCountry] = useState('ALL');
   const [searchResults, setSearchResults] = useState<HeraldTournamentSummary[] | null>(null);
   const [selectedEventIds, setSelectedEventIds] = useState<string[]>([]);

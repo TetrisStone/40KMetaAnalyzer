@@ -73,11 +73,11 @@ export const MetaView: React.FC<MetaViewProps> = ({
   const [subFaction, setSubFaction] = usePersistedState<string>('meta.subFaction', 'ALL');
 
   const [filter, setFilter] = usePersistedState<Omit<MetaFilter, 'factionId' | 'subFaction'>>(
-    'meta.filter',
+    'meta.filter.v2',
     {
       startDate: '2026-06-01',
       endDate: '2026-12-31',
-      minPlayers: 16,
+      minPlayers: 12,
       minRounds: 3,
       minListCoverage: 0.7,
       country: 'ALL',
@@ -183,7 +183,7 @@ export const MetaView: React.FC<MetaViewProps> = ({
     (!filter.excludeMirrors ? 1 : 0) +
     (filter.country !== 'ALL' ? 1 : 0) +
     (activeSubFaction !== 'ALL' ? 1 : 0) +
-    (filter.minPlayers !== 16 || filter.minRounds !== 3 || filter.minListCoverage !== 0.7 ? 1 : 0);
+    (filter.minPlayers !== 12 || filter.minRounds !== 3 || filter.minListCoverage !== 0.7 ? 1 : 0);
 
   const maxUsageRate = useMemo(
     () => Math.max(...meta.unitRows.map((r) => r.usageRate), 0.01),

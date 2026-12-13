@@ -1722,7 +1722,7 @@ export async function searchHeraldTournaments(
     throw new Error('Ungültiger Suchzeitraum (Von-/Bis-Datum prüfen).');
   }
 
-  const minPlayers = Math.max(2, Math.min(500, Number(params.minPlayers) || 16));
+  const minPlayers = Math.max(2, Math.min(500, Number(params.minPlayers) || 12));
   const minRounds = Math.max(1, Math.min(12, Number(params.minRounds) || 3));
   const onlyConcluded = params.onlyConcluded !== false;
   const excludeLeagues = params.excludeLeagues !== false;
