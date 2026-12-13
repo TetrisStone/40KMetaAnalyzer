@@ -60,8 +60,9 @@ const TARGET_ARCHETYPES = [
   { id: 'monster_t10', label: 'T10 / W12 / 3+ 4++ Monster', t: 10, sv: 3, inv: 4, w: 12, fnp: null, dr: 0, models: 1, kws: ['Monster'], ppm: 165.0, wm: 8 },
   { id: 'tank_t10', label: 'T10 / W12 / 2+ Kampfpanzer', t: 10, sv: 2, inv: null, w: 12, fnp: null, dr: 0, models: 1, kws: ['Vehicle'], ppm: 185.0, wm: 7 },
   { id: 'heavy_t11', label: 'T11 / W16 / 2+ 5++ Schweres Fahrzeug', t: 11, sv: 2, inv: 5, w: 16, fnp: null, dr: 0, models: 1, kws: ['Vehicle'], ppm: 225.0, wm: 6 },
+  { id: 'knight_t11', label: 'T11 / W26 / 3+ 5++ Großer Knight (Questoris / Abhorrent)', t: 11, sv: 3, inv: 5, w: 26, fnp: null, dr: 0, models: 1, kws: ['Vehicle', 'Titanic'], ppm: 365.0, wm: 6 },
   { id: 'landraider_t12', label: 'T12 / W16 / 2+ Schwerer Panzer / Land Raider', t: 12, sv: 2, inv: null, w: 16, fnp: null, dr: 0, models: 1, kws: ['Vehicle'], ppm: 240.0, wm: 5 },
-  { id: 'superheavy_t12', label: 'T12 / W22 / 3+ 5++ Super-Heavy / Knight', t: 12, sv: 3, inv: 5, w: 22, fnp: null, dr: 0, models: 1, kws: ['Vehicle', 'Titanic'], ppm: 390.0, wm: 4 },
+  { id: 'superheavy_t12', label: 'T12 / W28 / 3+ 5++ Super-Heavy / Dominus Knight', t: 12, sv: 3, inv: 5, w: 28, fnp: null, dr: 0, models: 1, kws: ['Vehicle', 'Titanic'], ppm: 400.0, wm: 4 },
 ];
 
 const FACTIONS = [

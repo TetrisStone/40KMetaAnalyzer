@@ -290,9 +290,10 @@ function getOffensiveThreatHintForArch(archId: string): string {
     case 'monster_t10':
       return 'Mittlerer Druck (Melta / S9–11 & High-S NK)';
     case 'heavy_t11':
+    case 'knight_t11':
     case 'landraider_t12':
     case 'superheavy_t12':
-      return 'Geringerer Meta-Anteil (~6,6 % reines Anti-T12)';
+      return 'Geringerer Meta-Anteil (~6,6 % reines Anti-T11/T12)';
     default:
       return 'Standard-Meta-Druck';
   }
@@ -1045,6 +1046,7 @@ export function evaluateArmyList(
   const eliteT7Row = archetypeOutputs.find((r) => r.archetype.id === 'elite_t7');
   const custodesTermT8Row = archetypeOutputs.find((r) => r.archetype.id === 'custodes_term_t8');
   const wardogT9Row = archetypeOutputs.find((r) => r.archetype.id === 'wardog_t9');
+  const knightT11Row = archetypeOutputs.find((r) => r.archetype.id === 'knight_t11');
   const t12Row = archetypeOutputs.find((r) => r.archetype.id === t12Arch?.id);
   const knightRow = archetypeOutputs.find((r) => r.archetype.id === 'superheavy_t12');
   const avgDur = totalPts > 0 ? totalDurabilityEhp / totalPts : 0;
@@ -1203,15 +1205,16 @@ export function evaluateArmyList(
     eliteGroup.comparisonSummary
   );
 
-  // Säule 4: Anti-Armor / Knights across T9 War Dog / Armiger (W14 3+/5++), T12 Land Raider, and T12 Super-Heavy Knight
+  // Säule 4: Anti-Armor / Knights across T9 War Dog / Armiger, T11 Big Knight (W26 3+/5++), T12 Land Raider, and T12 Dominus Super-Heavy (W28)
   const heavyGroup = pickPillarGroupBottleneck([
     { row: wardogT9Row, shortTag: 'T9 War Dog' },
-    { row: t12Row, shortTag: 'T12 Land Raider' },
-    { row: knightRow, shortTag: 'T12 Knight' },
+    { row: knightT11Row, shortTag: 'T11 Knight' },
+    { row: t12Row, shortTag: 'T12 LR' },
+    { row: knightRow, shortTag: 'T12 Dominus' },
   ]);
   const t12Check = formatPillarFromRow(
     heavyGroup.chosen?.row,
-    'T9 War Dog / T12 Panzer & Knights',
+    'T9 War Dog / T11–T12 Panzer & Knights',
     heavyGroup.combinedRareShare,
     heavyGroup.comparisonSummary
   );
@@ -1453,12 +1456,12 @@ export function evaluateArmyList(
       'Aktivierungen',
       activations,
       `${activations} Einh.`,
+      9 * ptsScale,
       10 * ptsScale,
-      13 * ptsScale,
-      15 * ptsScale,
-      17 * ptsScale,
-      19 * ptsScale,
-      `Top-Cut: ${Math.round(13 * ptsScale)}–${Math.round(17 * ptsScale)}`
+      12 * ptsScale,
+      14 * ptsScale,
+      16 * ptsScale,
+      `Top-Cut: ${Math.round(10 * ptsScale)}–${Math.round(14 * ptsScale)}`
     ),
   ];
 
@@ -1470,7 +1473,7 @@ export function evaluateArmyList(
     const highOff = metaEfficiencyPct >= 33.4;
     const highPower = combatPowerIndex >= 0.78;
     const highSpeed = avgMoveIn >= 9.0;
-    const highMsu = activations >= Math.round(15 * ptsScale);
+    const highMsu = activations >= Math.round(13 * ptsScale);
 
     if (highAnvil && highPower) {
       archetypeTag = 'Elite-Anvil / Stat-Check';

@@ -46,6 +46,7 @@ import {
 import {
   AbilityMode,
   generateLoadoutVariants,
+  getActiveAbilityEffects,
   getDatasheetBasePts,
   getDatasheetSubFaction,
 } from '../analytics/mathhammer';
@@ -634,6 +635,86 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
 
   const handleUpdateEntry = (uid: string, patch: Partial<DraftListEntry>) => {
     setEntries((prev) => prev.map((e) => (e.uid === uid ? { ...e, ...patch } : e)));
+  };
+
+  // Attaches a standalone Character entry from the roster to an unled Bodyguard entry
+  // (splitting off 1 squad if bodyguard quantity > 1 and consuming 1 copy of the Character).
+  const handleAttachExistingLeader = (leaderEntryUid: string, targetBodyguardUid: string) => {
+    setEntries((prev) => {
+      const ldEntry = prev.find((e) => e.uid === leaderEntryUid);
+      const bgEntry = prev.find((e) => e.uid === targetBodyguardUid);
+      if (!ldEntry || !bgEntry || ldEntry.uid === bgEntry.uid) return prev;
+
+      const next: DraftListEntry[] = [];
+      for (const e of prev) {
+        if (e.uid === leaderEntryUid) {
+          if (e.quantity > 1) {
+            next.push({ ...e, quantity: e.quantity - 1 });
+          }
+          continue;
+        }
+        if (e.uid === targetBodyguardUid) {
+          if (e.quantity > 1) {
+            next.push({ ...e, quantity: e.quantity - 1 });
+            next.push({
+              ...e,
+              uid: `u-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              quantity: 1,
+              leaderId: ldEntry.datasheetId,
+            });
+          } else {
+            next.push({ ...e, leaderId: ldEntry.datasheetId });
+          }
+          continue;
+        }
+        next.push(e);
+      }
+      return next;
+    });
+  };
+
+  // Sets or clears a Leader on a Bodyguard entry; if that Leader already exists standalone in the roster,
+  // automatically merges/consumes 1 copy so points & activations never double-count.
+  const handleSetLeaderOnBodyguard = (bodyguardUid: string, nextLeaderId: string | null) => {
+    setEntries((prev) => {
+      const target = prev.find((e) => e.uid === bodyguardUid);
+      if (!target) return prev;
+      if (!nextLeaderId) {
+        return prev.map((e) => (e.uid === bodyguardUid ? { ...e, leaderId: null } : e));
+      }
+      const standaloneIdx = prev.findIndex(
+        (e) => e.uid !== bodyguardUid && !e.leaderId && e.datasheetId === nextLeaderId
+      );
+      if (standaloneIdx < 0) {
+        return prev.map((e) => (e.uid === bodyguardUid ? { ...e, leaderId: nextLeaderId } : e));
+      }
+      const next: DraftListEntry[] = [];
+      for (let i = 0; i < prev.length; i++) {
+        const e = prev[i];
+        if (i === standaloneIdx) {
+          if (e.quantity > 1) {
+            next.push({ ...e, quantity: e.quantity - 1 });
+          }
+          continue;
+        }
+        if (e.uid === bodyguardUid) {
+          if (e.quantity > 1) {
+            next.push({ ...e, quantity: e.quantity - 1 });
+            next.push({
+              ...e,
+              uid: `u-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              quantity: 1,
+              leaderId: nextLeaderId,
+            });
+          } else {
+            next.push({ ...e, leaderId: nextLeaderId });
+          }
+          continue;
+        }
+        next.push(e);
+      }
+      return next;
+    });
   };
 
   const handleRemoveEntry = (uid: string) => {
@@ -1249,6 +1330,28 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                     .sort((a, b) => a.name.localeCompare(b.name));
 
                   const attachedLeader = entry.leaderId ? dsMap.get(entry.leaderId) : undefined;
+                  const attachedLeaderBuffs = attachedLeader
+                    ? Array.from(
+                        new Set(
+                          getActiveAbilityEffects(attachedLeader, abilityMode)
+                            .filter((ef) => ef.scope === 'unit' && ef.summary)
+                            .map((ef) => ef.summary)
+                        )
+                      )
+                    : [];
+                  const eligibleBodyguardsInRoster = !entry.leaderId
+                    ? entries
+                        .filter((other) => {
+                          if (other.uid === entry.uid || other.leaderId) return false;
+                          const otherDs = dsMap.get(other.datasheetId);
+                          return Boolean(otherDs?.leaderIds.includes(ds.id));
+                        })
+                        .map((other) => ({
+                          uid: other.uid,
+                          name: dsMap.get(other.datasheetId)?.name ?? other.datasheetId,
+                          unitSize: other.unitSize,
+                        }))
+                    : [];
                   const hasCustomOptions =
                     validSizes.length > 1 || variants.length > 1 || eligibleLeaders.length > 0;
                   const isExpanded = expandedRosterUids.has(entry.uid);
@@ -1285,8 +1388,16 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                               </span>
                             )}
                             {attachedLeader && (
-                              <span className="text-[10px] px-1.5 py-0.2 rounded bg-violet-500/15 border border-violet-500/35 text-violet-200 truncate max-w-[140px]">
-                                + {attachedLeader.name}
+                              <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.2 rounded bg-violet-500/15 border border-violet-500/35 text-violet-200 max-w-[160px]">
+                                <span className="truncate">+ {attachedLeader.name}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSetLeaderOnBodyguard(entry.uid, null)}
+                                  title="Leader entfernen"
+                                  className="text-violet-300/80 hover:text-white cursor-pointer shrink-0"
+                                >
+                                  <X className="w-2.5 h-2.5" />
+                                </button>
                               </span>
                             )}
                           </div>
@@ -1295,6 +1406,41 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                             {((evalRow?.metaEfficiency ?? 0) * 100).toFixed(0)} % · Haltb.{' '}
                             {(evalRow?.durabilityPerPt ?? 0).toFixed(1)}×
                           </div>
+                          {attachedLeaderBuffs.length > 0 && (
+                            <div className="flex flex-wrap gap-1 mt-1">
+                              {attachedLeaderBuffs.map((lbl) => (
+                                <span
+                                  key={lbl}
+                                  title={`Automatischer Leader-Buff von ${attachedLeader?.name}`}
+                                  className="inline-flex items-center gap-0.5 text-[10px] font-mono px-1.5 py-0.2 rounded bg-violet-500/15 border border-violet-400/35 text-violet-200"
+                                >
+                                  ★ {lbl}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {eligibleBodyguardsInRoster.length > 0 && (
+                            <div className="mt-1.5 flex items-center gap-1.5">
+                              <UserPlus className="w-3 h-3 text-violet-300 shrink-0" />
+                              <select
+                                value=""
+                                onChange={(e) => {
+                                  if (e.target.value) {
+                                    handleAttachExistingLeader(entry.uid, e.target.value);
+                                  }
+                                }}
+                                aria-label={`${ds.name} an Trupp anhängen`}
+                                className="bg-violet-500/10 border border-violet-400/40 rounded px-2 py-0.5 text-[11px] text-violet-200 hover:border-violet-300 focus:outline-none focus:border-violet-300 cursor-pointer max-w-[230px]"
+                              >
+                                <option value="">An Trupp anhängen (Leader)…</option>
+                                {eligibleBodyguardsInRoster.map((bg) => (
+                                  <option key={bg.uid} value={bg.uid} className="bg-[#0B111B] text-[#E6EDF5]">
+                                    → {bg.name} ({bg.unitSize}M)
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
                           {(() => {
                             const entryChips = getUnitBuffChips(entry.buffs);
                             if (entryChips.length === 0) return null;
@@ -1388,7 +1534,13 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                             >
                               <SlidersHorizontal className="w-3 h-3" />
                               <span className="hidden sm:inline">
-                                {variants.length > 1 ? 'Waffen' : 'Optionen'}
+                                {eligibleLeaders.length > 0 && variants.length > 1
+                                  ? 'Leader/Waffen'
+                                  : eligibleLeaders.length > 0
+                                  ? 'Leader'
+                                  : variants.length > 1
+                                  ? 'Waffen'
+                                  : 'Optionen'}
                               </span>
                               <ChevronDown
                                 className={`w-3 h-3 transition-transform ${
@@ -1464,9 +1616,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                                       datasheets={eligibleLeaders}
                                       value={entry.leaderId ?? ''}
                                       onChange={(id) =>
-                                        handleUpdateEntry(entry.uid, {
-                                          leaderId: id || null,
-                                        })
+                                        handleSetLeaderOnBodyguard(entry.uid, id || null)
                                       }
                                       emptyLabel="Kein Leader"
                                       ariaLabel="Leader anhängen"
@@ -2455,7 +2605,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
           >
 
             {entries.length > 0 ? (
-              <ChartContainer className="h-[430px] w-full">
+              <ChartContainer className="h-[455px] w-full">
                   <BarChart
                     data={chartData}
                     layout="vertical"

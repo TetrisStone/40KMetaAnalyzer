@@ -597,6 +597,25 @@ function initSchema(db: Database.Database): void {
       140.0,
       8
     );
+    insArch.run(
+      'knight_t11',
+      'T11 / W26 / 3+ 5++ Großer Knight (Questoris / Abhorrent)',
+      11,
+      3,
+      5,
+      26,
+      null,
+      0,
+      1,
+      JSON.stringify(['Vehicle', 'Titanic']),
+      365.0,
+      6
+    );
+    db.prepare(
+      `UPDATE target_archetypes
+       SET w = 28, pts_per_model = 400.0, label = 'T12 / W28 / 3+ 5++ Super-Heavy / Dominus Knight'
+       WHERE id = 'superheavy_t12' AND w = 22`
+    ).run();
   }
 }
 
@@ -751,12 +770,13 @@ export function extractListAttachments(
   if (!rawText || rawText.length < 40) return [];
   const lines = rawText.replace(/\u00a0/g, ' ').split(/\r?\n/);
   const unitLineRe =
-    /^(?:[•*\-]\s*)?(\d+x?\s+)?([A-Za-z0-9ÄÖÜäöüß’'‘\-–&,.\s]+?)\s*(?:\(|\[)\d+\s*(?:pts?|points?|punkte)(?:\)|\])/i;
+    /^(?:[•*\-]\s*)?(\d+x?\s+)?([A-Za-z0-9ÄÖÜäöüß’'‘\-\u2010-\u2015&,.\s]+?)\s*(?:\(|\[)[\d.,]+\s*(?:pts?|points?|punkte?)(?:\)|\])/i;
 
   const results: ListAttachment[] = [];
   let inGroup = false;
   let currentGroup: Array<{ id: string; role: 'leader' | 'support' | 'bodyguard' | '' }> = [];
   let lastUnit: { id: string; role: 'leader' | 'support' | 'bodyguard' | '' } | null = null;
+  let lastTopLevelUnitId: string | null = null;
 
   const flushGroup = () => {
     if (currentGroup.length >= 2) {
@@ -789,7 +809,7 @@ export function extractListAttachments(
       continue;
     }
 
-    const upper = line.replace(/[^A-ZÄÖÜ\s]/g, '').trim();
+    const upper = line.replace(/[^A-ZÄÖÜß\s]/g, '').trim();
     if (
       upper === 'CHARACTER' ||
       upper === 'CHARACTERS' ||
@@ -800,18 +820,23 @@ export function extractListAttachments(
       upper === 'ANGESCHLOSSENE TRANSPORTFAHRZEUGE' ||
       upper === 'OTHER DATASHEETS' ||
       upper === 'ANDERE DATENBLÄTTER' ||
+      upper === 'WEITERE DATENBLÄTTER' ||
       upper === 'EPIC HEROES' ||
+      upper === 'EPISCHE HELDEN' ||
       upper === 'ALLIED UNITS' ||
-      upper === 'FORTIFICATIONS'
+      upper === 'VERBÜNDETE EINHEITEN' ||
+      upper === 'FORTIFICATIONS' ||
+      upper === 'BEFESTIGUNGEN'
     ) {
       flushGroup();
       inGroup = false;
+      lastTopLevelUnitId = null;
       continue;
     }
 
     // Compact ListForge '+' format: "Commander Farsight + Crisis Sunforge Battlesuits (195 pts)"
-    if (line.includes(' + ') && /\(\d+\s*(?:pts?|points?|punkte)\)/i.test(line)) {
-      const stripped = line.replace(/\s*\(\d+\s*(?:pts?|points?|punkte)\).*$/i, '').trim();
+    if (line.includes(' + ') && /\([\d.,]+\s*(?:pts?|points?|punkte?)\)/i.test(line)) {
+      const stripped = line.replace(/\s*\([\d.,]+\s*(?:pts?|points?|punkte?)\).*$/i, '').trim();
       const parts = stripped.split(/\s+\+\s+/);
       if (parts.length >= 2) {
         const resolved = parts
@@ -834,7 +859,32 @@ export function extractListAttachments(
       continue;
     }
 
-    if (!inGroup) continue;
+    // NewRecruit explicit Leading bullet: "  • Leading: Tyrant Guard[2]"
+    const leadingMatch = line.match(/^[•◦▪▫\-*]?\s*(?:leading|führt\s+an)\s*:\s*(.+)$/i);
+    if (leadingMatch && lastTopLevelUnitId) {
+      const bgName = leadingMatch[1].replace(/\[\d+\]\s*$/, '').replace(/\(\d+[^)]*\)\s*$/, '').trim();
+      const bgDs = lookup.resolve(bgName, factionId);
+      if (bgDs && bgDs.id !== lastTopLevelUnitId) {
+        results.push({
+          list_id: listId,
+          bodyguard_id: bgDs.id,
+          leader_id: lastTopLevelUnitId,
+          role: 'leader',
+        });
+      }
+      continue;
+    }
+
+    if (!inGroup) {
+      if (!/^\s{2,}/.test(rawLine) && !/^[•◦▪▫\-*]\s/.test(line)) {
+        const mTop = line.match(unitLineRe);
+        if (mTop) {
+          const dsTop = lookup.resolve(mTop[2], factionId);
+          lastTopLevelUnitId = dsTop ? dsTop.id : null;
+        }
+      }
+      continue;
+    }
 
     const roleMatch = line.match(/(?:attached\s+as|angeschlossen\s+als)\s*:\s*(.+)/i);
     if (roleMatch && lastUnit) {
