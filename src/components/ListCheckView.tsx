@@ -9,6 +9,7 @@ import {
   Download,
   Minus,
   Plus,
+  Scale,
   Search,
   SlidersHorizontal,
   Trash2,
@@ -69,6 +70,7 @@ import { matchUnitSearch } from '../lib/unitSearch';
 import { countUnitBuffs, getUnitBuffChips } from '../engine/unitBuffs';
 import { ChartContainer } from './ChartContainer';
 import { CollapsibleSection } from './CollapsibleSection';
+import { ListComparePanel } from './ListComparePanel';
 import { UnitBuffModal } from './UnitBuffModal';
 
 export interface ImportParsedListPayload {
@@ -193,6 +195,15 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
   const [showPasteModal, setShowPasteModal] = useState(false);
   const [pasteText, setPasteText] = useState('');
   const [clipboardHint, setClipboardHint] = useState<string | null>(null);
+  const [analysisMode, setAnalysisMode] = useState<'overview' | 'compare'>('overview');
+  const [compareEventId, setCompareEventId] = usePersistedState<string>(
+    'listcheck.compareEventId.v1',
+    ''
+  );
+  const [compareListId, setCompareListId] = usePersistedState<string>(
+    'listcheck.compareListId.v1',
+    ''
+  );
 
   useEffect(() => {
     if (!showBenchmarkPicker) return;
@@ -567,6 +578,20 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
     window.setTimeout(() => {
       advisorSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }, 60);
+  };
+
+  const handleOpenCompare = (eventId?: string, listId?: string) => {
+    if (eventId) {
+      setCompareEventId(eventId);
+    } else if (!compareEventId) {
+      const fallbackEv = activeBenchmarkEventIds[0] || sourceEventId || benchmarkEventOptions[0]?.id || '';
+      if (fallbackEv) setCompareEventId(fallbackEv);
+    }
+    if (listId !== undefined) {
+      setCompareListId(listId);
+    }
+    setAnalysisMode('compare');
+    setMobileView('analysis');
   };
 
   const handleAddUnit = (ds: DatasheetFull, preferredSize?: number) => {
@@ -1009,6 +1034,24 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                   </span>
                 </button>
               )}
+
+            <button
+              type="button"
+              onClick={() =>
+                analysisMode === 'compare'
+                  ? setAnalysisMode('overview')
+                  : handleOpenCompare()
+              }
+              title="Deine Liste direkt 1:1 mit einer einzelnen Turnierliste (5 Säulen, Hammer & Anvil, Matchup) vergleichen"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
+                analysisMode === 'compare'
+                  ? 'bg-indigo-500/20 border-indigo-400 text-indigo-100 font-semibold'
+                  : 'bg-[#0A0F1A] border-indigo-500/40 text-indigo-200 hover:bg-indigo-500/15 hover:border-indigo-400'
+              }`}
+            >
+              <Scale className="w-3.5 h-3.5 text-indigo-300" />
+              <span>1:1 Listenvergleich</span>
+            </button>
 
             {activeBenchmarkEventIds.length > 0 && (
               <span className="text-[11px] font-mono text-[#7D8FA8] ml-auto">
@@ -1886,12 +1929,87 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
           </div>
         </div>
 
-        {/* RIGHT COLUMN (7 cols): Live Meta & Kill-Package Evaluation */}
+        {/* RIGHT COLUMN (7 cols): Live Meta & Kill-Package Evaluation OR 1:1 Comparison */}
         <div
           className={`${
             mobileView === 'analysis' ? 'block' : 'hidden xl:block'
           } xl:col-span-7 space-y-4`}
         >
+          {benchmarkEventOptions.length > 0 && (
+            <div className="flex items-center justify-between gap-2 bg-[#101826] border border-[#1E2B3E] rounded-xl p-1">
+              <div className="grid grid-cols-2 gap-1 w-full sm:w-auto sm:inline-grid">
+                <button
+                  type="button"
+                  onClick={() => setAnalysisMode('overview')}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                    analysisMode === 'overview'
+                      ? 'bg-amber-500 text-[#0A0F1A]'
+                      : 'text-[#94A3B8] hover:text-[#E6EDF5]'
+                  }`}
+                >
+                  Listen-Auswertung ({coveredPillarsCount}/5 Säulen)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleOpenCompare()}
+                  className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                    analysisMode === 'compare'
+                      ? 'bg-indigo-500 text-white'
+                      : 'text-indigo-200 hover:bg-indigo-500/15'
+                  }`}
+                >
+                  <Scale className="w-3.5 h-3.5" />
+                  <span>1:1 Listenvergleich</span>
+                </button>
+              </div>
+              {analysisMode === 'compare' && (
+                <span className="hidden sm:inline text-[11px] text-[#7D8FA8] pr-2">
+                  Deine Liste vs. Turnierliste
+                </span>
+              )}
+            </div>
+          )}
+
+          {analysisMode === 'compare' ? (
+            <ListComparePanel
+              myEvaluation={evaluation}
+              myEntries={entries}
+              myFactionName={factionName}
+              ptsLimit={ptsLimit}
+              allDatasheets={allDatasheets}
+              archetypes={archetypes}
+              factions={factions}
+              events={events}
+              participants={participants}
+              lists={lists}
+              listUnits={listUnits}
+              listAttachments={listAttachments}
+              abilityMode={abilityMode}
+              mods={mods}
+              ctx={ctx}
+              rules={rules}
+              phaseMode={phaseMode}
+              benchmarkOptions={benchmarkScopedInput}
+              selectedEventId={compareEventId}
+              onSelectEventId={setCompareEventId}
+              selectedListId={compareListId}
+              onSelectListId={setCompareListId}
+              onLoadIntoMyList={
+                onImportParsedList
+                  ? (facId, cmpEntries) => {
+                      onImportParsedList({
+                        factionId: facId,
+                        entries: cmpEntries,
+                        append: false,
+                      });
+                      setAnalysisMode('overview');
+                    }
+                  : undefined
+              }
+              onSelectUnit={onSelectUnit}
+            />
+          ) : (
+            <>
           {/* Tournament vs. Global Meta Comparison Banner (when 1+ tournaments selected) */}
           {benchmarkComparison.isCustomTournament && (
             <div className="bg-[#0F1A2C] border border-sky-500/35 rounded-xl p-3.5 sm:p-4 space-y-3 shadow-sm">
@@ -2556,6 +2674,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                           <th className="py-2 px-3 text-right">Ø Trade</th>
                           <th className="py-2 px-3 text-right">Passung</th>
                           <th className="py-2 px-3 text-right">Einschätzung</th>
+                          <th className="py-2 px-3 text-right">1:1</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#1A2434] text-xs">
@@ -2610,6 +2729,17 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                                     ? 'Ausgeglichen'
                                     : 'Schwierig'}
                                 </span>
+                              </td>
+                              <td className="py-2 px-3 text-right whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenCompare(m.eventId, m.listId)}
+                                  title="Diese Turnierliste direkt 1:1 mit deiner Liste vergleichen"
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-indigo-500/40 bg-indigo-500/10 text-indigo-200 hover:bg-indigo-500/25 hover:border-indigo-400 text-[11px] font-medium transition-colors cursor-pointer"
+                                >
+                                  <Scale className="w-3 h-3" />
+                                  <span>1:1</span>
+                                </button>
                               </td>
                             </tr>
                           ))}
@@ -2923,6 +3053,8 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
               </div>
             )}
           </div>
+            </>
+          )}
         </div>
       </div>
 

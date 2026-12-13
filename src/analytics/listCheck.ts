@@ -1793,6 +1793,150 @@ export function buildTournamentTemplates(
     });
 }
 
+export interface DirectListMatchupResult {
+  coveragePct: number;
+  weightedTradeRatio: number;
+  verdict: 'favorable' | 'even' | 'tough';
+  verdictLabel: string;
+  easiestTargetLabel: string;
+  easiestTradeRatio: number;
+  hardestTargetLabel: string;
+  hardestTradeRatio: number;
+  hardestKillable: boolean;
+}
+
+/**
+ * Reconstructs DraftListEntry[] from stored tournament list_units + list_attachments
+ * so any tournament list can be evaluated or compared 1:1 with the user's list.
+ */
+export function buildDraftEntriesFromTournamentList(
+  listId: string,
+  allDatasheets: DatasheetFull[],
+  listUnits: ListUnit[],
+  listAttachments: ListAttachment[]
+): DraftListEntry[] {
+  const dsMap = new Map(allDatasheets.map((d) => [d.id, d]));
+  const lus = listUnits.filter((lu) => lu.list_id === listId);
+  if (lus.length === 0) return [];
+
+  const rawUnits = lus
+    .map((lu) => ({
+      ds: dsMap.get(lu.datasheet_id),
+      lu,
+      used: false,
+    }))
+    .filter((x): x is { ds: DatasheetFull; lu: ListUnit; used: boolean } => Boolean(x.ds));
+
+  const atts = listAttachments.filter((att) => att.list_id === listId);
+  const entries: DraftListEntry[] = [];
+  let uidSeq = 1;
+
+  for (const att of atts) {
+    const bg = rawUnits.find((x) => !x.used && x.ds.id === att.bodyguard_id);
+    const ld = rawUnits.find((x) => !x.used && x.ds.id === att.leader_id);
+    if (bg && ld) {
+      bg.used = true;
+      ld.used = true;
+      const unitSize = inferClosestUnitSize(bg.ds, bg.lu.pts);
+      entries.push({
+        uid: `cmp-${listId}-${uidSeq++}`,
+        datasheetId: bg.ds.id,
+        unitSize,
+        quantity: 1,
+        leaderId: ld.ds.id,
+      });
+    }
+  }
+
+  const grouped = new Map<string, DraftListEntry>();
+  for (const item of rawUnits) {
+    if (item.used) continue;
+    const unitSize = inferClosestUnitSize(item.ds, item.lu.pts);
+    const key = `${item.ds.id}|${unitSize}`;
+    const prev = grouped.get(key);
+    if (prev) {
+      prev.quantity += 1;
+    } else {
+      const entry: DraftListEntry = {
+        uid: `cmp-${listId}-${uidSeq++}`,
+        datasheetId: item.ds.id,
+        unitSize,
+        quantity: 1,
+        leaderId: null,
+      };
+      grouped.set(key, entry);
+      entries.push(entry);
+    }
+  }
+
+  return entries;
+}
+
+/**
+ * Computes how well attackerEval cracks defenderEval's actual defensive unit composition.
+ */
+export function computeDirectListMatchup(
+  attackerEval: ListCheckEvaluation,
+  defenderEval: ListCheckEvaluation
+): DirectListMatchupResult | null {
+  if (attackerEval.unitRows.length === 0 || defenderEval.defenseBuckets.length === 0) {
+    return null;
+  }
+  const activeBuckets = defenderEval.defenseBuckets.filter((b) => b.ownPts > 0);
+  const totalDefPts = activeBuckets.reduce((s, b) => s + b.ownPts, 0);
+  if (totalDefPts <= 0) return null;
+
+  const rowByArch = new Map(attackerEval.archetypeOutputs.map((r) => [r.archetype.id, r]));
+
+  let weightedScore = 0;
+  let weightedTrade = 0;
+  let easiestTargetLabel = '';
+  let easiestTradeRatio = Number.POSITIVE_INFINITY;
+  let hardestTargetLabel = '';
+  let hardestTradeRatio = -1;
+  let hardestKillable = true;
+
+  for (const b of activeBuckets) {
+    const share = b.ownPts / totalDefPts;
+    const row = rowByArch.get(b.archetype.id);
+    const score = row ? computeArchetypeReadinessScore(row) : 0;
+    const trade = row && row.killableInOneTurn ? Math.min(4.0, row.killTradeRatio) : 4.0;
+    const shortLabel = b.archetype.label.replace(/\s*\([^)]*\)/g, '');
+
+    weightedScore += share * score;
+    weightedTrade += share * trade;
+
+    if (row && row.killableInOneTurn && row.killTradeRatio < easiestTradeRatio) {
+      easiestTradeRatio = row.killTradeRatio;
+      easiestTargetLabel = shortLabel;
+    }
+    const hardRank = row && row.killableInOneTurn ? row.killTradeRatio : 99;
+    if (hardRank > hardestTradeRatio) {
+      hardestTradeRatio = hardRank;
+      hardestTargetLabel = shortLabel;
+      hardestKillable = Boolean(row?.killableInOneTurn);
+    }
+  }
+
+  const coveragePct = weightedScore * 100;
+  const verdict: 'favorable' | 'even' | 'tough' =
+    coveragePct >= 75 ? 'favorable' : coveragePct >= 55 ? 'even' : 'tough';
+  const verdictLabel =
+    verdict === 'favorable' ? 'Passend' : verdict === 'even' ? 'Ausgeglichen' : 'Schwer';
+
+  return {
+    coveragePct,
+    weightedTradeRatio: weightedTrade,
+    verdict,
+    verdictLabel,
+    easiestTargetLabel: easiestTargetLabel || '—',
+    easiestTradeRatio: Number.isFinite(easiestTradeRatio) ? easiestTradeRatio : 0,
+    hardestTargetLabel: hardestTargetLabel || '—',
+    hardestTradeRatio: hardestKillable ? hardestTradeRatio : 0,
+    hardestKillable,
+  };
+}
+
 function inferClosestUnitSize(ds: DatasheetFull, recordedPts: number): number {
   const valid = [...ds.costs].filter((c) => c.pts > 0).sort((a, b) => a.models - b.models);
   if (valid.length === 0) return ds.costs[0]?.models ?? 1;
