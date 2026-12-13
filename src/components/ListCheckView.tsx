@@ -2380,7 +2380,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                       <div className="text-base font-bold font-mono tabular-nums text-[#E6EDF5]">
                         {p.metricValue}
                       </div>
-                      <div className="text-[11px] text-[#8C9DB5] leading-snug line-clamp-2">
+                      <div className="text-[11px] text-[#8C9DB5] leading-snug line-clamp-3">
                         {p.detail}
                       </div>
                       <div
@@ -2434,7 +2434,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
           >
 
             {entries.length > 0 ? (
-              <ChartContainer className="h-[340px] w-full">
+              <ChartContainer className="h-[430px] w-full">
                   <BarChart
                     data={chartData}
                     layout="vertical"
@@ -2451,7 +2451,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
                     <YAxis
                       type="category"
                       dataKey="name"
-                      width={215}
+                      width={235}
                       stroke="#CBD5E1"
                       tick={{ fontSize: 11 }}
                     />

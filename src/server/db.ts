@@ -533,14 +533,15 @@ function initSchema(db: Database.Database): void {
     }
   }
 
-  // 11th Edition: Dedicated T12 / W16 / 2+ archetype so Land Raiders & T12 Heavy Tanks aren't grouped into T11
+  // 11th Edition: Dedicated T12 Land Raider, T7 Custodes/DG, T8 Custodes Termi, and T9 War Dog / Armiger archetypes
   const archCount = (db.prepare(`SELECT COUNT(*) AS c FROM target_archetypes`).get() as { c: number }).c;
   if (archCount > 0) {
-    db.prepare(
+    const insArch = db.prepare(
       `INSERT OR IGNORE INTO target_archetypes
         (id, label, t, sv, inv, w, fnp, damage_reduction, models, keywords, pts_per_model, weight_manual)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
+    );
+    insArch.run(
       'landraider_t12',
       'T12 / W16 / 2+ Schwerer Panzer / Land Raider',
       12,
@@ -553,6 +554,48 @@ function initSchema(db: Database.Database): void {
       JSON.stringify(['Vehicle']),
       240.0,
       5
+    );
+    insArch.run(
+      'elite_t7',
+      'T7 / W5 / 2+ 4++ Custodes / Death Guard (3 Modelle)',
+      7,
+      2,
+      4,
+      5,
+      null,
+      0,
+      3,
+      JSON.stringify(['Infantry']),
+      80.0,
+      7
+    );
+    insArch.run(
+      'custodes_term_t8',
+      'T8 / W6 / 2+ 4++ Custodes Terminatoren (3 Modelle)',
+      8,
+      2,
+      4,
+      6,
+      null,
+      0,
+      3,
+      JSON.stringify(['Infantry']),
+      90.0,
+      5
+    );
+    insArch.run(
+      'wardog_t9',
+      'T9 / W14 / 3+ 5++ War Dog / Armiger (Knight Spam)',
+      9,
+      3,
+      5,
+      14,
+      null,
+      0,
+      1,
+      JSON.stringify(['Vehicle']),
+      140.0,
+      8
     );
   }
 }

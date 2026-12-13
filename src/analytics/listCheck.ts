@@ -275,6 +275,11 @@ function getOffensiveThreatHintForArch(archId: string): string {
     case 'gravis_t6':
     case 'bikes_t5':
       return 'Starker Meta-Fokus (~19 % Anti-T6/D3, v.a. NK)';
+    case 'elite_t7':
+    case 'custodes_term_t8':
+      return 'Extrem zäh gegen D2/S6 – erfordert S8+ / D3+ & High-AP';
+    case 'wardog_t9':
+      return 'Knight-Spam-Profil (T9/W14 5++) – erfordert S10+ / Melta & Volumen';
     case 'light_veh_t9':
     case 'tank_t10':
     case 'monster_t10':
@@ -1021,6 +1026,9 @@ export function evaluateArmyList(
   // Build 5-Pillar Diagnostics grounded in REAL Kill-Package trade ratios & active benchmark shares!
   const hordeRow = archetypeOutputs.find((r) => r.archetype.id === 'horde_t3');
   const teqRow = archetypeOutputs.find((r) => r.archetype.id === teqArch?.id);
+  const eliteT7Row = archetypeOutputs.find((r) => r.archetype.id === 'elite_t7');
+  const custodesTermT8Row = archetypeOutputs.find((r) => r.archetype.id === 'custodes_term_t8');
+  const wardogT9Row = archetypeOutputs.find((r) => r.archetype.id === 'wardog_t9');
   const t12Row = archetypeOutputs.find((r) => r.archetype.id === t12Arch?.id);
   const knightRow = archetypeOutputs.find((r) => r.archetype.id === 'superheavy_t12');
   const avgDur = totalPts > 0 ? totalDurabilityEhp / totalPts : 0;
@@ -1028,7 +1036,8 @@ export function evaluateArmyList(
   const formatPillarFromRow = (
     row: ListArchetypeOutputRow | undefined,
     fallbackName: string,
-    overrideRareShare?: number
+    overrideRareShare?: number,
+    comparisonSuffix?: string
   ): { status: 'covered' | 'tight' | 'missing'; statusLabel: string; metric: string; detail: string } => {
     if (!row || entries.length === 0) {
       return {
@@ -1043,6 +1052,7 @@ export function evaluateArmyList(
     const fieldNote = isCustomBenchmark
       ? ` Turnier-Anteil: ${sharePct} % (${Math.round(row.benchmarkListShare * 100)} % der Listen).`
       : '';
+    const suffix = comparisonSuffix ? ` [${comparisonSuffix}]` : '';
 
     if (isCustomBenchmark && (overrideRareShare ?? row.metaWeight) < 0.025) {
       return {
@@ -1062,7 +1072,7 @@ export function evaluateArmyList(
         status: 'missing',
         statusLabel: 'Lücke',
         metric: `Kein 1-Rd.-Kill (${done})`,
-        detail: `Selbst deine ganze Liste schafft in 1 Runde keinen vollen Kill gegen ${row.archetype.label}.${fieldNote}`,
+        detail: `Selbst deine ganze Liste schafft in 1 Runde keinen vollen Kill gegen ${row.archetype.label}.${fieldNote}${suffix}`,
       };
     }
     const status =
@@ -1087,45 +1097,90 @@ export function evaluateArmyList(
       metric: `${row.killPackagePts} Pkt (${row.killPackageSquads} Einh. · Trade ${row.killTradeRatio.toFixed(2)}:1)`,
       detail: `1 Kill (${row.targetTotalPts} Pkt Ziel) benötigt: ${pkgSummary}${
         row.killPackageItems.length > 3 ? ' + …' : ''
-      }.${fieldNote}`,
+      }.${fieldNote}${suffix}`,
     };
   };
 
-  const hordeCheck = formatPillarFromRow(hordeRow, 'T3 Horde');
-  const teqCheck = formatPillarFromRow(teqRow, 'T6 Elite Terminator');
-
-  // For Anti-Heavy / T12 pillar:
-  // In custom tournament mode, only evaluate against T12 profiles actually present in the tournament!
-  let t12CheckRow: ListArchetypeOutputRow | undefined;
-  let t12CombinedRareShare: number | undefined;
-  if (isCustomBenchmark && t12Row && knightRow) {
-    const lrW = t12Row.metaWeight;
-    const shW = knightRow.metaWeight;
-    if (lrW + shW < 0.025) {
-      t12CheckRow = lrW >= shW ? t12Row : knightRow;
-      t12CombinedRareShare = lrW + shW;
-    } else if (shW < 0.02) {
-      t12CheckRow = t12Row;
-    } else if (lrW < 0.02) {
-      t12CheckRow = knightRow;
-    } else {
-      t12CheckRow =
-        !t12Row.killableInOneTurn || (knightRow.killableInOneTurn && t12Row.killTradeRatio >= knightRow.killTradeRatio)
-          ? t12Row
-          : knightRow;
+  /**
+   * Picks the strictest bottleneck row among a group of related target profiles (e.g. T6/T7/T8 Elite
+   * or T9 War Dog / T12 Land Raider / T12 Knight), respecting tournament share in custom benchmark mode.
+   */
+  const pickPillarGroupBottleneck = (
+    candidates: Array<{ row: ListArchetypeOutputRow | undefined; shortTag: string }>
+  ): {
+    chosen: { row: ListArchetypeOutputRow; shortTag: string } | undefined;
+    combinedRareShare: number | undefined;
+    comparisonSummary: string;
+  } => {
+    const valid = candidates.filter(
+      (c): c is { row: ListArchetypeOutputRow; shortTag: string } => Boolean(c.row)
+    );
+    if (valid.length === 0) {
+      return { chosen: undefined, combinedRareShare: undefined, comparisonSummary: '' };
     }
-  } else {
-    t12CheckRow =
-      t12Row && knightRow
-        ? !t12Row.killableInOneTurn || (knightRow.killableInOneTurn && t12Row.killTradeRatio >= knightRow.killTradeRatio)
-          ? t12Row
-          : knightRow
-        : t12Row ?? knightRow;
-  }
+
+    const combinedShare = valid.reduce((s, c) => s + c.row.metaWeight, 0);
+    const activePool = isCustomBenchmark
+      ? valid.filter((c) => c.row.metaWeight >= 0.02)
+      : valid;
+
+    if (isCustomBenchmark && combinedShare < 0.025) {
+      const topByShare = [...valid].sort((a, b) => b.row.metaWeight - a.row.metaWeight)[0];
+      return {
+        chosen: topByShare,
+        combinedRareShare: combinedShare,
+        comparisonSummary: '',
+      };
+    }
+
+    const pool = activePool.length > 0 ? activePool : valid;
+    const rankRisk = (r: ListArchetypeOutputRow): number => {
+      if (!r.killableInOneTurn) return 1000;
+      const statusPenalty =
+        r.coverageStatus === 'gap' ? 100 : r.coverageStatus === 'solid' ? 10 : 0;
+      return statusPenalty + r.killTradeRatio;
+    };
+    const chosen = [...pool].sort((a, b) => rankRisk(b.row) - rankRisk(a.row))[0];
+    const comparisonSummary =
+      entries.length > 0 && valid.length > 1
+        ? valid
+            .map((c) =>
+              c.row.killableInOneTurn
+                ? `${c.shortTag}: ${c.row.killTradeRatio.toFixed(1)}:1`
+                : `${c.shortTag}: kein Kill`
+            )
+            .join(' · ')
+        : '';
+
+    return { chosen, combinedRareShare: undefined, comparisonSummary };
+  };
+
+  const hordeCheck = formatPillarFromRow(hordeRow, 'T3 Horde');
+
+  // Säule 3: Anti-Elite across T6 Terminators, T7 Custodes/Death Guard (W5 2+/4++), and T8 Custodes Termis (W6 2+/4++)
+  const eliteGroup = pickPillarGroupBottleneck([
+    { row: teqRow, shortTag: 'T6 Termi' },
+    { row: eliteT7Row, shortTag: 'T7 Cust./DG' },
+    { row: custodesTermT8Row, shortTag: 'T8 Cust. Termi' },
+  ]);
+  const teqCheck = formatPillarFromRow(
+    eliteGroup.chosen?.row,
+    'T6–T8 Elite (Termis / Custodes / Death Guard)',
+    eliteGroup.combinedRareShare,
+    eliteGroup.comparisonSummary
+  );
+
+  // Säule 4: Anti-Armor / Knights across T9 War Dog / Armiger (W14 3+/5++), T12 Land Raider, and T12 Super-Heavy Knight
+  const heavyGroup = pickPillarGroupBottleneck([
+    { row: wardogT9Row, shortTag: 'T9 War Dog' },
+    { row: t12Row, shortTag: 'T12 Land Raider' },
+    { row: knightRow, shortTag: 'T12 Knight' },
+  ]);
   const t12Check = formatPillarFromRow(
-    t12CheckRow,
-    'T12 Land Raider / Knight',
-    t12CombinedRareShare
+    heavyGroup.chosen?.row,
+    'T9 War Dog / T12 Panzer & Knights',
+    heavyGroup.combinedRareShare,
+    heavyGroup.comparisonSummary
   );
 
   const pillars: ListPillarCheck[] = [
@@ -1160,7 +1215,7 @@ export function evaluateArmyList(
     },
     {
       id: 'anti_teq',
-      title: 'Anti-Terminator (5× T6 / W3 / 2+ 4++)',
+      title: `Anti-Elite (${eliteGroup.chosen?.shortTag ?? 'T6–T8 Termi / Cust. / DG'})`,
       status: teqCheck.status,
       statusLabel: teqCheck.statusLabel,
       metricValue: teqCheck.metric,
@@ -1168,7 +1223,7 @@ export function evaluateArmyList(
     },
     {
       id: 'anti_t12',
-      title: `Anti-Heavy (${t12CheckRow?.archetype.id === 'superheavy_t12' ? 'Knight T12 W22' : 'Land Raider T12 W16 2+'})`,
+      title: `Anti-Armor / Knights (${heavyGroup.chosen?.shortTag ?? 'T9 War Dog / T12'})`,
       status: t12Check.status,
       statusLabel: t12Check.statusLabel,
       metricValue: t12Check.metric,

@@ -1011,7 +1011,7 @@ export const MetaView: React.FC<MetaViewProps> = ({
                 </div>
 
                 {meta.archetypeRows.length > 0 ? (
-                  <ChartContainer className="h-[340px] w-full">
+                  <ChartContainer className="h-[420px] w-full">
                   <BarChart
                     data={meta.archetypeRows.map((r) => ({
                       name: r.label.replace(/\s*\([^)]*\)/g, ''),

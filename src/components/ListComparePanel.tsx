@@ -878,9 +878,9 @@ export const ListComparePanel: React.FC<ListComparePanelProps> = ({
             </div>
           )}
 
-          {/* COLLAPSIBLE DETAIL 1: All 12 Target Archetypes 1:1 */}
+          {/* COLLAPSIBLE DETAIL 1: All Target Archetypes 1:1 */}
           <CollapsibleSection
-            title={`12 Ziel-Archetypen im 1:1 Vergleich`}
+            title={`${myEvaluation.archetypeOutputs.length} Ziel-Archetypen im 1:1 Vergleich`}
             subtitle="Benötigter Einsatz (Trade-Faktor) pro Zielprofil — niedriger ist effizienter"
             defaultOpen={false}
             noPadding
