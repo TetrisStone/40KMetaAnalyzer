@@ -14,6 +14,7 @@ import { RulesConfig } from '../engine/rules';
 import {
   ArmyList,
   DatasheetFull,
+  Detachment,
   Faction,
   ListAttachment,
   ListUnit,
@@ -43,6 +44,7 @@ interface ListComparePanelProps {
   allDatasheets: DatasheetFull[];
   archetypes: TargetArchetype[];
   factions: Faction[];
+  detachments: Detachment[];
   events: TournamentEvent[];
   participants: TournamentParticipant[];
   lists: ArmyList[];
@@ -105,6 +107,7 @@ export const ListComparePanel: React.FC<ListComparePanelProps> = ({
   allDatasheets,
   archetypes,
   factions,
+  detachments,
   events,
   participants,
   lists,
@@ -129,6 +132,11 @@ export const ListComparePanel: React.FC<ListComparePanelProps> = ({
   const factionNameMap = useMemo(
     () => new Map(factions.map((f) => [f.id, f.name])),
     [factions]
+  );
+
+  const detachmentNameMap = useMemo(
+    () => new Map(detachments.map((d) => [d.id, d.name])),
+    [detachments]
   );
 
   // Map listId -> count of parsed units to only offer usable lists
@@ -172,7 +180,15 @@ export const ListComparePanel: React.FC<ListComparePanelProps> = ({
     );
   }, [eventOptions, eventSearch]);
 
-  const effectiveEventId = selectedEventId || eventOptions[0]?.id || '';
+  // Always stay synced with the visible tournament dropdown (e.g. when typing in the tournament search box!)
+  const effectiveEventId = useMemo(() => {
+    if (filteredEventOptions.length === 0) return '';
+    if (selectedEventId && filteredEventOptions.some((e) => e.id === selectedEventId)) {
+      return selectedEventId;
+    }
+    return filteredEventOptions[0].id;
+  }, [filteredEventOptions, selectedEventId]);
+
   const selectedEvent = useMemo(
     () => eventOptions.find((e) => e.id === effectiveEventId) ?? null,
     [eventOptions, effectiveEventId]
@@ -199,12 +215,16 @@ export const ListComparePanel: React.FC<ListComparePanelProps> = ({
             : `${part.wins}-${part.losses}`
           : '—';
         const factionLabel = getEffectiveFaction(l.faction_id, l.sub_faction, factionNameMap).label;
+        const rawDet = (l.detachment_id || '').trim();
+        const resolvedDet =
+          detachmentNameMap.get(rawDet) ||
+          (rawDet && !/^\d+$/.test(rawDet) ? rawDet : '');
         return {
           list: l,
           listId: l.id,
           factionId: l.faction_id,
           factionLabel,
-          detachment: l.detachment_id || '',
+          detachment: resolvedDet,
           disposition: l.disposition || '',
           totalPts: l.total_pts || 0,
           placement,
@@ -218,7 +238,7 @@ export const ListComparePanel: React.FC<ListComparePanelProps> = ({
         if (pa !== pb) return pa - pb;
         return a.factionLabel.localeCompare(b.factionLabel, 'de');
       });
-  }, [effectiveEventId, lists, participants, unitCountByListId, factionNameMap]);
+  }, [effectiveEventId, lists, participants, unitCountByListId, factionNameMap, detachmentNameMap]);
 
   const filteredListOptions = useMemo(() => {
     const q = listFilter.trim().toLowerCase();

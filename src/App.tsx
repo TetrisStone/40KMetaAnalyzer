@@ -852,6 +852,7 @@ export default function App() {
                   activeFactionId={activeFactionId}
                   factionName={activeFactionName}
                   factions={data.factions}
+                  detachments={data.detachments}
                   nameAliases={data.nameAliases}
                   factionDatasheets={factionDatasheets}
                   allDatasheets={data.datasheets}

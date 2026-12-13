@@ -33,6 +33,7 @@ import { RulesConfig } from '../engine/rules';
 import {
   ArmyList,
   DatasheetFull,
+  Detachment,
   Faction,
   ListAttachment,
   ListUnit,
@@ -83,6 +84,7 @@ interface ListCheckViewProps {
   activeFactionId: string;
   factionName: string;
   factions: Faction[];
+  detachments: Detachment[];
   nameAliases: NameAlias[];
   factionDatasheets: DatasheetFull[];
   allDatasheets: DatasheetFull[];
@@ -114,6 +116,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
   activeFactionId,
   factionName,
   factions,
+  detachments,
   nameAliases,
   factionDatasheets,
   allDatasheets,
@@ -1979,6 +1982,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
               allDatasheets={allDatasheets}
               archetypes={archetypes}
               factions={factions}
+              detachments={detachments}
               events={events}
               participants={participants}
               lists={lists}
