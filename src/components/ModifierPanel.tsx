@@ -508,7 +508,7 @@ export const ModifierPanel: React.FC<ModifierPanelProps> = ({
                 ['heavy_eligible', '≤ 3" bewegt (Heavy +1 Hit)'],
                 ['charged', 'Charged (Lance +1 Wound)'],
                 ['target_in_cover', 'Deckung (−1 BS)'],
-                ['target_stealth', 'Stealth (−1 BS)'],
+                ['target_stealth', 'Stealth (−1 BS, gg. Ignores Cover immun)'],
                 ['plunging_fire', 'Plunging Fire (+1 BS)'],
                 ['indirect_spotted', 'Indirect Spotter (4+)'],
                 ['target_inv_active', 'Bedingter Invul aktiv (z. B. Shadowfield)'],

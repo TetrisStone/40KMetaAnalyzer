@@ -80,7 +80,7 @@ export interface CombatContext {
   charged: boolean;
   /** Cover in 11th Ed gives -1 BS (not save!) */
   target_in_cover: boolean;
-  /** Stealth gives Cover (-1 BS, does not stack with Cover) */
+  /** Stealth gives Cover (-1 BS, does not stack with Cover; since Dec 2026 immune to Ignores Cover) */
   target_stealth: boolean;
   /** Plunging Fire: +1 BS */
   plunging_fire: boolean;
@@ -296,10 +296,11 @@ export function computeHitProbs(
 
   // BS/WS characteristic modifiers (negative worsens BS -> higher needed roll)
   const bsModList = [...mods.bs_mods];
+  // Dec 2026 Core Rules: Ignores Cover has no effect against a target with Stealth
+  // (Stealth grants Benefit of Cover and does not stack with terrain cover: max -1 BS).
   const hasCoverPenalty =
     !weapon.melee &&
-    !ignoresCover &&
-    (ctx.target_in_cover || ctx.target_stealth || isIndirect);
+    (ctx.target_stealth || (!ignoresCover && (ctx.target_in_cover || isIndirect)));
   if (hasCoverPenalty) {
     bsModList.push(-1);
   }

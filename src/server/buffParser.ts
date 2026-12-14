@@ -1245,13 +1245,17 @@ function extractMechanics(
     addBullet(rollM ? `Fight on Death (${rollM[1]})` : 'Fight on Death', 'offense', 2);
   }
 
-  // Mortal wounds
+  // Mortal wounds (ignore purely self-inflicted hazard drawbacks like "on a 1, that unit suffers D3 mortal wounds")
   if (/\bmortal\s+wounds?\b/i.test(txt)) {
     const mwDice = txt.match(/(\d+|D3|D6)\s+mortal\s+wounds?/i);
+    const isSelfHazardOnly =
+      /\bon\s+a\s+1[^.\n]{0,40}(?:that|this|your)\s+(?:unit|model)\s+suffers?\s+(?:\d+|D3|D6)\s+mortal\s+wounds?/i.test(
+        txt
+      ) && !/\benemy\s+unit\s+suffers?\b|\binflicts?\s+(?:\d+|D3|D6)\s+mortal\s+wounds?/i.test(txt);
     if (/\bfeel\s+no\s+pain\b[^.\n]{0,25}mortal/i.test(txt)) {
       const fnpM = txt.match(/(\d\+)\s*(?:feel\s+no\s+pain|fnp)/i);
       addBullet(fnpM ? `${fnpM[1]} Feel No Pain gegen Mortal Wounds` : 'Feel No Pain gegen Mortal Wounds', 'defense', 2);
-    } else {
+    } else if (!isSelfHazardOnly) {
       addBullet(mwDice ? `Mortal Wounds (${mwDice[1].toUpperCase()})` : 'Mortal Wounds verursachen', 'offense', 2);
     }
   }
@@ -1340,7 +1344,7 @@ function extractMechanics(
     const dist = txt.match(/up\s+to\s+(\d+)"/i);
     addBullet(dist ? `Pile-in / Konsolidierung bis ${dist[1]}"` : 'Erweiterte Pile-in / Konsolidierung', 'mobility', 2);
   }
-  if (/\bmove\s+(?:horizontally\s+)?through\s+(?:models|terrain)/i.test(txt)) {
+  if (/\bmove\s+(?:horizontally\s+)?(?:through|over)\s+(?:enemy\s+|friendly\s+|other\s+)?(?:models|sections\s+of\s+terrain|terrain)/i.test(txt)) {
     addBullet('Durch Modelle / Gelände bewegen', 'mobility', 2);
   }
   if (/\bre-?roll\s+(?:a\s+)?charge\s+roll/i.test(txt)) {

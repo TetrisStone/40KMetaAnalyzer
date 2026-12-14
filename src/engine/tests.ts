@@ -809,5 +809,42 @@ export function runMandatoryEngineTests(
     });
   }
 
+  // T22: Dec 2026 Core Rules — Ignores Cover negates terrain cover, but NOT Stealth; Stealth + Cover still max -1 BS
+  {
+    const icWeapon: WeaponProfile = {
+      ...bolter,
+      kws: [{ kw: 'Ignores Cover' }],
+    };
+    const hTerrain = computeHitProbs(
+      icWeapon,
+      EMPTY_MODS,
+      { ...DEFAULT_CTX, target_in_cover: true },
+      rules
+    );
+    const hStealth = computeHitProbs(
+      icWeapon,
+      EMPTY_MODS,
+      { ...DEFAULT_CTX, target_stealth: true },
+      rules
+    );
+    const hBoth = computeHitProbs(
+      bolter,
+      EMPTY_MODS,
+      { ...DEFAULT_CTX, target_in_cover: true, target_stealth: true },
+      rules
+    );
+    const pass =
+      hTerrain.effectiveSkill === 3 &&
+      hStealth.effectiveSkill === 4 &&
+      hBoth.effectiveSkill === 4;
+    results.push({
+      id: 'T22',
+      name: 'Dez-2026 Core Rule: Ignores Cover vs. Deckung (BS 3+) & Stealth (BS 4+, kein Stack)',
+      expected: 'Deckung BS 3+ · Stealth BS 4+ · Beides BS 4+',
+      actual: `Deckung BS ${hTerrain.effectiveSkill}+ · Stealth BS ${hStealth.effectiveSkill}+ · Beides BS ${hBoth.effectiveSkill}+`,
+      passed: pass,
+    });
+  }
+
   return results;
 }
