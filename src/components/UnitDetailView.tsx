@@ -19,6 +19,7 @@ import {
   BookmarkPlus,
   Check,
   Minus,
+  Pencil,
   Plus,
   RotateCcw,
   Save,
@@ -74,6 +75,7 @@ interface UnitDetailViewProps {
   onSelectUnit: (datasheetId: string, unitSize?: number) => void;
   onBackToRanking: () => void;
   onOpenBuffFinder?: (datasheetId: string) => void;
+  onEditDatasheet?: (datasheetId: string) => void;
   onRefresh: () => Promise<void> | void;
   isStaticMode?: boolean;
   onAddToList?: (payload: AddToListPayload) => void;
@@ -97,6 +99,7 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
   onSelectUnit,
   onBackToRanking,
   onOpenBuffFinder,
+  onEditDatasheet,
   onRefresh,
   isStaticMode = false,
   onAddToList,
@@ -768,6 +771,15 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-lg font-bold text-[#E6EDF5]">{datasheet.name}</h2>
+                {datasheet.hasManualOverride && (
+                  <span
+                    title={datasheet.manualOverride?.note || 'Diese Einheit enthält manuell angepasste Werte.'}
+                    className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/45 text-amber-200 font-medium"
+                  >
+                    <Pencil className="w-3 h-3" />
+                    Manuell angepasst
+                  </span>
+                )}
                 {attachedLeaderDs && (
                   <span className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded bg-violet-500/20 border border-violet-400/50 text-violet-200 font-medium">
                     <Users className="w-3.5 h-3.5" />+ {attachedLeaderDs.name}
@@ -797,6 +809,20 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {onEditDatasheet && (
+              <button
+                type="button"
+                onClick={() => onEditDatasheet(datasheet.id)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
+                  datasheet.hasManualOverride
+                    ? 'text-amber-200 bg-amber-500/15 border-amber-500/50 hover:bg-amber-500/25'
+                    : 'text-[#CBD5E1] bg-[#0B111B] border-[#253347] hover:border-amber-500/50 hover:text-amber-200'
+                }`}
+              >
+                <Pencil className="w-3.5 h-3.5 text-amber-400" />
+                <span>Werte bearbeiten</span>
+              </button>
+            )}
             {onOpenBuffFinder && (
               <button
                 type="button"

@@ -9,6 +9,7 @@ import {
   DatasheetCost,
   DatasheetFull,
   DatasheetModel,
+  DatasheetOverride,
   DatasheetWeapon,
   DefenseOverride,
   Detachment,
@@ -29,6 +30,7 @@ import {
 } from '../types/domain';
 import { ForceDisposition } from '../engine/rules';
 import { sanitizeArmyListText } from '../analytics/tournamentLists';
+import { applyDatasheetOverride, sanitizeDatasheetOverride } from '../lib/datasheetOverride';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 export const RAW_WAHA_DIR = path.resolve(DATA_DIR, 'raw', 'wahapedia');
@@ -286,6 +288,12 @@ function initSchema(db: Database.Database): void {
       wound_mod INTEGER NOT NULL DEFAULT 0,
       hit_mod INTEGER NOT NULL DEFAULT 0,
       note TEXT NOT NULL DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS datasheet_overrides (
+      datasheet_id TEXT PRIMARY KEY,
+      override_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS name_aliases (
@@ -1254,9 +1262,26 @@ export function getBootstrapPayload(requestedSnapshot?: string): BootstrapPayloa
     variantsByDs.set(v.datasheet_id, arr);
   }
 
+  const dsOverrideRows = db
+    .prepare(`SELECT datasheet_id, override_json, updated_at FROM datasheet_overrides`)
+    .all() as Array<{ datasheet_id: string; override_json: string; updated_at: string }>;
+  const dsOverrideMap = new Map<string, DatasheetOverride>();
+  for (const row of dsOverrideRows) {
+    try {
+      const parsed = sanitizeDatasheetOverride({
+        ...JSON.parse(row.override_json),
+        datasheet_id: row.datasheet_id,
+        updated_at: row.updated_at,
+      });
+      if (parsed) dsOverrideMap.set(row.datasheet_id, parsed);
+    } catch {
+      // Ignore malformed override JSON
+    }
+  }
+
   const datasheets: DatasheetFull[] = dsRows.map((d) => {
     const abs = absByDs.get(d.id) ?? [];
-    return {
+    const base: DatasheetFull = {
       ...d,
       faction_name: factionNameMap.get(d.faction_id) ?? d.faction_id,
       models: modelsByDs.get(d.id) ?? [],
@@ -1273,7 +1298,11 @@ export function getBootstrapPayload(requestedSnapshot?: string): BootstrapPayloa
       defenseOverride: defOverrideMap.get(d.id) ?? null,
       inferredFnp: inferFnpFromAbilities(abs),
       inferredDr: inferDrFromAbilities(abs),
+      hasManualOverride: false,
+      manualOverride: null,
     };
+    const manualOv = dsOverrideMap.get(d.id);
+    return manualOv ? applyDatasheetOverride(base, manualOv) : base;
   });
 
   const archetypesRaw = db
@@ -1528,4 +1557,19 @@ export function getAllSanitizedListTexts(): Record<string, string> {
   }
   return result;
 }
+
+export function saveDatasheetOverride(ov: DatasheetOverride): void {
+  const db = getDb();
+  const updatedAt = ov.updated_at || new Date().toISOString();
+  db.prepare(
+    `INSERT OR REPLACE INTO datasheet_overrides (datasheet_id, override_json, updated_at)
+     VALUES (?, ?, ?)`
+  ).run(ov.datasheet_id, JSON.stringify({ ...ov, updated_at: updatedAt }), updatedAt);
+}
+
+export function deleteDatasheetOverride(datasheetId: string): void {
+  const db = getDb();
+  db.prepare(`DELETE FROM datasheet_overrides WHERE datasheet_id = ?`).run(datasheetId);
+}
+
 

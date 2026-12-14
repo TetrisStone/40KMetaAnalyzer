@@ -32,9 +32,25 @@
 
   button:focus-visible,
   select:focus-visible,
-  input:focus-visible {
+  input:focus-visible,
+  textarea:focus-visible {
     outline: 2px solid rgba(245, 158, 11, 0.55);
     outline-offset: 1px;
+  }
+
+  dialog:modal {
+    overscroll-behavior: contain;
+  }
+
+  dialog::backdrop {
+    background: rgba(3, 7, 15, 0.76);
+    backdrop-filter: blur(3px);
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
+
+  dialog.datasheet-editor-dialog[open] {
+    display: flex;
   }
 }
 

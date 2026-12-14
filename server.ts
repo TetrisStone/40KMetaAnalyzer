@@ -6,12 +6,15 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import {
   clearAllDemoData,
+  deleteDatasheetOverride,
   getBootstrapPayload,
   getDb,
   getSanitizedListText,
   RAW_HERALD_DIR,
   RAW_WAHA_DIR,
+  saveDatasheetOverride,
 } from './src/server/db';
+import { sanitizeDatasheetOverride } from './src/lib/datasheetOverride';
 import { seedIfEmpty } from './src/server/seedData';
 import {
   cancelHeraldSync,
@@ -343,6 +346,65 @@ async function startServer() {
       res.json({ ok: true });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Defense-Override fehlgeschlagen.' });
+    }
+  });
+
+  app.post('/api/overrides/datasheet', (req, res) => {
+    try {
+      const clean = sanitizeDatasheetOverride({
+        ...(req.body ?? {}),
+        updated_at: new Date().toISOString(),
+      });
+      if (!clean) {
+        res.status(400).json({ error: 'Ungültige Datasheet-Override-Daten (datasheet_id fehlt).' });
+        return;
+      }
+      saveDatasheetOverride(clean);
+      res.json({ ok: true, override: clean });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Datasheet-Override konnte nicht gespeichert werden.',
+      });
+    }
+  });
+
+  app.post('/api/overrides/datasheet/import', (req, res) => {
+    try {
+      const raw = req.body?.overrides ?? req.body;
+      const items = Array.isArray(raw)
+        ? raw
+        : raw && typeof raw === 'object'
+        ? Object.values(raw as Record<string, unknown>)
+        : [];
+      let imported = 0;
+      for (const item of items) {
+        const clean = sanitizeDatasheetOverride(item);
+        if (clean) {
+          saveDatasheetOverride(clean);
+          imported += 1;
+        }
+      }
+      res.json({ ok: true, imported });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Import der manuellen Overrides fehlgeschlagen.',
+      });
+    }
+  });
+
+  app.delete('/api/overrides/datasheet/:datasheetId', (req, res) => {
+    try {
+      const dsId = String(req.params.datasheetId || '').trim();
+      if (!dsId) {
+        res.status(400).json({ error: 'datasheetId fehlt.' });
+        return;
+      }
+      deleteDatasheetOverride(dsId);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Datasheet-Override konnte nicht zurückgesetzt werden.',
+      });
     }
   });
 

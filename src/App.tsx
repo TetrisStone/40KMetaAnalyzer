@@ -20,7 +20,7 @@ import {
 import { CombatContext, DEFAULT_CTX, EMPTY_MODS, Modifiers, WeaponProfile } from './engine/crunch';
 import { DEFAULT_11TH_RULES, RulesConfig } from './engine/rules';
 import { UnitBuffs } from './engine/unitBuffs';
-import { BootstrapPayload, DatasheetFull } from './types/domain';
+import { BootstrapPayload, DatasheetFull, DatasheetOverride } from './types/domain';
 import {
   DEFAULT_RANKING_VIEW_STATE,
   RankingView,
@@ -34,10 +34,17 @@ import { MispricingView } from './components/MispricingView';
 import { ImportParsedListPayload, ListCheckView } from './components/ListCheckView';
 import { DataCareView } from './components/DataCareView';
 import { SourcesView } from './components/SourcesView';
+import { DatasheetEditorModal } from './components/DatasheetEditorModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { getActiveModifierChips } from './components/ModifierPanel';
-import { applyLocalOverrides, saveLocalManualWeights } from './lib/offlineStore';
+import {
+  applyLocalOverrides,
+  deleteLocalDatasheetOverride,
+  importLocalDatasheetOverrides,
+  saveLocalDatasheetOverride,
+  saveLocalManualWeights,
+} from './lib/offlineStore';
 import { buildFactionMarkdownReport } from './lib/geminiExport';
 import { DraftListEntry } from './analytics/listCheck';
 import {
@@ -391,6 +398,86 @@ export default function App() {
     setSelectedUnitVariantLabel(initialVariantLabel);
     setSelectedUnitLeaderId(initialLeaderId ?? null);
     setActiveTab('unit');
+  };
+
+  const [editingDatasheetId, setEditingDatasheetId] = useState<string | null>(null);
+
+  const editingDatasheet = useMemo(() => {
+    if (!data || !editingDatasheetId) return null;
+    return data.datasheets.find((d) => d.id === editingDatasheetId) ?? null;
+  }, [data, editingDatasheetId]);
+
+  const handleSaveDatasheetOverride = async (ov: DatasheetOverride) => {
+    if (!isStaticMode) {
+      try {
+        const resp = await fetch('/api/overrides/datasheet', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(ov),
+        });
+        if (resp.ok) {
+          await loadBootstrap(selectedSnapshot);
+          return;
+        }
+        const errData = await resp.json().catch(() => ({}));
+        throw new Error(errData.error || 'Speichern fehlgeschlagen.');
+      } catch (err) {
+        // Only fall back to localStorage on network/offline failure
+        if (err instanceof TypeError) {
+          saveLocalDatasheetOverride(ov);
+          await loadBootstrap(selectedSnapshot);
+          return;
+        }
+        throw err;
+      }
+    }
+    saveLocalDatasheetOverride(ov);
+    await loadBootstrap(selectedSnapshot);
+  };
+
+  const handleResetDatasheetOverride = async (datasheetId: string) => {
+    if (!isStaticMode) {
+      try {
+        const resp = await fetch(`/api/overrides/datasheet/${encodeURIComponent(datasheetId)}`, {
+          method: 'DELETE',
+        });
+        if (resp.ok) {
+          deleteLocalDatasheetOverride(datasheetId);
+          await loadBootstrap(selectedSnapshot);
+          return;
+        }
+        const errData = await resp.json().catch(() => ({}));
+        throw new Error(errData.error || 'Zurücksetzen fehlgeschlagen.');
+      } catch (err) {
+        if (err instanceof TypeError) {
+          deleteLocalDatasheetOverride(datasheetId);
+          await loadBootstrap(selectedSnapshot);
+          return;
+        }
+        throw err;
+      }
+    }
+    deleteLocalDatasheetOverride(datasheetId);
+    await loadBootstrap(selectedSnapshot);
+  };
+
+  const handleImportDatasheetOverrides = async (raw: unknown): Promise<number> => {
+    if (!isStaticMode) {
+      const resp = await fetch('/api/overrides/datasheet/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ overrides: raw }),
+      });
+      const resData = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(resData.error || 'Import fehlgeschlagen.');
+      }
+      await loadBootstrap(selectedSnapshot);
+      return Number(resData.imported) || 0;
+    }
+    const count = importLocalDatasheetOverrides(raw);
+    await loadBootstrap(selectedSnapshot);
+    return count;
   };
 
   const handleSaveManualWeights = async (weights: Record<string, number>) => {
@@ -772,6 +859,7 @@ export default function App() {
                     setBuffFinderUnitId(id);
                     setActiveTab('bufffinder');
                   }}
+                  onEditDatasheet={(id) => setEditingDatasheetId(id)}
                   onRefresh={() => loadBootstrap(selectedSnapshot)}
                   isStaticMode={isStaticMode}
                 />
@@ -889,8 +977,11 @@ export default function App() {
                   heraldConfigured={data.metaStatus.heraldConfigured}
                   rules={rules}
                   onChangeRules={setRules}
-                  onRefresh={() => loadBootstrap()}
+                  onRefresh={() => loadBootstrap(selectedSnapshot)}
                   isStaticMode={isStaticMode}
+                  onEditDatasheet={(id) => setEditingDatasheetId(id)}
+                  onResetDatasheetOverride={handleResetDatasheetOverride}
+                  onImportDatasheetOverrides={handleImportDatasheetOverrides}
                 />
               )}
 
@@ -972,6 +1063,15 @@ export default function App() {
           </button>
         </div>
       )}
+
+      <DatasheetEditorModal
+        open={Boolean(editingDatasheet)}
+        datasheet={editingDatasheet}
+        isStaticMode={isStaticMode}
+        onClose={() => setEditingDatasheetId(null)}
+        onSave={handleSaveDatasheetOverride}
+        onReset={handleResetDatasheetOverride}
+      />
 
       <OfflineIndicator />
     </div>

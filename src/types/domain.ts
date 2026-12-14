@@ -187,6 +187,63 @@ export interface DefenseOverride {
   note: string;
 }
 
+export interface DatasheetModelOverride {
+  line: string;
+  model: string;
+  m: number;
+  t: number;
+  sv: number;
+  inv: number | null;
+  inv_ranged: number | null;
+  inv_melee: number | null;
+  inv_conditional: boolean;
+  w: number;
+  ld: number;
+  oc: number;
+  base_size?: string;
+}
+
+export interface DatasheetCostOverride {
+  models: number;
+  pts: number;
+  description?: string;
+}
+
+export interface DatasheetWeaponOverride {
+  line: string;
+  line_in_wargear: string;
+  name: string;
+  melee: boolean;
+  range_in: number;
+  bs_ws: number | null;
+  s: number;
+  ap: number;
+  a_raw: string;
+  d_raw: string;
+  keywords: WeaponKeyword[];
+}
+
+export interface DatasheetAbilityOverride {
+  line: string;
+  model?: string;
+  name: string;
+  type: string;
+  parameter?: string;
+  effect: AbilityEffect | null;
+}
+
+export interface DatasheetOverride {
+  datasheet_id: string;
+  models?: DatasheetModelOverride[];
+  costs?: DatasheetCostOverride[];
+  wargearCosts?: DatasheetWargearCost[];
+  weapons?: DatasheetWeaponOverride[];
+  abilities?: DatasheetAbilityOverride[];
+  keywords?: string[];
+  note?: string;
+  updated_at: string;
+}
+
 export interface DatasheetFull {
   snapshot: string;
   id: string;
@@ -210,6 +267,8 @@ export interface DatasheetFull {
   defenseOverride: DefenseOverride | null;
   inferredFnp: number | null;
   inferredDr: number;
+  hasManualOverride?: boolean;
+  manualOverride?: DatasheetOverride | null;
 }
 
 export interface Detachment {
