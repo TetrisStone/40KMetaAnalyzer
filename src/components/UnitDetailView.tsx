@@ -48,6 +48,7 @@ import {
   getDatasheetBasePts,
   getDatasheetSubFaction,
   getLeaderUnitBuffBadges,
+  getNonWeaponWargearCosts,
   resolveUnitLoadout,
   WeaponModeFilter,
 } from '../analytics/mathhammer';
@@ -202,6 +203,22 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
     [orderedWeapons]
   );
 
+  const nonWeaponWargear = useMemo(() => getNonWeaponWargearCosts(datasheet), [datasheet]);
+  const [extraWargearCounts, setExtraWargearCounts] = useState<Record<string, number>>({});
+
+  useEffect(() => {
+    setExtraWargearCounts({});
+  }, [datasheet.id, resolvedLoadout.unitSize]);
+
+  const nonWeaponWargearPts = useMemo(
+    () =>
+      nonWeaponWargear.reduce(
+        (sum, wc) => sum + Math.max(0, extraWargearCounts[wc.name] ?? 0) * wc.pts,
+        0
+      ),
+    [nonWeaponWargear, extraWargearCounts]
+  );
+
   const liveWargearExtraPts = useMemo(() => {
     // Combine edited weapons with untouched weapons from the other mode so total unit points stay accurate
     const fullResolved = resolveUnitLoadout(datasheet, 'both', resolvedLoadout.unitSize);
@@ -212,8 +229,8 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
     for (const w of orderedWeapons) {
       if (w.id) mergedById.set(w.id, w);
     }
-    return computeWargearExtraPts(datasheet, Array.from(mergedById.values()));
-  }, [datasheet, resolvedLoadout.unitSize, orderedWeapons]);
+    return computeWargearExtraPts(datasheet, Array.from(mergedById.values()), extraWargearCounts);
+  }, [datasheet, resolvedLoadout.unitSize, orderedWeapons, extraWargearCounts]);
 
   const dsById = useMemo(
     () => new Map(allDatasheets.map((d) => [d.id, d])),
@@ -340,6 +357,11 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
     [leaderCombatAbilities, enabledAbilityKeys]
   );
 
+  const activeExtraWounds = useMemo(
+    () => activeUnitEffects.reduce((sum, e) => sum + (e.defExtraWounds ?? 0), 0),
+    [activeUnitEffects]
+  );
+
   const liveUnitPts = resolvedLoadout.basePts + liveWargearExtraPts;
   const attachedLeaderPts = attachedLeaderDs
     ? leaderResolvedLoadout?.pts ?? getDatasheetBasePts(attachedLeaderDs, 1)
@@ -347,11 +369,35 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
   const combinedTotalPts = liveUnitPts + attachedLeaderPts;
 
   const hasWeaponEdits = useMemo(() => {
+    if (nonWeaponWargearPts > 0) return true;
     if (orderedWeapons.length !== defaultWeaponList.length) return false;
     return orderedWeapons.some(
       (w, idx) => w.id !== defaultWeaponList[idx]?.id || w.count !== defaultWeaponList[idx]?.count
     );
-  }, [orderedWeapons, defaultWeaponList]);
+  }, [orderedWeapons, defaultWeaponList, nonWeaponWargearPts]);
+
+  const updateExtraWargearCount = (wargearName: string, nextCount: number) => {
+    const maxAllowed = Math.max(resolvedLoadout.unitSize, 1);
+    const safeVal = Number.isFinite(nextCount)
+      ? Math.max(0, Math.min(maxAllowed, Math.round(nextCount)))
+      : 0;
+    setExtraWargearCounts((prev) => ({ ...prev, [wargearName]: safeVal }));
+
+    // Automatically toggle matching Wargear combat ability (e.g. Storm Shield +1 W / 4++, Praesidium Shield -1 D)
+    const targetLow = wargearName.toLowerCase();
+    const matchingAbs = unitCombatAbilities.filter((a) => a.name.toLowerCase() === targetLow);
+    if (matchingAbs.length > 0) {
+      setEnabledAbilityKeys((prev) => {
+        const next = new Set(prev);
+        for (const ab of matchingAbs) {
+          const key = getAbilityKey(ab);
+          if (safeVal > 0) next.add(key);
+          else next.delete(key);
+        }
+        return next;
+      });
+    }
+  };
 
   const activeTarget: TargetProfile = useMemo(() => {
     if (targetType === 'datasheet') {
@@ -633,6 +679,8 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
         parsedPts > 0 &&
         parsedPts !== combinedTotalPts
           ? Math.round(parsedPts)
+          : nonWeaponWargearPts > 0
+          ? liveUnitPts
           : null;
 
       let savedOnServer = false;
@@ -910,7 +958,13 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
               ['T', `${model.t}`, undefined],
               ['Sv', `${model.sv}+`, undefined],
               ['Inv', formatInvShort(model) ?? '—', formatInvTooltip(model)],
-              ['W', `${model.w}`, undefined],
+              [
+                'W',
+                activeExtraWounds > 0 ? `${model.w + activeExtraWounds} (+${activeExtraWounds})` : `${model.w}`,
+                activeExtraWounds > 0
+                  ? `Basis ${model.w} W + ${activeExtraWounds} W durch aktive Ability/Sonderausrüstung`
+                  : undefined,
+              ],
               ['Ld', `${model.ld}+`, undefined],
               ['OC', `${model.oc}`, undefined],
               [
@@ -1345,6 +1399,10 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
                       type="button"
                       onClick={() => {
                         setOrderedWeapons(defaultWeaponList);
+                        setExtraWargearCounts({});
+                        setEnabledAbilityKeys(
+                          buildDefaultAbilitySet(datasheet, attachedLeaderDs, initialAbilityMode)
+                        );
                         setActiveVariantBanner('');
                       }}
                       className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] text-[#CBD5E1] hover:text-white bg-[#0B111B] border border-[#253347] rounded cursor-pointer"
@@ -1546,6 +1604,101 @@ export const UnitDetailView: React.FC<UnitDetailViewProps> = ({
                     </div>
                   );
                 })}
+              </div>
+            )}
+
+            {nonWeaponWargear.length > 0 && (
+              <div className="pt-2 space-y-2">
+                <div className="text-[11px] font-semibold text-amber-300/90">
+                  Optionale Sonderausrüstung (Nicht-Waffen · max. {resolvedLoadout.unitSize} Mod.)
+                </div>
+                <div className="divide-y divide-[#1A2434] border border-amber-500/30 rounded-md overflow-hidden">
+                  {nonWeaponWargear.map((wc) => {
+                    const count = extraWargearCounts[wc.name] ?? 0;
+                    const isInactive = count === 0;
+                    const matchedAb = datasheet.abilities.find(
+                      (a) => a.name.toLowerCase() === wc.name.toLowerCase()
+                    );
+                    const totalUpgradePts = count * wc.pts;
+                    return (
+                      <div
+                        key={wc.name}
+                        className={`p-2.5 flex items-center justify-between gap-2 transition-colors ${
+                          isInactive ? 'bg-[#0B111B] opacity-80 hover:opacity-100' : 'bg-amber-500/10'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                            <span className="text-xs font-medium text-[#E6EDF5] truncate">
+                              {wc.name}
+                            </span>
+                            <span className="text-[10px] font-mono text-amber-300 bg-amber-500/15 border border-amber-500/30 rounded px-1.5 py-0.2 shrink-0">
+                              +{wc.pts} Pkt / Stk
+                            </span>
+                            {totalUpgradePts > 0 && (
+                              <span className="text-[10px] font-mono text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 rounded px-1.5 py-0.2 shrink-0">
+                                +{totalUpgradePts} Pkt gesamt
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] font-mono text-[#8C9DB5] mt-0.5">
+                            {matchedAb?.effect
+                              ? `${matchedAb.effect.summary} · schaltet Ability automatisch ein`
+                              : 'Ausrüstungs-Upgrade (Punktkosten werden direkt einberechnet)'}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          {resolvedLoadout.unitSize > 1 && count < resolvedLoadout.unitSize && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateExtraWargearCount(wc.name, resolvedLoadout.unitSize)
+                              }
+                              className="px-1.5 py-1 text-[10px] font-mono text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 rounded cursor-pointer whitespace-nowrap"
+                              title={`Alle ${resolvedLoadout.unitSize} Modelle ausrüsten`}
+                            >
+                              Alle ({resolvedLoadout.unitSize})
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => updateExtraWargearCount(wc.name, count - 1)}
+                            disabled={count <= 0}
+                            className="p-1 text-[#8C9DB5] hover:text-[#E6EDF5] bg-[#0B111B] border border-[#253347] rounded disabled:opacity-30 cursor-pointer"
+                            title="Anzahl verringern"
+                          >
+                            <Minus className="w-3 h-3" />
+                          </button>
+                          <input
+                            type="number"
+                            min={0}
+                            max={resolvedLoadout.unitSize}
+                            value={count}
+                            aria-label={`Anzahl ${wc.name}`}
+                            onChange={(e) =>
+                              updateExtraWargearCount(wc.name, Number(e.target.value))
+                            }
+                            className={`w-11 bg-[#0B111B] border rounded px-1.5 py-0.5 text-xs font-mono text-right ${
+                              isInactive
+                                ? 'border-[#1F2A3C] text-[#6E8099]'
+                                : 'border-amber-500/60 text-amber-200'
+                            }`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => updateExtraWargearCount(wc.name, count + 1)}
+                            disabled={count >= resolvedLoadout.unitSize}
+                            className="p-1 text-[#8C9DB5] hover:text-[#E6EDF5] bg-[#0B111B] border border-[#253347] rounded disabled:opacity-30 cursor-pointer"
+                            title="Anzahl erhöhen"
+                          >
+                            <Plus className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </div>

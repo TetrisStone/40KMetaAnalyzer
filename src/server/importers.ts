@@ -485,6 +485,18 @@ function extractAbilityEffect(
     parts.push('+1 Save');
   }
 
+  // Extra Wounds (e.g. Storm Shield / Relic Shield: "This model has +1 W.")
+  const extraWMatch = low.match(
+    /(?:this model|the bearer|models in this unit|this unit)\s+(?:has|have)\s+\+(\d+)\s*w\b|add\s+(\d+)\s+to\s+the\s+(?:bearer['’]s|model['’]s)\s+w(?:ounds)?\b/
+  );
+  if (extraWMatch) {
+    const val = Number(extraWMatch[1] || extraWMatch[2]);
+    if (val >= 1 && val <= 6) {
+      eff.defExtraWounds = val;
+      parts.push(`+${val} W`);
+    }
+  }
+
   // ----- OFFENSIVE EFFECTS -----
   const isOffensiveSelf =
     /(?:this unit['’]s|this model['’]s|that unit['’]s|the bearer['’]s)\s+(?:ranged |melee )?attacks|makes? (?:a |an )?(?:ranged |melee )?attack/.test(
@@ -858,6 +870,7 @@ export function rebuildWahapediaFromRaw(
     const unitSizesByDs = new Map<string, number[]>();
     const seenCostByDs = new Set<string>();
     const inSurchargeByDs = new Map<string, boolean>();
+    const pricedWargearByDs = new Map<string, Set<string>>();
 
     for (const r of costRows) {
       if (!r.datasheet_id || !allowedDsIds.has(r.datasheet_id)) continue;
@@ -882,6 +895,9 @@ export function rebuildWahapediaFromRaw(
         const wgName = desc.replace(/^per\s+/i, '').trim();
         if (wgName && pts > 0) {
           insWargearCost.run(safeSnap, r.datasheet_id, wgName, pts);
+          const set = pricedWargearByDs.get(r.datasheet_id) ?? new Set<string>();
+          set.add(wgName.toLowerCase());
+          pricedWargearByDs.set(r.datasheet_id, set);
         }
         continue;
       }
@@ -1091,6 +1107,14 @@ export function rebuildWahapediaFromRaw(
       }
 
       const effect = extractAbilityEffect(abName, r.description || '', abType, r.parameter || '');
+      if (
+        effect &&
+        abType === 'Wargear' &&
+        effect.timing === 'always' &&
+        pricedWargearByDs.get(r.datasheet_id)?.has(abName.toLowerCase())
+      ) {
+        effect.timing = 'conditional';
+      }
       insAb.run(
         safeSnap,
         r.datasheet_id,

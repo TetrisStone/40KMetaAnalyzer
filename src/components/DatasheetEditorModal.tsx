@@ -1607,6 +1607,7 @@ export const DatasheetEditorModal: React.FC<DatasheetEditorModalProps> = ({
                                           ['defApMod', 'Def AP (−1 AoC)', -3, 3],
                                           ['defSaveMod', 'Def Save (+1)', -2, 2],
                                           ['defDamageReduction', '−D Reduktion', 0, 4],
+                                          ['defExtraWounds', 'Extra +W (Schild)', 0, 6],
                                         ] as const
                                       ).map(([field, label, min, max]) => (
                                         <div key={field}>

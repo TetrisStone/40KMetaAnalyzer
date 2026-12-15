@@ -135,6 +135,7 @@ export interface AbilityEffect {
   defHalveDamage?: boolean; // halve incoming damage
   defInvOverride?: number; // e.g. 4++ invulnerable save
   defFnpOverride?: number; // e.g. 5+ Feel No Pain
+  defExtraWounds?: number; // e.g. +1 W (Storm Shield / Relic Shield)
 }
 
 export interface DatasheetAbility {

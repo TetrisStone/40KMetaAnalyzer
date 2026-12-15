@@ -285,12 +285,26 @@ function weaponMatchesCostName(weaponName: string, costName: string): boolean {
  * Computes 11th Edition extra points cost from wargear_costs ("per <WeaponName> | +X pts").
  * Avoids double-charging if two firing profiles of the same multi-profile weapon are active.
  */
+/**
+ * Returns priced 11th-Edition wargear upgrades on a datasheet that are NOT weapon profiles
+ * (e.g. Storm Shield +10 pts, Praesidium Shield +35 pts, Orbital Comms Array +10 pts).
+ */
+export function getNonWeaponWargearCosts(ds: DatasheetFull): Array<{ name: string; pts: number }> {
+  const wgCosts = ds.wargearCosts ?? [];
+  if (wgCosts.length === 0) return [];
+  return wgCosts.filter((wc) => {
+    if (wc.pts <= 0) return false;
+    return !ds.weapons.some((w) => weaponMatchesCostName(w.name, wc.name));
+  });
+}
+
 export function computeWargearExtraPts(
   ds: DatasheetFull,
-  weapons: WeaponProfile[]
+  weapons: WeaponProfile[],
+  extraWargearCounts?: Record<string, number>
 ): number {
   const wgCosts = ds.wargearCosts ?? [];
-  if (wgCosts.length === 0 || weapons.length === 0) return 0;
+  if (wgCosts.length === 0) return 0;
 
   let extra = 0;
   for (const wc of wgCosts) {
@@ -304,8 +318,15 @@ export function computeWargearExtraPts(
         maxCountByBase.set(base, Math.max(maxCountByBase.get(base) ?? 0, w.count));
       }
     }
-    for (const cnt of maxCountByBase.values()) {
-      extra += cnt * wc.pts;
+    if (maxCountByBase.size > 0) {
+      for (const cnt of maxCountByBase.values()) {
+        extra += cnt * wc.pts;
+      }
+    } else if (extraWargearCounts) {
+      const nonWeaponCount = Math.max(0, Math.round(extraWargearCounts[wc.name] ?? 0));
+      if (nonWeaponCount > 0) {
+        extra += nonWeaponCount * wc.pts;
+      }
     }
   }
   return extra;
@@ -1261,6 +1282,7 @@ export function computeUnitDurability(
     let extraApMod = 0;
     let extraSaveMod = 0;
     let extraDr = 0;
+    let extraWounds = 0;
     let halveDamage = false;
     let bestInv = resolveTargetInv(baseTarget, isMeleeAtk, ctx);
     let bestFnp = baseTarget.fnp ?? null;
@@ -1283,6 +1305,7 @@ export function computeUnitDurability(
       if (eff.defApMod) extraApMod += eff.defApMod;
       if (eff.defSaveMod) extraSaveMod += eff.defSaveMod;
       if (eff.defDamageReduction) extraDr = Math.max(extraDr, eff.defDamageReduction);
+      if (eff.defExtraWounds) extraWounds += eff.defExtraWounds;
       if (eff.defHalveDamage) halveDamage = true;
       if (eff.defInvOverride) {
         bestInv = bestInv === null ? eff.defInvOverride : Math.min(bestInv, eff.defInvOverride);
@@ -1298,9 +1321,11 @@ export function computeUnitDurability(
       0
     );
     const probeModels = Math.max(baseTarget.models, maxPossibleAttacks + 1);
+    const effectiveW = Math.max(1, baseTarget.w + extraWounds);
 
     const target: TargetProfile = {
       ...baseTarget,
+      w: effectiveW,
       models: probeModels,
       inv: bestInv,
       inv_ranged: bestInv,
@@ -1331,7 +1356,7 @@ export function computeUnitDurability(
     const effectiveCtx: CombatContext = hasStealth ? { ...ctx, target_stealth: true } : ctx;
 
     const res = crunch(attacker.weapons, target, effectiveMods, effectiveCtx, rules);
-    const totalUnitWounds = Math.max(1, baseTarget.models * baseTarget.w);
+    const totalUnitWounds = Math.max(1, baseTarget.models * effectiveW);
     const fracDestroyed = res.expectedDamage / totalUnitWounds;
     weightedLethalityPerPt +=
       (attacker.weight / totalWeight) * (fracDestroyed / Math.max(1, attacker.pts));

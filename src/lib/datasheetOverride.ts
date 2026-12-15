@@ -92,6 +92,7 @@ export function buildAbilityEffectSummary(eff: Omit<AbilityEffect, 'summary'>): 
   }
   if (eff.defInvOverride) parts.push(`${eff.defInvOverride}++ Retter`);
   if (eff.defFnpOverride) parts.push(`FNP ${eff.defFnpOverride}+`);
+  if (eff.defExtraWounds && eff.defExtraWounds > 0) parts.push(`+${eff.defExtraWounds} W`);
 
   // Offensive
   if (eff.bsMod) parts.push(`${eff.bsMod > 0 ? `+${eff.bsMod}` : `−${Math.abs(eff.bsMod)}`} BS/WS`);
@@ -416,6 +417,9 @@ export function sanitizeDatasheetOverride(raw: unknown): DatasheetOverride | nul
             : {}),
           ...(parseOptionalRoll(e.defFnpOverride, 2, 6)
             ? { defFnpOverride: parseOptionalRoll(e.defFnpOverride, 2, 6)! }
+            : {}),
+          ...(Number(e.defExtraWounds) > 0
+            ? { defExtraWounds: clampInt(e.defExtraWounds, 1, 6, 1) }
             : {}),
         };
         const summary =
