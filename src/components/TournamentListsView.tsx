@@ -48,6 +48,7 @@ import {
   TournamentListsFilter,
 } from '../analytics/tournamentLists';
 import { SlideOverDrawer } from './SlideOverDrawer';
+import { formatDateDe } from '../lib/dateFormat';
 import { usePersistedState } from '../lib/viewStateStore';
 
 interface TournamentListsViewProps {
@@ -117,12 +118,6 @@ async function fetchAnonymizedListText(listId: string, isStaticMode: boolean): P
   const clean = sanitizeArmyListText(allStatic[listId] || '');
   textCache.set(listId, clean);
   return clean;
-}
-
-function formatDateDe(isoDate: string): string {
-  if (!isoDate || !/^\d{4}-\d{2}-\d{2}/.test(isoDate)) return isoDate || '—';
-  const [y, m, d] = isoDate.slice(0, 10).split('-');
-  return `${d}.${m}.${y}`;
 }
 
 function shiftIsoDateDays(isoDate: string, daysDelta: number): string {

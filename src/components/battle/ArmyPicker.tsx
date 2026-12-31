@@ -1,9 +1,14 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import { Search, X } from 'lucide-react';
 import { EnrichedTournamentList } from '../../analytics/tournamentLists';
+import { SideId } from '../../battlefield/army';
 import { FORCE_DISPOSITIONS } from '../../engine/rules';
+import { formatDateDe } from '../../lib/dateFormat';
+import { usePersistedState } from '../../lib/viewStateStore';
 
 interface Props {
+  /** Filter werden je Seite getrennt gemerkt. */
+  side: SideId;
   title: string;
   lists: EnrichedTournamentList[];
   draft: { label: string; units: number } | null;
@@ -12,15 +17,15 @@ interface Props {
   onClose: () => void;
 }
 
+const NO_FILTER = { q: '', faction: '', event: '', disp: '' };
+
 const MAX_ROWS = 80;
 const selCls =
   'bg-[#0A0F1A] border border-[#253347] rounded-lg px-2 py-1.5 text-xs text-[#E6EDF5] focus:outline-none focus:border-amber-500 min-w-0';
 
-export const ArmyPicker: React.FC<Props> = ({ title, lists, draft, onPickDraft, onPick, onClose }) => {
-  const [q, setQ] = useState('');
-  const [faction, setFaction] = useState('');
-  const [event, setEvent] = useState('');
-  const [disp, setDisp] = useState('');
+export const ArmyPicker: React.FC<Props> = ({ side, title, lists, draft, onPickDraft, onPick, onClose }) => {
+  const [filter, setFilter] = usePersistedState(`battle.picker.${side}`, NO_FILTER);
+  const update = (patch: Partial<typeof NO_FILTER>) => setFilter((f) => ({ ...f, ...patch }));
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
@@ -33,11 +38,15 @@ export const ArmyPicker: React.FC<Props> = ({ title, lists, draft, onPickDraft, 
       .sort((a, b) => a[1].localeCompare(b[1])),
     [lists]
   );
+  // `lists` ist bereits nach Turnierdatum absteigend sortiert, die Turniere erben diese Reihenfolge.
   const events = useMemo(
-    () => [...new Map(lists.map((l) => [l.eventId, `${l.eventDate} · ${l.eventName}`])).entries()]
-      .sort((a, b) => b[1].localeCompare(a[1])),
+    () => [...new Map(lists.map((l) => [l.eventId, `${formatDateDe(l.eventDate)} · ${l.eventName}`])).entries()],
     [lists]
   );
+  // Gemerkte Werte, die es im aktuellen Datenstand nicht mehr gibt, gelten als „alle“.
+  const { q, disp } = filter;
+  const faction = factions.some(([k]) => k === filter.faction) ? filter.faction : '';
+  const event = events.some(([k]) => k === filter.event) ? filter.event : '';
   const rows = useMemo(() => {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
     return lists.filter((l) => {
@@ -75,21 +84,29 @@ export const ArmyPicker: React.FC<Props> = ({ title, lists, draft, onPickDraft, 
           <div className="flex items-center gap-2 bg-[#0A0F1A] border border-[#253347] rounded-lg px-2.5">
             <Search className="w-3.5 h-3.5 text-[#6E8099]" />
             <input
-              autoFocus value={q} onChange={(e) => setQ(e.target.value)}
+              autoFocus value={q} onChange={(e) => update({ q: e.target.value })}
               placeholder="Einheit, Detachment, Turnier …"
-              className="flex-1 bg-transparent py-1.5 text-xs text-[#E6EDF5] focus:outline-none"
+              className="flex-1 min-w-0 bg-transparent py-1.5 text-xs text-[#E6EDF5] focus:outline-none"
             />
+            {(q || faction || event || disp) && (
+              <button
+                type="button" onClick={() => setFilter(NO_FILTER)}
+                className="text-[11px] text-amber-200 hover:text-white whitespace-nowrap cursor-pointer"
+              >
+                Filter zurücksetzen
+              </button>
+            )}
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <select value={faction} onChange={(e) => setFaction(e.target.value)} className={selCls} aria-label="Fraktion">
+            <select value={faction} onChange={(e) => update({ faction: e.target.value })} className={selCls} aria-label="Fraktion">
               <option value="">Alle Fraktionen</option>
               {factions.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
             </select>
-            <select value={event} onChange={(e) => setEvent(e.target.value)} className={selCls} aria-label="Turnier">
+            <select value={event} onChange={(e) => update({ event: e.target.value })} className={selCls} aria-label="Turnier">
               <option value="">Alle Turniere</option>
               {events.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
             </select>
-            <select value={disp} onChange={(e) => setDisp(e.target.value)} className={selCls} aria-label="Disposition">
+            <select value={disp} onChange={(e) => update({ disp: e.target.value })} className={selCls} aria-label="Disposition">
               <option value="">Alle Dispositions</option>
               {FORCE_DISPOSITIONS.map((d) => <option key={d} value={d}>{d}</option>)}
             </select>
@@ -111,7 +128,7 @@ export const ArmyPicker: React.FC<Props> = ({ title, lists, draft, onPickDraft, 
                 </span>
               </div>
               <div className="text-[11px] text-[#8C9DB5] mt-0.5">
-                {l.eventName} · {l.disposition || 'Disposition unbekannt'} · {l.totalPts} Pkt
+                <span className="font-mono text-[#CBD5E1]">{formatDateDe(l.eventDate)}</span> · {l.eventName} · {l.disposition || 'Disposition unbekannt'} · {l.totalPts} Pkt
               </div>
               <div className="text-[11px] text-[#6E8099] truncate mt-0.5">
                 {l.units.map((u) => u.name).join(', ')}

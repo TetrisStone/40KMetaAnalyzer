@@ -1204,6 +1204,7 @@ export const BattleTestView: React.FC<Props> = ({
 
       {picker && (
         <ArmyPicker
+          side={picker}
           title={picker === 'own' ? 'Eigene Armee wählen' : 'Gegnerliste wählen'}
           lists={lists}
           draft={draft.entries.length > 0 ? { label: draft.label, units: draft.entries.reduce((s, e) => s + Math.max(1, e.quantity), 0) } : null}
