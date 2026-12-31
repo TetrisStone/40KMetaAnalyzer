@@ -68,6 +68,18 @@ export const SourcesView: React.FC<SourcesViewProps> = ({ data }) => {
             </a>
           </div>
 
+          {/* Event Companion */}
+          <div className="py-4 flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-1 max-w-2xl">
+              <div className="text-sm font-semibold text-[#E6EDF5]">
+                Battle-Test-Karten: Games Workshop Event Companion
+              </div>
+              <p className="text-xs text-[#94A3B8] leading-relaxed">
+                Die 45 Turnier-Layouts (Geländepositionen, Aufstellungszonen, Missionsziele) sind aus dem offiziellen „Warhammer 40,000 Event Companion“ v1.4 vom 09.12.2026 übernommen, S. 9–53. Gespeichert sind nur Koordinaten, keine Grafiken oder Regeltexte.
+              </p>
+            </div>
+          </div>
+
           {/* 40kdc-data */}
           <div className="py-4 flex flex-wrap items-start justify-between gap-4">
             <div className="space-y-1 max-w-2xl">
@@ -75,9 +87,18 @@ export const SourcesView: React.FC<SourcesViewProps> = ({ data }) => {
                 Standardausrüstung &amp; Referenz: Powered by 40kdc-data
               </div>
               <p className="text-xs text-[#94A3B8] leading-relaxed">
-                Strukturierte Standardausrüstungen (Fallback nach häufigster Turnier-Ausrüstung) sowie Referenz-Testfälle orientieren sich an 40kdc-data (Daten CC BY 4.0, Code MIT).
+                Strukturierte Standardausrüstungen (Fallback nach häufigster Turnier-Ausrüstung) sowie Referenz-Testfälle orientieren sich an 40kdc-data (Daten CC BY 4.0, Code MIT). Für den Battle Test stammen daraus außerdem die Umrisse von Modellen ohne Base, die Truppzusammensetzungen und die englischen Missionszusammenfassungen; sie wurden in ein eigenes Format umgewandelt. Urheber: Alpaca Software und die 40kdc-Community.
               </p>
             </div>
+            <a
+              href="https://40kdc.alpacasoft.dev"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-300 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 rounded-md whitespace-nowrap"
+            >
+              40kdc.alpacasoft.dev
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
           </div>
         </div>
       </div>

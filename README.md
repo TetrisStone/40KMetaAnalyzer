@@ -48,6 +48,12 @@ Ziel des Projekts ist es, Einheiten nicht nur nach Bauchgefühl oder rohen Profi
 - **Turnier-Meta (`Meta`)**:
   - Auswertung importierter Turniere (Usage Rate, Undefeated Rate, Empirical-Bayes Win-Delta mit 90%-Konfidenzintervall, wöchentliche Trends).
   - **Synergie-Analyse (Ko-Okkurrenz / Lift)** und **5×5 Force-Disposition-Matchup-Matrix**.
+- **Battle Test (`Battle Test`)** – Liste ohne Figuren auf dem Tisch ausprobieren, Einstieg über den Knopf **Battle Test** im Listen-Check:
+  - Alle **45 offiziellen Turnier-Layouts** der 11. Edition; zu den beiden Force Dispositions stehen immer genau die drei passenden Layouts A/B/C zur Wahl. Gelände (Dense/Light), Aufstellungszonen, Territorien, Missionsziele und die gedruckten Maße sind einblendbar.
+  - Jedes Modell ist eine eigene Base in Originalgröße (rund, oval, Hüllen-Umriss). Gegner kommen per Suche aus den importierten Turnierlisten.
+  - **Sicht** nach Kernregeln (Obscuring, Solid, Hidden 15″, Deckung), **Bewegungs-, Schuss- und Charge-Bedrohung** mit zuschaltbarem Advance.
+  - Eigene Modelle wählen, gegnerische Einheit antippen: Die Kampf-Engine rechnet mit Reichweite, halber Reichweite, Sicht und Deckung aus der Position. Angriffe lassen sich auswürfeln und der Schaden übernehmen.
+  - Spielstände speichern, Rückgängig, Messen, freier Würfelsimulator.
 - **Fehlbewertung (`Mispricing`)**:
   - Scatterplot & lineare Regression zwischen rechnerischem Profilwert und tatsächlicher Turnier-Usage zur Identifikation von *Sleepern* und *Utility-Picks*.
 - **Datenpflege (`Data Care`)**:
@@ -227,7 +233,9 @@ Das **Residuum** ($\text{tatsächliche Usage} - \widehat{\text{Usage}}$) trennt 
 - **Datasheets & Punktkosten**: Lokale Wahapedia-CSV-Snapshots unter `data/raw/wahapedia/<SNAPSHOT>/` (`Factions.csv`, `Datasheets.csv`, `Datasheets_models.csv`, `Datasheets_models_cost.csv`, `Datasheets_wargear.csv`, `Datasheets_keywords.csv`, `Datasheets_abilities.csv`, `Abilities.csv`, `Datasheets_leader.csv`, `Datasheets_options.csv`).
 - **Turnierdaten**: Import über Tabletop Herald (Archivierung unter `data/raw/herald/`). Zugangsdaten werden ausschließlich serverseitig über Umgebungsvariablen verwendet.
 - **Datenschutz**: Spielernamen aus Turnierdaten werden beim Import sofort mit **SHA-256 + lokalem Salt (`PLAYER_HASH_SALT`)** pseudonymisiert; Klarnamen landen nicht in der Datenbank.
-- **Keine geschützten Regeltexte**: Es werden ausschließlich strukturierte Zahlenwerte, Profil-Keywords und Fähigkeiten-Namen gespeichert – keine Fluff- oder Regeltexte.
+- **Keine geschützten Regeltexte**: Es werden ausschließlich strukturierte Zahlenwerte, Profil-Keywords und Fähigkeiten-Namen gespeichert – keine Fluff- oder Regeltexte. Die Missionszusammenfassungen im Battle Test sind freie Umschreibungen aus 40kdc-data.
+- **Battle-Test-Karten** (`src/battlefield/data/layouts.json`): Koordinaten aus dem Games-Workshop-*Event Companion* v1.4 (09.12.2026), S. 9–53, in Zoll auf 44″ × 60″. Alle 680 gedruckten Geländemaße sind mitgespeichert und werden von `npm test` geprüft (99,7 % auf 1 mm, größte Abweichung 2,2 mm auf S. 39, wo sich die gedruckten Maße nicht exakt vereinen lassen). Nicht bemaßte Teile (Wände, Barrikaden) sind aus der Zeichnung übernommen, Genauigkeit etwa 1–2 mm.
+- **Base-Größen** stehen im Wahapedia-Snapshot. `src/battlefield/data/unitGeometry.json` ergänzt Hüllen-Umrisse, Truppzusammensetzungen und geschätzte Maße für Modelle ohne Angabe ([40kdc-data](https://40kdc.alpacasoft.dev), CC BY 4.0, umgewandelt).
 
 ---
 
@@ -242,6 +250,7 @@ Das **Residuum** ($\text{tatsächliche Usage} - \widehat{\text{Usage}}$) trennt 
 - `server.ts` – Express-API (Bootstrap, Import/Rebuild, Varianten-CRUD, Zielgewichte)
 - `src/engine/` – Deterministische Würfel- (`dice.ts`), Regel- (`rules.ts`) und Kampf-Engine (`crunch.ts`)
 - `src/analytics/` – Mathhammer-, Varianten- & Ranking-Logik (`mathhammer.ts`) sowie Meta- & Mispricing-Statistik (`meta.ts`)
+- `src/battlefield/` – Karten, Bases, Sichtlinien, Aufstellung und Angriffsauswertung des Battle Test
 - `src/server/` – SQLite-Schema & Queries (`db.ts`), CSV-/Turnier-Importer (`importers.ts`)
 - `src/components/` – Benutzeroberfläche (`RankingView`, `UnitDetailView`, `MetaView`, `MispricingView`, `DataCareView`)
 
@@ -257,6 +266,9 @@ npm run dev
 
 # Typprüfung / Lint
 npm run lint
+
+# Engine-, Karten- und Sichtlinien-Tests
+npm test
 
 # Produktions-Build erstellen
 npm run build

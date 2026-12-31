@@ -11,7 +11,8 @@
     "build:pages": "tsx scripts/export-static-data.ts && VITE_BASE_PATH=./ vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "tsx scripts/run-tests.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

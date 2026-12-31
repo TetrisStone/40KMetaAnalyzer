@@ -12,6 +12,7 @@ import {
   Scale,
   Search,
   SlidersHorizontal,
+  Swords,
   Trash2,
   Trophy,
   UserPlus,
@@ -29,7 +30,7 @@ import {
   YAxis,
 } from 'recharts';
 import { CombatContext, Modifiers, WeaponProfile } from '../engine/crunch';
-import { RulesConfig } from '../engine/rules';
+import { ForceDisposition, RulesConfig } from '../engine/rules';
 import {
   ArmyList,
   DatasheetFull,
@@ -79,6 +80,7 @@ export interface ImportParsedListPayload {
   factionId: string | null;
   entries: DraftListEntry[];
   append: boolean;
+  disposition?: ForceDisposition | '';
 }
 
 interface ListCheckViewProps {
@@ -104,6 +106,9 @@ interface ListCheckViewProps {
   entries: DraftListEntry[];
   onChangeEntries: React.Dispatch<React.SetStateAction<DraftListEntry[]>>;
   onImportParsedList?: (payload: ImportParsedListPayload) => void;
+  /** Öffnet die aktuelle Liste auf dem virtuellen Schlachtfeld. */
+  onOpenBattle: () => void;
+  onDispositionDetected: (disposition: ForceDisposition | '') => void;
   onSelectUnit: (
     datasheetId: string,
     unitSize?: number,
@@ -136,6 +141,8 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
   entries,
   onChangeEntries,
   onImportParsedList,
+  onOpenBattle,
+  onDispositionDetected,
   onSelectUnit,
 }) => {
   const setEntries = onChangeEntries;
@@ -274,6 +281,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
         factionId: parsedPreview.detectedFactionId,
         entries: parsedPreview.entries,
         append,
+        disposition: parsedPreview.detectedDisposition,
       });
     } else {
       setEntries((prev) => (append ? [...prev, ...parsedPreview.entries] : parsedPreview.entries));
@@ -725,6 +733,7 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
     const tpl = templates.find((t) => t.listId === listId);
     if (!tpl) return;
     setEntries(tpl.entries);
+    onDispositionDetected(lists.find((l) => l.id === listId)?.disposition ?? '');
   };
 
   const handleCopyListSummary = async () => {
@@ -899,6 +908,16 @@ export const ListCheckView: React.FC<ListCheckViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenBattle}
+              disabled={entries.length === 0}
+              title="Diese Liste auf einer offiziellen Turnierkarte ausprobieren"
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-amber-500 hover:bg-amber-400 text-[#0A0F1A] disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Swords className="w-3.5 h-3.5" />
+              <span>Battle Test</span>
+            </button>
             <button
               type="button"
               onClick={() => {

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowRight,
@@ -15,10 +15,11 @@ import {
   ScrollText,
   SlidersHorizontal,
   Sparkles,
+  Swords,
   X,
 } from 'lucide-react';
 import { CombatContext, DEFAULT_CTX, EMPTY_MODS, Modifiers, WeaponProfile } from './engine/crunch';
-import { DEFAULT_11TH_RULES, RulesConfig } from './engine/rules';
+import { DEFAULT_11TH_RULES, ForceDisposition, RulesConfig } from './engine/rules';
 import { UnitBuffs } from './engine/unitBuffs';
 import { BootstrapPayload, DatasheetFull, DatasheetOverride } from './types/domain';
 import {
@@ -37,6 +38,7 @@ import { SourcesView } from './components/SourcesView';
 import { DatasheetEditorModal } from './components/DatasheetEditorModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import type { BattleDraft } from './components/BattleTestView';
 import { getActiveModifierChips } from './components/ModifierPanel';
 import {
   applyLocalOverrides,
@@ -60,6 +62,8 @@ import {
 } from './lib/draftListStore';
 import { usePersistedState } from './lib/viewStateStore';
 
+const BattleTestView = lazy(() => import('./components/BattleTestView'));
+
 type NavTab =
   | 'ranking'
   | 'unit'
@@ -68,6 +72,7 @@ type NavTab =
   | 'lists'
   | 'mispricing'
   | 'listcheck'
+  | 'battle'
   | 'datacare'
   | 'sources';
 
@@ -82,6 +87,7 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { id: 'ranking', label: 'Fraktions-Ranking', shortLabel: 'Ranking', group: 'analyze', icon: BarChart3 },
   { id: 'listcheck', label: 'Listen-Check', shortLabel: 'Liste', group: 'analyze', icon: ClipboardCheck },
+  { id: 'battle', label: 'Battle Test', shortLabel: 'Battle', group: 'analyze', icon: Swords },
   { id: 'unit', label: 'Einheit im Detail', shortLabel: 'Detail', group: 'analyze', icon: Crosshair },
   { id: 'bufffinder', label: 'Unit-Buff-Finder', shortLabel: 'Buffs', group: 'analyze', icon: Sparkles },
   { id: 'meta', label: 'Meta-Analyse', shortLabel: 'Meta', group: 'analyze', icon: Activity },
@@ -146,6 +152,17 @@ export default function App() {
     })
   );
   const [draftSourceEventId, setDraftSourceEventId] = useState<string | null>(null);
+  // Zuletzt erkannte Force Disposition der Liste je Fraktion (Import oder Turnierliste)
+  const [draftDispositions, setDraftDispositions] = usePersistedState<
+    Record<string, ForceDisposition>
+  >('listcheck.dispositions', {});
+  const rememberDisposition = useCallback(
+    (factionId: string, disposition: ForceDisposition | '') => {
+      if (disposition) setDraftDispositions((prev) => ({ ...prev, [factionId]: disposition }));
+    },
+    [setDraftDispositions]
+  );
+  const [battleLaunch, setBattleLaunch] = useState<BattleDraft | null>(null);
   const [listToast, setListToast] = useState<{ label: string; totalPts: number } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -244,9 +261,10 @@ export default function App() {
       setActiveFactionId(targetFactionId);
       setDraftState({ factionId: targetFactionId, entries: nextEntries });
       setDraftSourceEventId(entry.eventId);
+      rememberDisposition(targetFactionId, entry.disposition);
       setActiveTab('listcheck');
     },
-    [data, activeFactionId, setActiveFactionId, setActiveTab]
+    [data, activeFactionId, setActiveFactionId, setActiveTab, rememberDisposition]
   );
 
   const handleImportParsedList = useCallback(
@@ -281,10 +299,11 @@ export default function App() {
       }
       setDraftState({ factionId: targetFactionId, entries: nextEntries });
       if (!payload.append) {
+        rememberDisposition(targetFactionId, payload.disposition ?? '');
         setDraftSourceEventId(null);
       }
     },
-    [data, activeFactionId, draftState, setActiveFactionId]
+    [data, activeFactionId, draftState, setActiveFactionId, rememberDisposition]
   );
 
   const handleUpdateRankingViewState = useCallback((patch: Partial<RankingViewState>) => {
@@ -524,6 +543,17 @@ export default function App() {
     activeFactionId === 'ALL'
       ? 'Alle Fraktionen'
       : data?.factions.find((f) => f.id === activeFactionId)?.name ?? activeFactionId;
+
+  const battleDraft = useMemo<BattleDraft>(
+    () => ({
+      entries: draftEntries,
+      label: `${activeFactionName} · ${draftSummary.totalPts} Pkt`,
+      factionId: activeFactionId,
+      disposition: draftDispositions[activeFactionId] ?? '',
+    }),
+    [draftEntries, activeFactionName, draftSummary.totalPts, activeFactionId, draftDispositions]
+  );
+  const handleBattleLaunched = useCallback(() => setBattleLaunch(null), []);
 
   const openAttentionCount =
     (data?.nameAliases.filter((a) => !a.confirmed).length ?? 0) +
@@ -962,7 +992,31 @@ export default function App() {
                     activeFactionId === 'SM' ? rankingViewState.selectedSubFactions : undefined
                   }
                   onSelectUnit={handleSelectUnit}
+                  onDispositionDetected={(d) => rememberDisposition(activeFactionId, d)}
+                  onOpenBattle={() => {
+                    setBattleLaunch(battleDraft);
+                    setActiveTab('battle');
+                  }}
                 />
+              )}
+
+              {activeTab === 'battle' && (
+                <Suspense
+                  fallback={
+                    <div className="h-96 bg-[#111827] border border-[#1F2A3C] rounded-lg animate-pulse" />
+                  }
+                >
+                  <BattleTestView
+                    data={data}
+                    draft={battleDraft}
+                    launch={battleLaunch}
+                    onLaunched={handleBattleLaunched}
+                    onOpenListCheck={() => setActiveTab('listcheck')}
+                    mods={mods}
+                    ctx={ctx}
+                    rules={rules}
+                  />
+                </Suspense>
               )}
 
               {activeTab === 'datacare' && (
@@ -1026,7 +1080,7 @@ export default function App() {
             type="button"
             onClick={() => setMobileNavOpen(true)}
             className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
-              ['bufffinder', 'lists', 'mispricing', 'datacare', 'sources'].includes(activeTab)
+              ['battle', 'bufffinder', 'lists', 'mispricing', 'datacare', 'sources'].includes(activeTab)
                 ? 'text-amber-300'
                 : 'text-[#8C9DB5] hover:text-[#E6EDF5]'
             }`}
