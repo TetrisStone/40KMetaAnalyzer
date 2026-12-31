@@ -4,8 +4,10 @@ import { constDist, parseDiceExpr } from '../engine/dice';
 import { DEFAULT_11TH_RULES, FORCE_DISPOSITIONS } from '../engine/rules';
 import { parseBaseSize, placeBase } from './bases';
 import { computeReach, rollAttack } from './combat';
-import { place, pointInPoly, polyDistance, Poly, Pt } from './geometry';
+import { place, pointInPoly, polyDistance, polysOverlap, Poly, Pt } from './geometry';
 import { makeObserver, sightBetween, sightStatus, visibilityPolygon } from './los';
+import { BattleUnit, DsMap, modelPoly } from './army';
+import { isOnTable, layoutTray, offTableToReserve } from './tray';
 import { BOARD_H, BOARD_W, buildMap, LAYOUTS, layoutsFor, pieceCorners } from './maps';
 
 /** Tests für Karten, Sichtlinien und Reichweiten des Battle Test. */
@@ -241,6 +243,40 @@ export function runBattlefieldTests(): EngineTestCaseResult[] {
       `${a.toFixed(2)} Schaden · ${k.toFixed(2)} Kills`,
       Math.abs(a - exact.expectedDamage) / exact.expectedDamage < 0.02 &&
         Math.abs(k - exact.expectedModelsKilled) / exact.expectedModelsKilled < 0.025
+    );
+  }
+
+  // B11: Ablagen neben dem Tisch, in jeder Drehung und an jeder Kante
+  {
+    const none: DsMap = new Map();
+    const units: BattleUnit[] = [1, 5, 10, 20, 3, 6, 10, 10, 5, 5, 1, 1].map((n, i) => ({
+      id: `u${i}`, side: 'own', name: `U${i}`, dsId: 'x', leaderId: null, size: n, reserve: true, shotTurn: null,
+      models: Array.from({ length: n }, (_, k) => ({
+        id: `u${i}-${k}`, dsId: 'x', line: '1', x: 0, y: 0, rot: 0, sx: 0, sy: 0, w: 1,
+      })),
+    }));
+    let bad = 0;
+    for (const rot of [0, 90, 180, 270] as const) {
+      for (const edge of ['left', 'right', 'top', 'bottom'] as const) {
+        const t = layoutTray(units, edge, rot, none);
+        const polys = units.flatMap((u) =>
+          u.models.map((m) => modelPoly(none, { ...m, ...t.positions.get(m.id) }))
+        );
+        polys.forEach((p, i) => {
+          if (p.some(([x, y]) => isOnTable(x, y))) bad++;
+          for (let j = i + 1; j < polys.length; j++) if (polysOverlap(p, polys[j])) bad++;
+        });
+      }
+    }
+    const off = offTableToReserve([
+      { ...units[1], reserve: false, models: units[1].models.map((m) => ({ ...m, x: -5, y: 10 })) },
+      { ...units[1], reserve: false, models: units[1].models.map((m, i) => ({ ...m, x: i ? -5 : 5, y: 10 })) },
+    ]).map((u) => u.reserve);
+    add(
+      'B11', 'Ablage neben dem Tisch: nichts überlappt oder ragt aufs Feld',
+      '0 Fehler · ganz daneben = Reserve, teilweise nicht',
+      `${bad} Fehler · ${off[0]}/${off[1]}`,
+      bad === 0 && off[0] && !off[1]
     );
   }
 

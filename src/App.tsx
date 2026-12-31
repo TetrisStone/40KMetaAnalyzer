@@ -11,6 +11,8 @@ import {
   Database,
   Menu,
   MoreHorizontal,
+  PanelLeftClose,
+  PanelLeftOpen,
   Scale,
   ScrollText,
   SlidersHorizontal,
@@ -162,6 +164,10 @@ export default function App() {
     },
     [setDraftDispositions]
   );
+  // Seitenleiste einklappen; der Battle Test merkt sich das getrennt, weil er mehr Platz braucht
+  const [navCollapsed, setNavCollapsed] = usePersistedState('nav.collapsed', { battle: true, other: false });
+  const navArea = activeTab === 'battle' ? 'battle' : 'other';
+  const navSlim = navCollapsed[navArea];
   const [battleLaunch, setBattleLaunch] = useState<BattleDraft | null>(null);
   const [listToast, setListToast] = useState<{ label: string; totalPts: number } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -561,13 +567,15 @@ export default function App() {
 
   const activeModifierChips = useMemo(() => getActiveModifierChips(mods, ctx), [mods, ctx]);
 
-  const renderNavGroups = (onAfterSelect?: () => void) => (
+  const renderNavGroups = (onAfterSelect?: () => void, slim = false) => (
     <div className="space-y-4">
       {NAV_GROUPS.map((grp) => (
         <div key={grp.key}>
-          <div className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#5B6E87]">
-            {grp.title}
-          </div>
+          {!slim && (
+            <div className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#5B6E87]">
+              {grp.title}
+            </div>
+          )}
           <div className="space-y-0.5">
             {NAV_ITEMS.filter((it) => it.group === grp.key).map((item) => {
               const Icon = item.icon;
@@ -580,7 +588,9 @@ export default function App() {
                     setActiveTab(item.id);
                     onAfterSelect?.();
                   }}
-                  className={`relative w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                  title={slim ? item.label : undefined}
+                  aria-label={slim ? item.label : undefined}
+                  className={`relative w-full flex items-center ${slim ? 'justify-center' : 'justify-between'} gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                     active
                       ? 'bg-[#162235] text-amber-300'
                       : 'text-[#94A3B8] hover:text-[#E6EDF5] hover:bg-[#131C2B]'
@@ -594,19 +604,19 @@ export default function App() {
                   )}
                   <span className="flex items-center gap-2.5 min-w-0">
                     <Icon className="w-4 h-4 shrink-0" />
-                    <span className="truncate">{item.label}</span>
+                    {!slim && <span className="truncate">{item.label}</span>}
                   </span>
-                  {item.id === 'listcheck' && draftSummary.activations > 0 && (
+                  {!slim && item.id === 'listcheck' && draftSummary.activations > 0 && (
                     <span className="font-mono text-[11px] px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 tabular-nums shrink-0">
                       {draftSummary.totalPts} Pkt
                     </span>
                   )}
-                  {item.id === 'lists' && data && data.lists.length > 0 && (
+                  {!slim && item.id === 'lists' && data && data.lists.length > 0 && (
                     <span className="font-mono text-[11px] px-1.5 py-0.5 rounded-full bg-[#162235] text-[#94A3B8] tabular-nums shrink-0">
                       {data.lists.length}
                     </span>
                   )}
-                  {item.id === 'datacare' && openAttentionCount > 0 && (
+                  {!slim && item.id === 'datacare' && openAttentionCount > 0 && (
                     <span className="font-mono text-xs text-amber-400 tabular-nums shrink-0">
                       {openAttentionCount}
                     </span>
@@ -622,28 +632,46 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#0A0F1A] text-[#E6EDF5] flex">
-      {/* Desktop Fixed Sidebar (256px) */}
-      <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 bg-[#0D1422] border-r border-[#1E2B3E] sticky top-0 h-screen">
-        <div className="px-5 py-4 border-b border-[#1E2B3E]">
-          <div className="font-display font-bold text-base tracking-tight text-[#E6EDF5] whitespace-nowrap">
-            40k Meta-Analyzer
-          </div>
-          <div className="text-xs text-[#6E8099] mt-0.5">
-            11. Edition · Mathhammer &amp; Meta
-          </div>
+      {/* Desktop-Seitenleiste (256px, eingeklappt nur Symbole) */}
+      <aside
+        className={`hidden lg:flex lg:flex-col ${navSlim ? 'w-14' : 'w-64'} shrink-0 bg-[#0D1422] border-r border-[#1E2B3E] sticky top-0 h-screen`}
+      >
+        <div className={`border-b border-[#1E2B3E] flex items-center ${navSlim ? 'justify-center h-14' : 'justify-between pl-5 pr-3 py-4'}`}>
+          {!navSlim && (
+            <div className="min-w-0">
+              <div className="font-display font-bold text-base tracking-tight text-[#E6EDF5] whitespace-nowrap">
+                40k Meta-Analyzer
+              </div>
+              <div className="text-xs text-[#6E8099] mt-0.5">
+                11. Edition · Mathhammer &amp; Meta
+              </div>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setNavCollapsed((v) => ({ ...v, [navArea]: !v[navArea] }))}
+            aria-expanded={!navSlim}
+            aria-label={navSlim ? 'Seitenleiste ausklappen' : 'Seitenleiste einklappen'}
+            title={navSlim ? 'Seitenleiste ausklappen' : 'Seitenleiste einklappen'}
+            className="p-1.5 rounded-lg text-[#94A3B8] hover:text-[#E6EDF5] hover:bg-[#131C2B] cursor-pointer"
+          >
+            {navSlim ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+          </button>
         </div>
 
-        <nav className="flex-1 p-3 overflow-y-auto">
-          {renderNavGroups()}
+        <nav className={`flex-1 overflow-y-auto ${navSlim ? 'px-1.5 py-3' : 'p-3'}`}>
+          {renderNavGroups(undefined, navSlim)}
         </nav>
 
-        <div className="p-4 border-t border-[#1E2B3E] space-y-2 text-[11px] text-[#6E8099]">
-          <PWAInstallButton />
-          <div className="space-y-1">
-            <div>powered by Wahapedia</div>
-            <div>Turnierdaten: Tabletop Herald</div>
+        {!navSlim && (
+          <div className="p-4 border-t border-[#1E2B3E] space-y-2 text-[11px] text-[#6E8099]">
+            <PWAInstallButton />
+            <div className="space-y-1">
+              <div>powered by Wahapedia</div>
+              <div>Turnierdaten: Tabletop Herald</div>
+            </div>
           </div>
-        </div>
+        )}
       </aside>
 
       {/* Mobile Drawer */}
@@ -819,7 +847,11 @@ export default function App() {
         </header>
 
         {/* Main Content Viewport */}
-        <main className="flex-1 p-3 sm:p-4 lg:p-6 pb-20 lg:pb-6 max-w-[1480px] w-full mx-auto">
+        <main
+          className={`flex-1 pb-20 w-full mx-auto ${
+            activeTab === 'battle' ? 'p-3 lg:pb-3' : 'p-3 sm:p-4 lg:p-6 lg:pb-6 max-w-[1480px]'
+          }`}
+        >
           {loading && !data ? (
             <div className="space-y-4">
               <div className="h-24 bg-[#111827] border border-[#1F2A3C] rounded-lg animate-pulse" />

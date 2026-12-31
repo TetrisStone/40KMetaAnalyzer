@@ -51,6 +51,7 @@ Ziel des Projekts ist es, Einheiten nicht nur nach Bauchgefühl oder rohen Profi
 - **Battle Test (`Battle Test`)** – Liste ohne Figuren auf dem Tisch ausprobieren, Einstieg über den Knopf **Battle Test** im Listen-Check:
   - Alle **45 offiziellen Turnier-Layouts** der 11. Edition; zu den beiden Force Dispositions stehen immer genau die drei passenden Layouts A/B/C zur Wahl. Gelände (Dense/Light), Aufstellungszonen, Territorien, Missionsziele und die gedruckten Maße sind einblendbar.
   - Jedes Modell ist eine eigene Base in Originalgröße (rund, oval, Hüllen-Umriss). Gegner kommen per Suche aus den importierten Turnierlisten.
+  - Neue Listen und Reserven stehen in **Ablagen neben dem Tisch** (eigene links, Gegner rechts) und werden als ganze Einheit aufs Feld gezogen oder automatisch aufgestellt.
   - **Sicht** nach Kernregeln (Obscuring, Solid, Hidden 15″, Deckung), **Bewegungs-, Schuss- und Charge-Bedrohung** mit zuschaltbarem Advance.
   - Eigene Modelle wählen, gegnerische Einheit antippen: Die Kampf-Engine rechnet mit Reichweite, halber Reichweite, Sicht und Deckung aus der Position. Angriffe lassen sich auswürfeln und der Schaden übernehmen.
   - Spielstände speichern, Rückgängig, Messen, freier Würfelsimulator.

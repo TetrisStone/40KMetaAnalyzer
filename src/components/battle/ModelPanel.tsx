@@ -106,7 +106,7 @@ export const ModelPanel: React.FC<Props> = (p) => {
         <button type="button" className={btn} onClick={() => p.onWounds(-1)}>−1 LP</button>
         <button type="button" className={btn} onClick={() => p.onWounds(1)} disabled={p.model.w >= maxW}>+1 LP</button>
         <button type="button" className={btn} onClick={() => p.onWounds(-maxW)}>Ausschalten</button>
-        <button type="button" className={btn} onClick={p.onReserve}>In Reserve</button>
+        <button type="button" className={btn} onClick={p.onReserve} disabled={p.unit.reserve}>In Reserve</button>
         <button
           type="button" onClick={p.onToggleShot} aria-pressed={shot}
           title="Einheiten, die in diesem oder im letzten Zug geschossen haben, sind nicht „Hidden“ (13.09)"

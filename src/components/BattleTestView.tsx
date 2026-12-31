@@ -1,6 +1,6 @@
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BoxSelect, Dices, Eye, Flag, Map as MapIcon, RotateCw, Ruler, Save, Swords, Trash2, Undo2, Users,
+  BoxSelect, ChevronDown, ChevronUp, Dices, Eye, Flag, Map as MapIcon, Maximize, PanelRight, RotateCw, Ruler, Save, Swords, Trash2, Undo2, Users, ZoomIn, ZoomOut,
 } from 'lucide-react';
 import { buildDraftEntriesFromTournamentList, DraftListEntry } from '../analytics/listCheck';
 import { AbilityMode } from '../analytics/mathhammer';
@@ -17,14 +17,17 @@ import {
   DETECTION_RANGE, makeObserver, mapSolids, onBoard, samplePoints, SightStatus, sightStatus, visibilityPolygon,
 } from '../battlefield/los';
 import {
-  areasTouching, buildMap, DEPLOYMENT_LABELS, Layout, LAYOUTS, layoutsFor, MAP_SOURCE, missionFor, parseDispositions,
+  areasTouching, BOARD_H, BOARD_W, buildMap, DEPLOYMENT_LABELS, Layout, LAYOUTS, layoutsFor, MAP_SOURCE, missionFor, parseDispositions,
 } from '../battlefield/maps';
+import {
+  BoardRotation, dirFromScreen, isOnTable, layoutTray, offTableToReserve, trayEdges,
+} from '../battlefield/tray';
 import { CombatContext, Modifiers, WeaponProfile } from '../engine/crunch';
 import { FORCE_DISPOSITIONS, ForceDisposition, RulesConfig } from '../engine/rules';
 import { usePersistedState } from '../lib/viewStateStore';
 import { BootstrapPayload } from '../types/domain';
 import { ArmyPicker } from './battle/ArmyPicker';
-import { BattleBoard, BoardRegion, BoardRing, BoardRotation, BoardToken, DENSE_COLOR, LIGHT_COLOR } from './battle/BattleBoard';
+import { BattleBoard, BoardHandle, BoardRegion, BoardRing, BoardToken, DENSE_COLOR, LIGHT_COLOR, WARN_COLOR } from './battle/BattleBoard';
 import { DicePanel } from './battle/DicePanel';
 import { EngagementPanel } from './battle/EngagementPanel';
 import { btn, ModelPanel } from './battle/ModelPanel';
@@ -56,6 +59,7 @@ interface SaveSlot {
 }
 
 interface Options {
+  /** Blick aus eigener Sicht; ist der Gegner Angreifer, dreht sich der Tisch um weitere 180°. */
   rotation: BoardRotation;
   sight: boolean;
   unlimited: boolean;
@@ -81,7 +85,7 @@ const EMPTY_STATE: BattleState = {
 };
 
 const defaultOptions = (): Options => ({
-  rotation: typeof window !== 'undefined' && window.innerWidth >= 1024 ? 90 : 0,
+  rotation: typeof window !== 'undefined' && window.innerWidth >= 1024 ? 90 : 180,
   sight: true, unlimited: false, walls: true, move: true, advance: false, shoot: false, threat: true,
   charge: true, detection: false, dims: false, grid: false, advRoll: 4, chargeRoll: 7, advCharge: false,
 });
@@ -92,10 +96,24 @@ const STATUS_RANK: SightStatus[] = ['visible', 'cover', 'hidden', 'blocked'];
 const RING = { move: '#34d399', shoot: '#38bdf8', threat: '#fb923c', charge: '#f87171', detection: '#c084fc' };
 
 function initials(name: string): string {
-  const num = name.match(/#(\d+)$/)?.[1] ?? '';
   const words = name.split(' + ')[0].replace(/#\d+$/, '').split(/[\s-]+/).filter((w) => /^[A-Za-zÄÖÜ]/.test(w));
   const letters = words.length === 1 ? words[0].slice(0, 2) : words.slice(0, 2).map((w) => w[0]).join('');
-  return letters.toUpperCase() + num;
+  return letters.toUpperCase();
+}
+
+/** Kürzel je Einheit, innerhalb einer Armee eindeutig (SS1, SS2, …). */
+function unitLabels(units: BattleUnit[]): Map<string, string> {
+  const key = (u: BattleUnit) => `${u.side}|${initials(u.name)}`;
+  const total = new Map<string, number>();
+  for (const u of units) total.set(key(u), (total.get(key(u)) ?? 0) + 1);
+  const seen = new Map<string, number>();
+  return new Map(
+    units.map((u) => {
+      const n = (seen.get(key(u)) ?? 0) + 1;
+      seen.set(key(u), n);
+      return [u.id, `${initials(u.name)}${total.get(key(u))! > 1 ? n : ''}`];
+    })
+  );
 }
 
 /** Punkte, von denen aus die Sichtfläche berechnet wird: Mitte plus Rand der Base. */
@@ -118,25 +136,35 @@ function closest(a: Poly, b: Poly): { a: Pt; b: Pt } {
   return out;
 }
 
-/** Passendes Layout wählen und Einheiten neu aufstellen. */
-function deploy(state: BattleState, dsMap: DsMap, sides: SideId[]): BattleState {
-  const map = buildMap(LAYOUTS.find((l) => l.id === state.layoutId) ?? LAYOUTS[0]);
-  let units = state.units;
-  for (const side of sides) {
-    const zone = side === state.attacker ? map.zones.attacker : map.zones.defender;
-    const placed = new Map(
-      autoDeploy(units.filter((u) => u.side === side), zone, map, dsMap).map((u) => [u.id, u])
-    );
-    units = units.map((u) => placed.get(u.id) ?? u);
-  }
-  return { ...state, units };
+/**
+ * Hält das Layout passend zu den Dispositions. Auf einer neuen Karte stehen alle Einheiten
+ * wieder neben dem Tisch, weil Gelände und Aufstellungszonen andere sind.
+ */
+function withLayout(prev: BattleState, next: BattleState): BattleState {
+  const options = layoutsFor(next.disp.own, next.disp.enemy);
+  const layoutId = options.some((l) => l.id === next.layoutId) ? next.layoutId : options[0].id;
+  if (layoutId === prev.layoutId) return { ...next, layoutId };
+  return { ...next, layoutId, turn: 0, units: next.units.map((u) => ({ ...u, reserve: true })) };
 }
 
-/** Hält das Layout passend zu den Dispositions; bei Kartenwechsel wird neu aufgestellt. */
-function withLayout(state: BattleState, dsMap: DsMap, sides: SideId[]): BattleState {
-  const options = layoutsFor(state.disp.own, state.disp.enemy);
-  if (options.some((l) => l.id === state.layoutId)) return deploy(state, dsMap, sides);
-  return deploy({ ...state, layoutId: options[0].id, turn: 0 }, dsMap, ['own', 'enemy']);
+/** Stellt alle Einheiten einer Seite, die noch neben dem Tisch stehen, in ihrer Zone auf. */
+function deploySide(state: BattleState, dsMap: DsMap, side: SideId): BattleState {
+  const map = buildMap(LAYOUTS.find((l) => l.id === state.layoutId) ?? LAYOUTS[0]);
+  const zone = side === state.attacker ? map.zones.attacker : map.zones.defender;
+  const waiting = state.units.filter((u) => u.side === side && u.reserve && aliveModels(u).length > 0);
+  const occupied = state.units.flatMap((u) => (u.reserve ? [] : aliveModels(u).map((m) => modelPoly(dsMap, m))));
+  const placed = new Map(autoDeploy(waiting, zone, map, dsMap, occupied).map((u) => [u.id, u]));
+  return { ...state, units: state.units.map((u) => placed.get(u.id) ?? u) };
+}
+
+function useNarrow(): boolean {
+  const [narrow, setNarrow] = useState(() => typeof window !== 'undefined' && window.innerWidth < 1024);
+  useEffect(() => {
+    const onResize = () => setNarrow(window.innerWidth < 1024);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  return narrow;
 }
 
 const Chip: React.FC<{
@@ -174,16 +202,22 @@ export const BattleTestView: React.FC<Props> = ({
 }) => {
   const dsMap = useMemo<DsMap>(() => new Map(data.datasheets.map((d) => [d.id, d])), [data.datasheets]);
   const [state, setState] = usePersistedState<BattleState>('battle.current.v1', EMPTY_STATE, (s, fb) =>
-    LAYOUTS.some((l) => l.id === s.layoutId) && Array.isArray(s.units) ? s : fb
+    LAYOUTS.some((l) => l.id === s.layoutId) && Array.isArray(s.units)
+      ? { ...s, units: offTableToReserve(s.units) }
+      : fb
   );
   const [saves, setSaves] = usePersistedState<SaveSlot[]>('battle.saves.v1', []);
   const [opt, setOpt] = usePersistedState<Options>('battle.options.v1', defaultOptions);
   const [tab, setTab] = usePersistedState<Tab>('battle.tab', 'map');
+  const [setupOpen, setSetupOpen] = usePersistedState('battle.setupOpen', true);
+  const [panelOpen, setPanelOpen] = usePersistedState('battle.panelOpen', true);
   const [abilityMode, setAbilityMode] = usePersistedState<AbilityMode>('battle.abilityMode', 'passive');
   const set = <K extends keyof Options>(k: K, v: Options[K]) => setOpt((o) => ({ ...o, [k]: v }));
 
   const [selection, setSelection] = useState<Set<string>>(new Set());
   const [targetId, setTargetId] = useState<string | null>(null);
+  const boardRef = useRef<BoardHandle>(null);
+  const [focusUnit, setFocusUnit] = useState<string | null>(null);
   const [wholeUnits, setWholeUnits] = useState(false);
   const [multi, setMulti] = useState(false);
   const [measure, setMeasure] = useState(false);
@@ -226,6 +260,7 @@ export const BattleTestView: React.FC<Props> = ({
   const clearSelection = useCallback(() => {
     setSelection(new Set());
     setTargetId(null);
+    setFocusUnit(null);
     setRangeKey('max');
   }, []);
 
@@ -240,7 +275,7 @@ export const BattleTestView: React.FC<Props> = ({
           units: [...s.units.filter((u) => u.side !== side), ...buildUnits(side, entries, dsMap)],
           turn: 0,
         };
-        return withLayout(next, dsMap, [side]);
+        return withLayout(s, next);
       });
       clearSelection();
       setNote(
@@ -312,7 +347,39 @@ export const BattleTestView: React.FC<Props> = ({
     [units, dsMap]
   );
 
-  const selected = useMemo(() => table.filter((t) => selection.has(t.m.id)), [table, selection]);
+  // Ablagen neben dem Tisch: beim Aufstellen fester Platz je Einheit, im Spiel nur die Reserven
+  const narrow = useNarrow();
+  const rotation = ((opt.rotation + (state.attacker === 'enemy' ? 180 : 0)) % 360) as BoardRotation;
+  const trays = useMemo(() => {
+    const edges = trayEdges(opt.rotation, narrow);
+    const of = (side: SideId) => ({
+      ...layoutTray(
+        units.filter((u) => u.side === side && aliveModels(u).length > 0 && (state.turn === 0 || u.reserve)),
+        edges[side], rotation, dsMap
+      ),
+      title: state.turn > 0 ? 'Reserve' : side === 'own' ? 'Deine Armee' : 'Gegner',
+    });
+    return { own: of('own'), enemy: of('enemy') };
+  }, [units, state.turn, opt.rotation, rotation, narrow, dsMap]);
+
+  /** Modelle auf dem Tisch und in den Ablagen, jeweils mit der gezeigten Position. */
+  const shown = useMemo(
+    () => [
+      ...table,
+      ...units.flatMap((u) =>
+        u.reserve
+          ? aliveModels(u).map((x) => {
+              const m = { ...x, ...trays[u.side].positions.get(x.id) };
+              return { u, m, poly: modelPoly(dsMap, m) };
+            })
+          : []
+      ),
+    ],
+    [table, units, trays, dsMap]
+  );
+
+  const selected = useMemo(() => shown.filter((t) => selection.has(t.m.id)), [shown, selection]);
+  const placed = useMemo(() => selected.filter((t) => !t.u.reserve), [selected]);
   const selSide = selected[0]?.u.side ?? null;
   const lead = selected[0] ?? null;
   const target = useMemo(
@@ -359,15 +426,15 @@ export const BattleTestView: React.FC<Props> = ({
   }, [table, map]);
 
   const warnings = useMemo(() => {
-    if (!lead) return [];
+    if (!lead || lead.u.reserve) return [];
     const out = new Set<string>();
-    for (const s of selected) problems.get(s.m.id)?.forEach((p) => out.add(p));
+    for (const s of placed) problems.get(s.m.id)?.forEach((p) => out.add(p));
     if (!isCoherent(lead.u, dsMap)) out.add('Einheit ist nicht in Kohärenz (≤ 2″ zu einem, ≤ 9″ zu allen Modellen).');
     if (state.turn === 0) {
       const zone = lead.u.side === state.attacker ? map.zones.attacker : map.zones.defender;
-      if (selected.some((s) => !polyWithin(s.poly, zone))) out.add('Steht nicht vollständig in der Aufstellungszone.');
+      if (placed.some((s) => !polyWithin(s.poly, zone))) out.add('Steht nicht vollständig in der Aufstellungszone.');
     } else {
-      for (const s of selected) {
+      for (const s of placed) {
         const d = Math.hypot(s.m.x - s.m.sx, s.m.y - s.m.sy);
         const mv = modelProfile(dsMap.get(s.m.dsId), s.m.line)?.m ?? 0;
         if (d > mv + 0.05) out.add(`Weiter als die Bewegung von ${mv}″ bewegt (nur mit Advance oder Charge erlaubt).`);
@@ -381,17 +448,21 @@ export const BattleTestView: React.FC<Props> = ({
       }
     }
     return [...out];
-  }, [lead, selected, problems, dsMap, state.turn, state.attacker, map]);
+  }, [lead, placed, problems, dsMap, state.turn, state.attacker, map]);
 
   // --- Sicht und Ringe (folgen dem Ziehen leicht verzögert) ----------------------
   const slowDrag = useDeferredValue(drag);
   const overlayModels = useMemo(
     () =>
-      selected.slice(0, 24).map((s) => {
-        if (!slowDrag?.ids.has(s.m.id)) return s;
-        const m = { ...s.m, x: s.m.x + slowDrag.dx, y: s.m.y + slowDrag.dy };
-        return { ...s, m, poly: modelPoly(dsMap, m) };
-      }),
+      selected
+        .slice(0, 24)
+        .map((s) => {
+          if (!slowDrag?.ids.has(s.m.id)) return s;
+          const m = { ...s.m, x: s.m.x + slowDrag.dx, y: s.m.y + slowDrag.dy };
+          return { ...s, m, poly: modelPoly(dsMap, m) };
+        })
+        // Neben dem Tisch gibt es weder Sicht noch Reichweite, beim Hereinziehen schon
+        .filter((s) => isOnTable(s.m.x, s.m.y)),
     [selected, slowDrag, dsMap]
   );
 
@@ -449,14 +520,14 @@ export const BattleTestView: React.FC<Props> = ({
   // --- Was sieht die Auswahl? ---------------------------------------------------
   const statuses = useMemo(() => {
     const out = new Map<string, { status: SightStatus; inRange: boolean }>();
-    if (!selSide) return out;
-    const obs = selected.map((s) => ({
-      o: makeObserver(map, s.poly, [s.m.x, s.m.y], selected.length > 5 ? 6 : 12),
+    if (!selSide || placed.length === 0) return out;
+    const obs = placed.map((s) => ({
+      o: makeObserver(map, s.poly, [s.m.x, s.m.y], placed.length > 5 ? 6 : 12),
       range: modelRange(s.u, s.m).range,
     }));
     for (const t of table) {
       if (t.u.side === selSide) continue;
-      const to = makeObserver(map, t.poly, [t.m.x, t.m.y], selected.length > 5 ? 6 : 12);
+      const to = makeObserver(map, t.poly, [t.m.x, t.m.y], placed.length > 5 ? 6 : 12);
       const info = {
         keywords: dsMap.get(t.m.dsId)?.keywords ?? [],
         shotRecently: t.u.shotTurn !== null && state.turn - t.u.shotTurn <= 1,
@@ -472,7 +543,7 @@ export const BattleTestView: React.FC<Props> = ({
       out.set(t.m.id, { status: best, inRange });
     }
     return out;
-  }, [selected, selSide, table, map, dsMap, modelRange, opt.walls, opt.unlimited, state.turn]);
+  }, [placed, selSide, table, map, dsMap, modelRange, opt.walls, opt.unlimited, state.turn]);
 
   const seenUnits = useMemo(() => {
     const m = new Map<string, { name: string; id: string; best: SightStatus; inRange: boolean }>();
@@ -503,17 +574,17 @@ export const BattleTestView: React.FC<Props> = ({
   }, [target, selected, selSide, map, dsMap, phase, state.turn, abilityMode, mods, ctx, rules, charged, heavy, opt.walls, ignorePositions, disabledWeapons]);
 
   const targetLine = useMemo(() => {
-    if (!target || target.reserve || selected.length === 0) return null;
+    if (!target || target.reserve || placed.length === 0) return null;
     let best: { d: number; a: Poly; b: Poly } | null = null;
     for (const m of aliveModels(target)) {
       const p = modelPoly(dsMap, m);
-      for (const s of selected) {
+      for (const s of placed) {
         const d = polyDistance(s.poly, p);
         if (!best || d < best.d) best = { d, a: s.poly, b: p };
       }
     }
     return best ? { ...closest(best.a, best.b), label: `${best.d.toFixed(1)}″` } : null;
-  }, [target, selected, dsMap]);
+  }, [target, placed, dsMap]);
 
   const objectiveControl = useMemo(() => {
     const m = new Map<number, { own: number; enemy: number }>();
@@ -530,9 +601,9 @@ export const BattleTestView: React.FC<Props> = ({
     return m;
   }, [table, map, dsMap]);
 
+  const labels = useMemo(() => unitLabels(units), [units]);
   const tokens = useMemo<BoardToken[]>(() => {
-    const labels = new Map(units.map((u) => [u.id, initials(u.name)]));
-    return table.map(({ u, m }) => {
+    return shown.map(({ u, m }) => {
       const d = drag?.ids.has(m.id) ? drag : null;
       const x = m.x + (d?.dx ?? 0);
       const y = m.y + (d?.dy ?? 0);
@@ -543,35 +614,54 @@ export const BattleTestView: React.FC<Props> = ({
         id: m.id, side: u.side, x, y, rot: m.rot, base: modelBase(dsMap, m),
         label: leader ? '' : labels.get(u.id)!, title: `${u.name}${prof?.model ? ` · ${prof.model}` : ''}`, leader,
         wounds: prof && m.w < prof.w ? String(m.w) : '',
-        selected: selection.has(m.id), targeted: u.id === targetId, warn: problems.has(m.id) && !d,
+        selected: selection.has(m.id), targeted: u.id === targetId, warn: !u.reserve && problems.has(m.id) && !d,
         status: st?.status ?? null, inRange: st?.inRange ?? false,
-        from: state.turn > 0 && Math.hypot(x - m.sx, y - m.sy) > 0.05 ? [m.sx, m.sy] : null,
+        from: state.turn > 0 && !u.reserve && Math.hypot(x - m.sx, y - m.sy) > 0.05 ? [m.sx, m.sy] : null,
       };
     });
-  }, [table, units, drag, dsMap, statuses, selection, targetId, problems, state.turn]);
+  }, [shown, labels, drag, dsMap, statuses, selection, targetId, problems, state.turn]);
 
   const dragLabel = useMemo(() => {
     if (!drag) return null;
-    const t = table.find((x) => x.m.id === drag.id);
-    if (!t) return null;
+    const t = shown.find((x) => x.m.id === drag.id);
+    if (!t || t.u.reserve) return null;
     const x = t.m.x + drag.dx;
     const y = t.m.y + drag.dy;
     const base = modelBase(dsMap, t.m);
-    const at: Pt = [x + (opt.rotation === 90 ? base.l / 2 + 1 : 0), y - (opt.rotation === 90 ? 0 : base.l / 2 + 1)];
+    const above = dirFromScreen(rotation, [0, -(base.l / 2 + 1)]);
+    const at: Pt = [x + above[0], y + above[1]];
     if (state.turn === 0) return { at, text: `${Math.hypot(drag.dx, drag.dy).toFixed(1)}″`, bad: false };
     const d = Math.hypot(x - t.m.sx, y - t.m.sy);
     const mv = (modelProfile(dsMap.get(t.m.dsId), t.m.line)?.m ?? 0) + (opt.advance ? opt.advRoll : 0);
     return { at, text: `${d.toFixed(1)} / ${mv}″`, bad: d > mv + 0.05 };
-  }, [drag, table, dsMap, state.turn, opt.advance, opt.advRoll, opt.rotation]);
+  }, [drag, shown, dsMap, state.turn, opt.advance, opt.advRoll, rotation]);
+
+  const focus = useMemo(() => {
+    const own = shown.filter((t) => t.u.id === focusUnit);
+    if (own.length === 0 || drag) return null;
+    const b = bbox(own.flatMap((t) => t.poly));
+    const at: Pt = [(b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2];
+    return { id: focusUnit!, at, r: Math.hypot(b.x1 - b.x0, b.y1 - b.y0) / 2 + 0.7 };
+  }, [shown, focusUnit, drag]);
 
   // --- Eingaben -------------------------------------------------------------------
   const selectIds = (ids: string[]) => {
     setSelection(new Set(ids));
+    setFocusUnit(null);
     setRangeKey('max');
     setDisabledWeapons(new Set());
     setTab('select');
   };
   const unitIds = (u: BattleUnit) => aliveModels(u).map((m) => m.id);
+
+  /** Aus der Einheitenliste: nur auf dem Feld hervorheben, die Liste bleibt offen. */
+  const highlightUnit = (u: BattleUnit) => {
+    setSelection(new Set(unitIds(u)));
+    setTargetId(null);
+    setRangeKey('max');
+    setDisabledWeapons(new Set());
+    setFocusUnit(u.id);
+  };
 
   const onTap = (id: string, additive: boolean, whole: boolean) => {
     const u = unitOf.get(id);
@@ -598,7 +688,9 @@ export const BattleTestView: React.FC<Props> = ({
     if (!u) return;
     let ids = drag?.ids;
     if (!ids) {
-      ids = selection.has(id) ? selection : new Set(wholeUnits ? unitIds(u) : [id]);
+      const base = selection.has(id) ? selection : new Set(wholeUnits ? unitIds(u) : [id]);
+      // Aus der Ablage kommt immer die ganze Einheit auf den Tisch
+      ids = new Set([...base].flatMap((x) => (unitOf.get(x)?.reserve ? unitIds(unitOf.get(x)!) : [x])));
       if (!selection.has(id) && (!selSide || selSide === u.side)) selectIds([...ids]);
     }
     if (!done) {
@@ -607,18 +699,31 @@ export const BattleTestView: React.FC<Props> = ({
     }
     const moved = ids;
     setDrag(null);
-    commit((s) => ({
-      ...s,
-      units: s.units.map((x) =>
-        x.models.some((m) => moved.has(m.id))
-          ? { ...x, models: x.models.map((m) => (moved.has(m.id) ? { ...m, x: m.x + dx, y: m.y + dy } : m)) }
-          : x
-      ),
-    }));
+    commit((s) => {
+      let changed = false;
+      const units = s.units.map((x) => {
+        if (!x.models.some((m) => moved.has(m.id))) return x;
+        if (x.reserve) {
+          const spots = trays[x.side].positions;
+          const models = x.models.map((m) => {
+            const p = spots.get(m.id);
+            if (!p) return m;
+            const at = { x: p.x + dx, y: p.y + dy };
+            return { ...m, ...at, rot: p.rot, sx: at.x, sy: at.y };
+          });
+          if (!aliveModels({ ...x, models }).some((m) => isOnTable(m.x, m.y))) return x;
+          changed = true;
+          return { ...x, reserve: false, models };
+        }
+        changed = true;
+        return { ...x, models: x.models.map((m) => (moved.has(m.id) ? { ...m, x: m.x + dx, y: m.y + dy } : m)) };
+      });
+      return changed ? { ...s, units: offTableToReserve(units) } : s;
+    });
   };
 
   const onMarquee = (a: Pt, b: Pt) => {
-    const hit = table.filter(
+    const hit = shown.filter(
       ({ m }) =>
         m.x >= Math.min(a[0], b[0]) && m.x <= Math.max(a[0], b[0]) &&
         m.y >= Math.min(a[1], b[1]) && m.y <= Math.max(a[1], b[1])
@@ -646,11 +751,12 @@ export const BattleTestView: React.FC<Props> = ({
   /** Dreht die Auswahl um ihren gemeinsamen Mittelpunkt. */
   const rotateSelection = useCallback(
     (deg: number) => {
-      if (selected.length === 0) return;
-      const cx = selected.reduce((s, x) => s + x.m.x, 0) / selected.length;
-      const cy = selected.reduce((s, x) => s + x.m.y, 0) / selected.length;
+      if (placed.length === 0) return;
+      const cx = placed.reduce((s, x) => s + x.m.x, 0) / placed.length;
+      const cy = placed.reduce((s, x) => s + x.m.y, 0) / placed.length;
       const a = (deg * Math.PI) / 180;
-      editModels((m) => {
+      editModels((m, u) => {
+        if (u.reserve) return m;
         const dx = m.x - cx;
         const dy = m.y - cy;
         return {
@@ -661,7 +767,7 @@ export const BattleTestView: React.FC<Props> = ({
         };
       });
     },
-    [selected, editModels]
+    [placed, editModels]
   );
 
   useEffect(() => {
@@ -685,14 +791,14 @@ export const BattleTestView: React.FC<Props> = ({
 
   const placeFromReserve = (u: BattleUnit) => {
     const zone = u.side === state.attacker ? map.zones.attacker : map.zones.defender;
-    const placed = autoDeploy([u], zone, map, dsMap, table.map((t) => t.poly))[0];
-    if (placed.reserve) {
+    const spot = autoDeploy([u], zone, map, dsMap, table.map((t) => t.poly))[0];
+    if (spot.reserve) {
       setNote(`Für „${u.name}“ ist in der Aufstellungszone kein Platz frei.`);
       return;
     }
-    setUnit(u.id, () => placed);
+    setUnit(u.id, () => spot);
     setNote(null);
-    selectIds(unitIds(placed));
+    highlightUnit(spot);
   };
 
   const doRoll = (): AttackRoll | null => {
@@ -722,6 +828,7 @@ export const BattleTestView: React.FC<Props> = ({
   };
 
   const nextTurn = () => {
+    if (state.turn === 0) setSetupOpen(false);
     commit((s) => ({
       ...s,
       turn: s.turn + 1,
@@ -732,11 +839,26 @@ export const BattleTestView: React.FC<Props> = ({
   };
 
   const changeSetup = (fn: (s: BattleState) => BattleState) => {
-    commit((s) => {
-      const next = { ...fn(s), turn: 0 };
-      return withLayout(next, dsMap, ['own', 'enemy']);
-    });
+    commit((s) => withLayout(s, fn(s)));
     clearSelection();
+  };
+  /** Rollen tauschen; die Karten sind punktsymmetrisch, die Aufstellung wandert daher mit. */
+  const swapSides = () =>
+    changeSetup((s) => ({
+      ...s,
+      attacker: other(s.attacker),
+      units: s.units.map((u) => ({
+        ...u,
+        models: u.models.map((m) => ({
+          ...m, x: BOARD_W - m.x, y: BOARD_H - m.y, sx: BOARD_W - m.sx, sy: BOARD_H - m.sy, rot: (m.rot + 180) % 360,
+        })),
+      })),
+    }));
+  const autoPlace = (side: SideId) => {
+    const next = deploySide(stateRef.current, dsMap, side);
+    commit(() => next);
+    const left = next.units.filter((u) => u.side === side && u.reserve && aliveModels(u).length > 0).length;
+    setNote(left > 0 ? `${left} Einheiten passen nicht mehr in die Aufstellungszone und stehen noch neben dem Tisch.` : null);
   };
 
   const activeSide: SideId | null =
@@ -818,12 +940,28 @@ export const BattleTestView: React.FC<Props> = ({
   return (
     <div className="space-y-3">
       <div className="bg-[#101826] border border-[#1E2B3E] rounded-xl p-3 space-y-2.5">
-        <div className="flex flex-col md:flex-row gap-2.5">
-          {armyHeader('own')}
-          {armyHeader('enemy')}
-        </div>
+        {setupOpen && (
+          <div className="flex flex-col md:flex-row gap-2.5">
+            {armyHeader('own')}
+            {armyHeader('enemy')}
+          </div>
+        )}
         {note && <div className="text-xs text-amber-200">{note}</div>}
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button" onClick={() => setSetupOpen((v) => !v)} aria-expanded={setupOpen}
+            className={`${btn} inline-flex items-center gap-1`}
+          >
+            {setupOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            Armeen
+          </button>
+          {!setupOpen && (
+            <span className="text-xs truncate max-w-full lg:max-w-[36rem]">
+              <span className="text-sky-300">{state.own?.label ?? 'Keine Liste'}</span>
+              <span className="text-[#6E8099]"> gegen </span>
+              <span className="text-rose-300">{state.enemy?.label ?? 'keine Liste'}</span>
+            </span>
+          )}
           <div className="flex rounded-lg border border-[#253347] bg-[#0A0F1A] p-0.5" role="group" aria-label="Kartenlayout">
             {layoutOptions.map((l) => (
               <button
@@ -836,7 +974,7 @@ export const BattleTestView: React.FC<Props> = ({
             ))}
           </div>
           <span className="text-xs text-[#8C9DB5]">{DEPLOYMENT_LABELS[layout.deployment]}</span>
-          <button type="button" className={btn} onClick={() => changeSetup((s) => ({ ...s, attacker: other(s.attacker) }))}>
+          <button type="button" className={btn} onClick={swapSides}>
             Seiten tauschen
           </button>
           <span className="flex-1" />
@@ -864,7 +1002,7 @@ export const BattleTestView: React.FC<Props> = ({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] gap-3 items-start">
+      <div className={`grid grid-cols-1 gap-3 items-start ${panelOpen ? 'lg:grid-cols-[minmax(0,1fr)_340px]' : ''}`}>
         <div className="bg-[#101826] border border-[#1E2B3E] rounded-xl overflow-hidden">
           <div className="flex flex-wrap items-center gap-1.5 p-2 border-b border-[#1E2B3E]">
             <div className="flex rounded-lg border border-[#253347] bg-[#0A0F1A] p-0.5" role="group" aria-label="Auswahl per Klick">
@@ -892,10 +1030,28 @@ export const BattleTestView: React.FC<Props> = ({
             </button>
             <Chip on={opt.dims} onClick={() => set('dims', !opt.dims)} title="Gedruckte Geländemaße des Event Companion">Maße</Chip>
             <Chip on={opt.grid} onClick={() => set('grid', !opt.grid)} title="Raster: 1″, kräftig alle 6″">Raster</Chip>
+            {[
+              { Icon: ZoomIn, l: 'Vergrößern', f: () => boardRef.current?.zoomIn() },
+              { Icon: ZoomOut, l: 'Verkleinern', f: () => boardRef.current?.zoomOut() },
+              { Icon: Maximize, l: 'Alles zeigen', f: () => boardRef.current?.reset() },
+            ].map(({ Icon, l, f }) => (
+              <button key={l} type="button" onClick={f} aria-label={l} title={l} className={btn}>
+                <Icon className="w-3.5 h-3.5" />
+              </button>
+            ))}
+            <span className="flex-1" />
+            <button
+              type="button" onClick={() => setPanelOpen((v) => !v)} aria-pressed={panelOpen}
+              title={panelOpen ? 'Seitenbereich ausblenden, mehr Platz für den Tisch' : 'Werte, Einheiten, Karte, Würfel und Speichern einblenden'}
+              className={`${btn} hidden lg:inline-flex items-center gap-1`}
+            >
+              <PanelRight className="w-3.5 h-3.5" /> {panelOpen ? 'Bereich ausblenden' : 'Bereich einblenden'}
+            </button>
           </div>
           <div>
             <BattleBoard
-              map={map} rotation={opt.rotation} tokens={tokens} rings={rings} sight={sight} attackerSide={state.attacker}
+              ref={boardRef}
+              map={map} rotation={rotation} trays={trays} focus={focus} tokens={tokens} rings={rings} sight={sight} attackerSide={state.attacker}
               showDims={opt.dims} showGrid={opt.grid} objectiveControl={objectiveControl}
               targetLine={drag ? null : targetLine} dragLabel={dragLabel}
               tool={measure ? 'measure' : 'select'} multi={multi}
@@ -960,7 +1116,7 @@ export const BattleTestView: React.FC<Props> = ({
           </div>
         </div>
 
-        <aside className="bg-[#101826] border border-[#1E2B3E] rounded-xl lg:max-h-[calc(100vh-7rem)] flex flex-col">
+        <aside className={`bg-[#101826] border border-[#1E2B3E] rounded-xl lg:max-h-[calc(100vh-7rem)] flex flex-col ${panelOpen ? '' : 'lg:hidden'}`}>
           <div className="grid grid-cols-5 border-b border-[#1E2B3E]" role="tablist">
             {tabs.map((t) => (
               <button
@@ -1002,7 +1158,8 @@ export const BattleTestView: React.FC<Props> = ({
                   <p className="text-xs text-[#94A3B8] leading-relaxed">
                     Tippe eine Base an, um Werte, Sicht und Reichweiten zu sehen. Danach eine gegnerische Einheit
                     antippen: Dann erscheinen hier die Wahrscheinlichkeiten. Doppelklick wählt die ganze Einheit,
-                    Ziehen bewegt.
+                    Ziehen bewegt. Neue Listen und Reserven stehen neben dem Tisch: Einheit aufs Feld ziehen zum
+                    Aufstellen, zurück neben den Tisch ziehen für Reserve.
                   </p>
                 )}
                 {lead && target && target.side !== selSide && (
@@ -1058,14 +1215,17 @@ export const BattleTestView: React.FC<Props> = ({
                     </div>
                     {units.filter((u) => u.side === side).map((u) => {
                       const alive = aliveModels(u).length;
+                      const active = u.models.some((m) => selection.has(m.id));
                       return (
-                        <div key={u.id} className="flex items-center gap-2 text-[11px] border-t border-[#1A2434] py-1">
+                        <div
+                          key={u.id}
+                          className={`flex items-center gap-2 text-[11px] border-t border-[#1A2434] px-1.5 rounded ${active ? 'bg-yellow-300/15' : 'hover:bg-[#162235]'}`}
+                        >
                           <button
-                            type="button" disabled={u.reserve || alive === 0}
-                            onClick={() => { setTargetId(null); selectIds(unitIds(u)); }}
-                            className="flex-1 min-w-0 text-left truncate text-[#E6EDF5] hover:text-amber-200 disabled:text-[#6E8099] cursor-pointer disabled:cursor-default"
+                            type="button" disabled={alive === 0} aria-pressed={active} onClick={() => highlightUnit(u)}
+                            className={`flex-1 min-w-0 text-left truncate py-1.5 disabled:text-[#6E8099] cursor-pointer disabled:cursor-default ${active ? 'text-yellow-200' : 'text-[#E6EDF5]'}`}
                           >
-                            <span className="font-mono text-[#8C9DB5]">{initials(u.name)}</span> {u.name}
+                            <span className="font-mono text-[#8C9DB5]">{labels.get(u.id)}</span> {u.name}
                           </button>
                           <span className={`font-mono ${alive < u.models.length ? 'text-red-300' : 'text-[#8C9DB5]'}`}>{alive}/{u.models.length}</span>
                           {alive < u.models.length && (
@@ -1089,13 +1249,34 @@ export const BattleTestView: React.FC<Props> = ({
                         </div>
                       );
                     })}
-                    {!units.some((u) => u.side === side) && <p className="text-[11px] text-[#6E8099]">Noch keine Liste gewählt.</p>}
+                    {units.some((u) => u.side === side) ? (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        <button
+                          type="button" className={btn} onClick={() => autoPlace(side)}
+                          disabled={!reserves.some((u) => u.side === side)}
+                        >
+                          Automatisch aufstellen
+                        </button>
+                        <button
+                          type="button" className={btn}
+                          disabled={!units.some((u) => u.side === side && !u.reserve)}
+                          onClick={() =>
+                            commit((s) => ({ ...s, units: s.units.map((u) => (u.side === side ? { ...u, reserve: true } : u)) }))
+                          }
+                        >
+                          Alle neben den Tisch
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-[#6E8099]">Noch keine Liste gewählt.</p>
+                    )}
                   </div>
                 ))}
-                {reserves.length > 0 && <p className="text-[11px] text-amber-200">{reserves.length} Einheiten in Reserve.</p>}
-                <button type="button" className={btn} disabled={units.length === 0} onClick={() => changeSetup((s) => s)}>
-                  Alles neu aufstellen
-                </button>
+                {reserves.length > 0 && (
+                  <p className="text-[11px] text-amber-200">
+                    {reserves.length} {reserves.length === 1 ? 'Einheit steht' : 'Einheiten stehen'} neben dem Tisch.
+                  </p>
+                )}
               </>
             )}
 
@@ -1130,6 +1311,10 @@ export const BattleTestView: React.FC<Props> = ({
                       <span className="w-3 h-3 rounded-full border-2" style={{ borderColor: l.c }} /> {l.t}
                     </div>
                   ))}
+                  <div className="flex items-center gap-2">
+                    <span className="w-3 h-3 rounded-full border-2" style={{ borderColor: WARN_COLOR }} /> Regelproblem
+                    (überlappt, ragt über den Tischrand, steht in Dense-Gelände)
+                  </div>
                   <div className="text-[#6E8099]">Blasser Rand: außer Reichweite. Abgedunkelt: keine Sicht.</div>
                 </div>
                 {(['own', 'enemy'] as SideId[]).map((side) => {
@@ -1177,7 +1362,7 @@ export const BattleTestView: React.FC<Props> = ({
                         {new Date(s.at).toLocaleString('de-DE')} · {s.state.turn === 0 ? 'Aufstellung' : `Runde ${Math.ceil(s.state.turn / 2)}`}
                       </div>
                     </div>
-                    <button type="button" className={btn} onClick={() => { commit(() => s.state); clearSelection(); }}>Laden</button>
+                    <button type="button" className={btn} onClick={() => { commit(() => ({ ...s.state, units: offTableToReserve(s.state.units) })); clearSelection(); }}>Laden</button>
                     <button
                       type="button" className={btn} title="Mit dem aktuellen Stand überschreiben"
                       onClick={() => setSaves((all) => all.map((x) => (x.id === s.id ? { ...x, at: new Date().toISOString(), state } : x)))}

@@ -1,11 +1,10 @@
-import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { BaseShape } from '../../battlefield/bases';
 import { polyPath, Poly, Pt } from '../../battlefield/geometry';
 import { SightStatus, VisibleRegion } from '../../battlefield/los';
 import { BattleMap, BOARD_H, BOARD_W, ObjectiveKind, pieceCorners } from '../../battlefield/maps';
 import { SideId } from '../../battlefield/army';
-
-export type BoardRotation = 0 | 90 | 180 | 270;
+import { BoardRotation, toScreen, Tray } from '../../battlefield/tray';
 
 export const SIDE_COLORS: Record<SideId, { fill: string; stroke: string }> = {
   own: { fill: '#0369a1', stroke: '#7dd3fc' },
@@ -14,6 +13,8 @@ export const SIDE_COLORS: Record<SideId, { fill: string; stroke: string }> = {
 
 export const DENSE_COLOR = '#22c55e';
 export const LIGHT_COLOR = '#fb923c';
+
+export const WARN_COLOR = '#ff3b30';
 
 const STATUS_COLORS: Record<SightStatus, string> = {
   visible: '#4ade80',
@@ -58,13 +59,23 @@ export interface BoardRegion {
   clip: Poly | null;
 }
 
+export interface BoardHandle {
+  zoomIn: () => void;
+  zoomOut: () => void;
+  reset: () => void;
+}
+
 export interface BoardProps {
+  ref?: React.Ref<BoardHandle>;
   map: BattleMap;
   rotation: BoardRotation;
   tokens: BoardToken[];
   rings: BoardRing[];
   sight: BoardRegion[];
   attackerSide: SideId;
+  trays: Record<SideId, Tray & { title: string }>;
+  /** Hervorgehobene Einheit (aus der Einheitenliste). */
+  focus: { id: string; at: Pt; r: number } | null;
   showDims: boolean;
   showGrid: boolean;
   objectiveControl: Map<number, { own: number; enemy: number }>;
@@ -273,6 +284,12 @@ const Token = memo(function Token({ t, up }: { t: BoardToken; up: number }) {
         />
       )}
       <g transform={`translate(${t.x} ${t.y}) rotate(${t.rot})`}>
+        {t.warn && (
+          <path
+            d={polyPath(t.base.poly)} fill="none" stroke={WARN_COLOR} strokeLinejoin="round"
+            strokeWidth={s && s !== 'blocked' ? 0.9 : 0.55}
+          />
+        )}
         {s && s !== 'blocked' && (
           <path
             d={polyPath(t.base.poly)} fill="none" stroke={STATUS_COLORS[s]} strokeWidth={0.42}
@@ -281,9 +298,9 @@ const Token = memo(function Token({ t, up }: { t: BoardToken; up: number }) {
         )}
         <path
           d={polyPath(t.base.poly)}
-          fill={t.warn ? '#7f1d1d' : c.fill}
+          fill={c.fill}
           fillOpacity={0.92}
-          stroke={t.selected ? '#fde047' : t.targeted ? '#ffffff' : t.warn ? '#ef4444' : c.stroke}
+          stroke={t.selected ? '#fde047' : t.targeted ? '#ffffff' : c.stroke}
           strokeWidth={t.selected || t.targeted ? 0.2 : 0.09}
           strokeDasharray={t.base.flying ? '0.3 0.12' : undefined}
         />
@@ -319,33 +336,62 @@ type Gesture =
 const MARGIN = 0.8;
 
 export const BattleBoard: React.FC<BoardProps> = (props) => {
-  const { map, rotation, tokens, rings, sight, tool, multi } = props;
+  const { map, rotation, tokens, rings, sight, tool, multi, trays, focus } = props;
   const up = UPRIGHT[rotation];
   const landscape = rotation === 90 || rotation === 270;
   const W = landscape ? BOARD_H : BOARD_W;
   const H = landscape ? BOARD_W : BOARD_H;
+  // Gesamte Ansicht: Tisch plus beide Ablagen
+  const rects = [trays.own.rect, trays.enemy.rect];
+  const x0 = Math.min(0, ...rects.map((q) => q.x)) - MARGIN;
+  const y0 = Math.min(0, ...rects.map((q) => q.y)) - MARGIN;
+  const fullW = Math.max(W, ...rects.map((q) => q.x + q.w)) + MARGIN - x0;
+  const fullH = Math.max(H, ...rects.map((q) => q.y + q.h)) + MARGIN - y0;
+  const homeX = x0 + fullW / 2;
+  const homeY = y0 + fullH / 2;
 
   const svgRef = useRef<SVGSVGElement | null>(null);
   const boardRef = useRef<SVGGElement | null>(null);
   const gesture = useRef<Gesture | null>(null);
   const pointers = useRef(new Map<number, Pt>());
   const lastTap = useRef<{ id: string; t: number } | null>(null);
-  const [view, setView] = useState({ z: 1, cx: W / 2, cy: H / 2 });
+  const [zoom, setZoom] = useState({ z: 1, cx: homeX, cy: homeY });
+  const view = zoom.z === 1 ? { z: 1, cx: homeX, cy: homeY } : zoom;
   const [box, setBox] = useState<{ a: Pt; b: Pt } | null>(null);
   const [ruler, setRuler] = useState<{ a: Pt; b: Pt } | null>(null);
 
-  useEffect(() => setView({ z: 1, cx: W / 2, cy: H / 2 }), [W, H]);
+  useEffect(() => setZoom((v) => ({ ...v, z: 1 })), [rotation]);
+  // Beim Durchklicken der Einheitenliste vergrößerte Ansicht zur Einheit schieben
+  const focusId = focus?.id;
+  useEffect(() => {
+    if (!focus) return;
+    const [cx, cy] = toScreen(rotation, focus.at);
+    setZoom((v) => (v.z === 1 ? v : { ...v, cx, cy }));
+    // Nur beim Wechsel der Einheit, nicht bei jeder Bewegung
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusId]);
   useEffect(() => {
     if (tool !== 'measure') setRuler(null);
   }, [tool]);
 
   const zoomTo = useCallback(
     (z: number) =>
-      setView((v) => {
-        const nz = Math.max(1, Math.min(8, z));
-        return nz === 1 ? { z: 1, cx: W / 2, cy: H / 2 } : { ...v, z: nz };
-      }),
-    [W, H]
+      setZoom((v) => ({
+        z: Math.max(1, Math.min(8, z)),
+        cx: v.z === 1 ? homeX : v.cx,
+        cy: v.z === 1 ? homeY : v.cy,
+      })),
+    [homeX, homeY]
+  );
+
+  useImperativeHandle(
+    props.ref,
+    () => ({
+      zoomIn: () => zoomTo(view.z * 1.5),
+      zoomOut: () => zoomTo(view.z / 1.5),
+      reset: () => zoomTo(1),
+    }),
+    [zoomTo, view.z]
   );
 
   useEffect(() => {
@@ -357,16 +403,17 @@ export const BattleBoard: React.FC<BoardProps> = (props) => {
       if (!m) return;
       const px = (e.clientX - m.e) / m.a;
       const py = (e.clientY - m.f) / m.d;
-      setView((v) => {
+      setZoom((v) => {
         const nz = Math.max(1, Math.min(8, v.z * Math.exp(-e.deltaY * 0.0015)));
-        if (nz === 1) return { z: 1, cx: W / 2, cy: H / 2 };
         const k = v.z / nz;
-        return { z: nz, cx: px + (v.cx - px) * k, cy: py + (v.cy - py) * k };
+        const cx = v.z === 1 ? homeX : v.cx;
+        const cy = v.z === 1 ? homeY : v.cy;
+        return { z: nz, cx: px + (cx - px) * k, cy: py + (cy - py) * k };
       });
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [W, H]);
+  }, [homeX, homeY]);
 
   const toBoard = (e: { clientX: number; clientY: number }): Pt => {
     const m = boardRef.current?.getScreenCTM();
@@ -420,7 +467,7 @@ export const BattleBoard: React.FC<BoardProps> = (props) => {
       g.moved = true;
       const m = svgRef.current?.getScreenCTM();
       if (m && view.z > 1) {
-        setView((v) => ({ ...v, cx: g.ox - (e.clientX - g.sx) / m.a, cy: g.oy - (e.clientY - g.sy) / m.d }));
+        setZoom((v) => ({ ...v, cx: g.ox - (e.clientX - g.sx) / m.a, cy: g.oy - (e.clientY - g.sy) / m.d }));
       }
       return;
     }
@@ -469,8 +516,8 @@ export const BattleBoard: React.FC<BoardProps> = (props) => {
     setBox(null);
   };
 
-  const vw = (W + 2 * MARGIN) / view.z;
-  const vh = (H + 2 * MARGIN) / view.z;
+  const vw = fullW / view.z;
+  const vh = fullH / view.z;
   const ringPaths = useMemo(
     () => rings.map((r) => ({ ...r, d: r.polys.map(polyPath).join('') })),
     [rings]
@@ -478,8 +525,8 @@ export const BattleBoard: React.FC<BoardProps> = (props) => {
 
   return (
     <div
-      className="relative w-full mx-auto max-h-[66vh] lg:max-h-[calc(100vh-21rem)] min-h-[320px]"
-      style={{ aspectRatio: `${W + 2 * MARGIN} / ${H + 2 * MARGIN}` }}
+      className="relative w-full mx-auto max-h-[66vh] lg:max-h-[calc(100vh-16.5rem)] min-h-[320px]"
+      style={{ aspectRatio: `${fullW} / ${fullH}` }}
     >
       <svg
         ref={svgRef}
@@ -512,6 +559,21 @@ export const BattleBoard: React.FC<BoardProps> = (props) => {
             </mask>
           ))}
         </defs>
+        {(['own', 'enemy'] as SideId[]).map((side) => {
+          const { rect: q, edge, title } = trays[side];
+          const c = SIDE_COLORS[side].stroke;
+          return (
+            <g key={side} data-tray={side} style={{ pointerEvents: 'none' }}>
+              <rect
+                x={q.x} y={q.y} width={q.w} height={q.h} rx={0.6} fill={c} fillOpacity={0.05}
+                stroke={c} strokeOpacity={0.45} strokeWidth={0.08} strokeDasharray="0.5 0.35"
+              />
+              <Label x={q.x + q.w / 2} y={edge === 'bottom' ? q.y + q.h - 0.85 : q.y + 0.85} up={0} size={0.82} fill={c}>
+                {title}
+              </Label>
+            </g>
+          );
+        })}
         <g ref={boardRef} transform={MATRIX[rotation]}>
           <Terrain
             map={map} up={up} attackerSide={props.attackerSide}
@@ -542,6 +604,12 @@ export const BattleBoard: React.FC<BoardProps> = (props) => {
           {tokens.map((t) => (
             <Token key={t.id} t={t} up={up} />
           ))}
+          {focus && (
+            <circle
+              key={focus.id} className="battle-focus" cx={focus.at[0]} cy={focus.at[1]} r={focus.r}
+              fill="none" stroke="#fde047" strokeWidth={0.22} style={{ pointerEvents: 'none' }}
+            />
+          )}
           {map.areas.filter((a) => a.objective).map((a) => {
             const oc = props.objectiveControl.get(a.id) ?? { own: 0, enemy: 0 };
             const holder = oc.own > oc.enemy ? 'own' : oc.enemy > oc.own ? 'enemy' : null;
@@ -595,20 +663,6 @@ export const BattleBoard: React.FC<BoardProps> = (props) => {
           )}
         </g>
       </svg>
-      <div className="absolute right-2 bottom-2 flex flex-col gap-1">
-        {[
-          { t: '+', l: 'Vergrößern', f: () => zoomTo(view.z * 1.5) },
-          { t: '−', l: 'Verkleinern', f: () => zoomTo(view.z / 1.5) },
-          { t: '⤢', l: 'Ganzen Tisch zeigen', f: () => zoomTo(1) },
-        ].map((b) => (
-          <button
-            key={b.t} type="button" onClick={b.f} aria-label={b.l} title={b.l}
-            className="w-8 h-8 rounded-lg bg-[#0A0F1A]/85 border border-[#253347] text-[#E6EDF5] text-base leading-none hover:border-amber-500/60 cursor-pointer"
-          >
-            {b.t}
-          </button>
-        ))}
-      </div>
     </div>
   );
 };
