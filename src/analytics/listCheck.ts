@@ -180,6 +180,9 @@ export interface EvaluatedListUnitRow {
   isHammer: boolean;
   vsTeqModels: number; // models killed vs T6/W3/2+ 4++ (across quantity)
   vsT12Wounds: number; // wounds dealt vs T12/W16/2+ Land Raider (across quantity)
+  vsHordePts: number; // points killed vs T3 infantry (across quantity)
+  vsTeqPts: number; // points killed vs T6/W3/2+ 4++ (across quantity)
+  vsT12Pts: number; // points killed vs T12/W16/2+ (across quantity)
   durabilityPtsToKill: number; // total across quantity
   durabilityPerPt: number;
   defArchetypeId: string;
@@ -930,6 +933,9 @@ export function evaluateArmyList(
       isHammer,
       vsTeqModels,
       vsT12Wounds,
+      vsHordePts,
+      vsTeqPts,
+      vsT12Pts,
       durabilityPtsToKill: entryDurEhp,
       durabilityPerPt: dur.durabilityPerPt,
       defArchetypeId: defArchId,

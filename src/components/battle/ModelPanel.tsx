@@ -6,7 +6,9 @@ import { hasWeaponKw } from '../../battlefield/combat';
 import { formatInvShort } from '../../lib/invFormat';
 import { formatWeaponKeywords } from '../../lib/datasheetOverride';
 import { WeaponProfile } from '../../engine/crunch';
+import { UnitRoles } from '../../battlefield/roles';
 import { DatasheetFull, DatasheetModel } from '../../types/domain';
+import { RoleBox } from './RoleInfo';
 
 export const btn =
   'px-2 py-1 text-[11px] font-medium rounded-md border border-[#253347] bg-[#0A0F1A] text-[#CBD5E1] hover:border-amber-500/60 disabled:opacity-40 cursor-pointer whitespace-nowrap';
@@ -25,6 +27,9 @@ interface Props {
   profile: DatasheetModel | undefined;
   base: BaseShape;
   weapons: WeaponProfile[];
+  roles: UnitRoles | undefined;
+  /** OC aller lebenden Modelle der Einheit. */
+  unitOc: number;
   selectedCount: number;
   warnings: string[];
   turn: number;
@@ -60,6 +65,7 @@ export const ModelPanel: React.FC<Props> = (p) => {
           <Stat l="OC" v={m.oc} />
         </div>
       )}
+      <RoleBox roles={p.roles} oc={p.unitOc} plan={p.turn === 0 ? p.unit.plan : undefined} />
       {p.weapons.length > 0 && (
         <table className="w-full text-[11px]">
           <thead>

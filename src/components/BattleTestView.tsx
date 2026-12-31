@@ -2,7 +2,7 @@ import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useSt
 import {
   BoxSelect, ChevronDown, ChevronUp, Dices, Eye, Flag, Lightbulb, Map as MapIcon, Maximize, PanelRight, RotateCw, Ruler, Save, Swords, Trash2, Undo2, Users, ZoomIn, ZoomOut,
 } from 'lucide-react';
-import { buildDraftEntriesFromTournamentList, DraftListEntry, evaluateArmyList } from '../analytics/listCheck';
+import { buildDraftEntriesFromTournamentList, DraftListEntry, evaluateArmyList, ListCheckEvaluation } from '../analytics/listCheck';
 import { AbilityMode } from '../analytics/mathhammer';
 import { buildEnrichedTournamentLists, EnrichedTournamentList } from '../analytics/tournamentLists';
 import {
@@ -12,6 +12,7 @@ import {
 import {
   AttackRoll, chargeChance, computeEngagement, computeReach, Phase, rollAttack, targetProfile, weaponKey,
 } from '../battlefield/combat';
+import { rolesOf, UnitRoles } from '../battlefield/roles';
 import { ratingsFrom, tacticalDeploy, threatOf } from '../battlefield/deploy';
 import { bbox, boxesOverlap, offsetPoly, Poly, polyDistance, polysOverlap, polyWithin, Pt } from '../battlefield/geometry';
 import {
@@ -33,6 +34,7 @@ import { BattleBoard, BoardHandle, BoardRegion, BoardRing, BoardToken, DENSE_COL
 import { DicePanel } from './battle/DicePanel';
 import { EngagementPanel } from './battle/EngagementPanel';
 import { btn, ModelPanel } from './battle/ModelPanel';
+import { RoleLine } from './battle/RoleInfo';
 import { TipsPanel } from './battle/TipsPanel';
 
 export interface BattleDraft {
@@ -419,6 +421,43 @@ export const BattleTestView: React.FC<Props> = ({
     });
     return out;
   }, [table, map]);
+
+  /** Rollen und Schadenswerte aus dem Listen-Check; Positionen spielen dafür keine Rolle. */
+  const evalCache = useRef(new Map<string, ListCheckEvaluation>());
+  const evaluateSide = useCallback(
+    (us: BattleUnit[]): ListCheckEvaluation => {
+      const entries = us.map((u) => ({
+        uid: u.id, datasheetId: u.dsId, unitSize: u.size, quantity: 1,
+        variantLabel: u.variantLabel, leaderId: u.leaderId, buffs: u.buffs,
+      }));
+      const key = JSON.stringify(entries);
+      let result = evalCache.current.get(key);
+      if (!result) {
+        result = evaluateArmyList(entries, data.datasheets, data.archetypes, data.listUnits, abilityMode, mods, ctx, rules);
+        evalCache.current.set(key, result);
+      }
+      return result;
+    },
+    [data, abilityMode, mods, ctx, rules]
+  );
+  const rosterKey = units.map((u) => `${u.id}|${u.dsId}|${u.leaderId}|${u.size}|${u.variantLabel}`).join();
+  const [roles, setRoles] = useState<Map<string, UnitRoles>>(new Map());
+  useEffect(() => {
+    // Neue Einstellungen machen alte Ergebnisse ungültig; gerechnet wird erst nach dem Zeichnen
+    evalCache.current.clear();
+    const t = window.setTimeout(() => {
+      const all = stateRef.current.units;
+      const next = new Map<string, UnitRoles>();
+      for (const side of ['own', 'enemy'] as SideId[]) {
+        const mine = all.filter((u) => u.side === side);
+        if (mine.length === 0) continue;
+        const rows = new Map(evaluateSide(mine).unitRows.map((r) => [r.uid, r]));
+        for (const u of mine) if (rows.has(u.id)) next.set(u.id, rolesOf(u, rows.get(u.id)!, dsMap));
+      }
+      setRoles(next);
+    }, 50);
+    return () => window.clearTimeout(t);
+  }, [rosterKey, evaluateSide, dsMap]);
 
   const warnings = useMemo(() => {
     if (!lead || lead.u.reserve) return [];
@@ -858,17 +897,6 @@ export const BattleTestView: React.FC<Props> = ({
         })),
       })),
     }));
-  /** Rollen und Schadenswerte aus dem Listen-Check, mit denselben Einstellungen wie dort. */
-  const rate = (us: BattleUnit[]) =>
-    ratingsFrom(
-      evaluateArmyList(
-        us.map((u) => ({
-          uid: u.id, datasheetId: u.dsId, unitSize: u.size, quantity: 1,
-          variantLabel: u.variantLabel, leaderId: u.leaderId, buffs: u.buffs,
-        })),
-        data.datasheets, data.archetypes, data.listUnits, abilityMode, mods, ctx, rules
-      )
-    );
 
   const autoPlace = (side: SideId) => {
     setDeploying(side);
@@ -883,7 +911,7 @@ export const BattleTestView: React.FC<Props> = ({
             units: mine,
             enemyOnTable: foes.flatMap((u) => (u.reserve ? [] : aliveModels(u).map((m) => modelPoly(dsMap, m)))),
             role: side === s.attacker ? 'attacker' : 'defender',
-            map, dsMap, ratings: rate(mine), threat: threatOf(foes, rate(foes), dsMap),
+            map, dsMap, ratings: ratingsFrom(evaluateSide(mine)), threat: threatOf(foes, ratingsFrom(evaluateSide(foes)), dsMap),
           }).map((u) => [u.id, u])
         );
         // Ohne Änderung kein leerer Schritt für „Zurück“
@@ -894,7 +922,7 @@ export const BattleTestView: React.FC<Props> = ({
         setNote(
           left.length > 0
             ? `${left.length} ${left.length === 1 ? 'Einheit passt' : 'Einheiten passen'} nicht mehr in die Aufstellungszone und ${left.length === 1 ? 'steht' : 'stehen'} noch neben dem Tisch.`
-            : null
+            : 'Aufgestellt. Klicke eine Einheit an, um den Grund für ihren Platz zu sehen.'
         );
       } finally {
         setDeploying(null);
@@ -1177,6 +1205,8 @@ export const BattleTestView: React.FC<Props> = ({
                   <ModelPanel
                     unit={lead.u} model={lead.m} ds={dsMap.get(lead.m.dsId)!}
                     profile={modelProfile(dsMap.get(lead.m.dsId), lead.m.line)} base={modelBase(dsMap, lead.m)}
+                    roles={roles.get(lead.u.id)}
+                    unitOc={aliveModels(lead.u).reduce((s, m) => s + (modelProfile(dsMap.get(m.dsId), m.line)?.oc ?? 0), 0)}
                     weapons={weaponsOf(lead.u).get(lead.m.id) ?? []} selectedCount={selected.length} warnings={warnings} turn={state.turn}
                     onSelectUnit={() => setSelection(new Set(unitIds(lead.u)))}
                     onRotate={rotateSelection}
@@ -1268,8 +1298,9 @@ export const BattleTestView: React.FC<Props> = ({
                             className={`flex-1 min-w-0 text-left truncate py-1.5 disabled:text-[#6E8099] cursor-pointer disabled:cursor-default ${active ? 'text-yellow-200' : 'text-[#E6EDF5]'}`}
                           >
                             <span className="font-mono text-[#8C9DB5]">{labels.get(u.id)}</span> {u.name}
-                            {u.plan && state.turn === 0 && (
-                              <span className="block whitespace-normal text-[10px] leading-snug text-[#8C9DB5]">{u.plan}</span>
+                            {roles.get(u.id) && <RoleLine roles={roles.get(u.id)!} />}
+                            {active && u.plan && state.turn === 0 && (
+                              <span className="block whitespace-normal text-[10px] leading-snug text-amber-200/90">{u.plan}</span>
                             )}
                           </button>
                           <span className={`font-mono ${alive < u.models.length ? 'text-red-300' : 'text-[#8C9DB5]'}`}>{alive}/{u.models.length}</span>

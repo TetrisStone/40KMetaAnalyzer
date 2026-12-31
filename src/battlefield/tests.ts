@@ -287,6 +287,7 @@ export function runBattlefieldTests(): EngineTestCaseResult[] {
     const sheet = (id: string, keywords: string[], m: number, range: number, abilities: string[]) =>
       ({
         id, name: id, keywords, factionKeywords: [], leaderIds: [],
+        costs: [], wargearCosts: [], loadouts: [], variants: [], ledDatasheetIds: [],
         models: [{ line: '1', m, oc: 2, w: 3, base_size: '' }],
         weapons: [{ melee: range === 0, range_in: range, keywords: [] }],
         abilities: abilities.map((name) => ({ name, parameter: '', type: 'Core' })),

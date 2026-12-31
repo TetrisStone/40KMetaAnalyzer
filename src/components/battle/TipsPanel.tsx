@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { ArmyMeta, BattleUnit, DsMap } from '../../battlefield/army';
 import { unitTraits, UnitTraits } from '../../battlefield/traits';
 import { usePersistedState } from '../../lib/viewStateStore';
@@ -86,7 +86,10 @@ const CHECKS: Array<{ label: string; has: (t: UnitTraits) => boolean }> = [
 /** Aufstellungstipps und ein kurzer Steckbrief der gegnerischen Liste. */
 export function TipsPanel({ units, enemy, dsMap }: { units: BattleUnit[]; enemy: ArmyMeta | null; dsMap: DsMap }) {
   const [open, setOpen] = usePersistedState<string[]>('battle.tips.open', ['deploy']);
-  const foes = units.filter((u) => u.side === 'enemy').map((u) => ({ u, t: unitTraits(u, dsMap) }));
+  const foes = useMemo(
+    () => units.filter((u) => u.side === 'enemy').map((u) => ({ u, t: unitTraits(u, dsMap) })),
+    [units, dsMap]
+  );
   const found = CHECKS.map((c) => {
     const counts = new Map<string, number>();
     foes.filter((f) => c.has(f.t)).forEach(({ u }) => {

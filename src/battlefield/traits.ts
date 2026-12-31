@@ -1,5 +1,6 @@
 import { DatasheetFull } from '../types/domain';
-import { BattleUnit, DsMap, hasKeyword } from './army';
+import { assignWeapons, BattleUnit, DsMap, hasKeyword } from './army';
+import { hasWeaponKw } from './combat';
 
 /**
  * Fähigkeiten nach Wirkung gruppiert. Die App speichert keine Regeltexte, deshalb stehen hier
@@ -117,7 +118,7 @@ export function unitTraits(u: BattleUnit, dsMap: DsMap): UnitTraits {
     secures: some(SECURES),
     reactive: some(REACTIVE),
     leavesTable: some(LEAVES_TABLE),
-    torrent: ds.some((d) => d.weapons.some((w) => w.keywords.some((k) => k.kw.toLowerCase() === 'torrent'))),
+    torrent: [...assignWeapons(u, dsMap).values()].some((ws) => ws.some((w) => hasWeaponKw(w, 'torrent'))),
     aircraft: ds.some((d) => hasKeyword(d, /^aircraft$/i)),
   };
 }
