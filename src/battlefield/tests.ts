@@ -4,9 +4,11 @@ import { constDist, parseDiceExpr } from '../engine/dice';
 import { DEFAULT_11TH_RULES, FORCE_DISPOSITIONS } from '../engine/rules';
 import { parseBaseSize, placeBase } from './bases';
 import { computeReach, rollAttack } from './combat';
-import { place, pointInPoly, polyDistance, polysOverlap, Poly, Pt } from './geometry';
+import { place, pointInPoly, polyDistance, polysOverlap, polyWithin, Poly, Pt } from './geometry';
 import { makeObserver, sightBetween, sightStatus, visibilityPolygon } from './los';
-import { BattleUnit, DsMap, modelPoly } from './army';
+import { DatasheetFull } from '../types/domain';
+import { autoDeploy, BattleUnit, DsMap, modelPoly } from './army';
+import { tacticalDeploy, unitExposure, UnitRating, UNKNOWN_THREAT } from './deploy';
 import { isOnTable, layoutTray, offTableToReserve } from './tray';
 import { BOARD_H, BOARD_W, buildMap, LAYOUTS, layoutsFor, pieceCorners } from './maps';
 
@@ -277,6 +279,60 @@ export function runBattlefieldTests(): EngineTestCaseResult[] {
       '0 Fehler · ganz daneben = Reserve, teilweise nicht',
       `${bad} Fehler · ${off[0]}/${off[1]}`,
       bad === 0 && off[0] && !off[1]
+    );
+  }
+
+  // B12: Taktische Aufstellung bleibt regelkonform und steht verdeckter als die einfache
+  {
+    const sheet = (id: string, keywords: string[], m: number, range: number, abilities: string[]) =>
+      ({
+        id, name: id, keywords, factionKeywords: [], leaderIds: [],
+        models: [{ line: '1', m, oc: 2, w: 3, base_size: '' }],
+        weapons: [{ melee: range === 0, range_in: range, keywords: [] }],
+        abilities: abilities.map((name) => ({ name, parameter: '', type: 'Core' })),
+      }) as unknown as DatasheetFull;
+    const sheets = [
+      sheet('tank', ['Vehicle'], 10, 48, []), sheet('melee', ['Infantry'], 6, 0, []),
+      sheet('cheap', ['Infantry'], 6, 24, []), sheet('infil', ['Infantry'], 6, 24, ['Infiltrators']),
+      sheet('slow', ['Infantry'], 5, 0, ['Deep Strike']),
+    ];
+    const dsMap = new Map(sheets.map((d) => [d.id, d]));
+    const units: BattleUnit[] = sheets.map((d, i) => ({
+      id: d.id, side: 'own', name: d.name, dsId: d.id, leaderId: null, size: i ? 5 : 1, reserve: true, shotTurn: null,
+      models: Array.from({ length: i ? 5 : 1 }, (_, k) => ({
+        id: `${d.id}-${k}`, dsId: d.id, line: '1', x: 0, y: 0, rot: 0, sx: 0, sy: 0, w: 3,
+      })),
+    }));
+    const ratings = new Map<string, UnitRating>([
+      ['tank', { role: 'Hammer', ranged: 100, melee: 5, pts: 200 }],
+      ['melee', { role: 'Hammer', ranged: 0, melee: 100, pts: 200 }],
+      ['cheap', { role: 'Utility', ranged: 5, melee: 5, pts: 80 }],
+      ['infil', { role: 'Utility', ranged: 5, melee: 5, pts: 80 }],
+      ['slow', { role: 'Hammer & Anvil', ranged: 0, melee: 100, pts: 250 }],
+    ]);
+    let bad = 0;
+    let smart = 0;
+    let plain = 0;
+    let reserved = 0;
+    for (const layout of [LAYOUTS[0], LAYOUTS[22], LAYOUTS[44]]) {
+      const map = buildMap(layout);
+      const done = tacticalDeploy({ units, enemyOnTable: [], role: 'defender', map, dsMap, ratings, threat: UNKNOWN_THREAT });
+      const seen = (us: BattleUnit[]) =>
+        us.filter((u) => !u.reserve && u.id !== 'infil').reduce((s, u) => s + unitExposure(u, map, 'defender', dsMap).start, 0);
+      smart += seen(done);
+      plain += seen(autoDeploy(units.filter((u) => u.id !== 'slow'), map.zones.defender, map, dsMap));
+      if (done.find((u) => u.id === 'slow')!.reserve) reserved++;
+      const polys = done.filter((u) => !u.reserve).flatMap((u) => u.models.map((m) => ({ u, p: modelPoly(dsMap, m) })));
+      polys.forEach(({ u, p }, i) => {
+        const ok = u.id === 'infil' ? polyDistance(p, map.zones.attacker) > 8 : polyWithin(p, map.zones.defender);
+        if (!ok || polys.slice(i + 1).some((q) => polysOverlap(p, q.p))) bad++;
+      });
+    }
+    add(
+      'B12', 'Taktische Aufstellung: regelkonform, verdeckter, langsame Deep-Strike-Einheiten in Reserve',
+      '0 Verstöße · nicht offener als einfach · 3/3 in Reserve',
+      `${bad} Verstöße · ${smart.toFixed(3)} statt ${plain.toFixed(3)} · ${reserved}/3`,
+      bad === 0 && smart <= plain && reserved === 3
     );
   }
 

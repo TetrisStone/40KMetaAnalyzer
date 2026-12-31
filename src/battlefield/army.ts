@@ -37,6 +37,8 @@ export interface BattleUnit {
   models: BattleModel[];
   /** Nicht auf dem Tisch (Reserve oder noch nicht aufgestellt). */
   reserve: boolean;
+  /** Begründung der automatischen Aufstellung, bis die Einheit von Hand bewegt wird. */
+  plan?: string;
   /** Zug-Nummer der letzten Fernkampfattacke (für „Hidden“). */
   shotTurn: number | null;
 }
@@ -217,8 +219,75 @@ export function formation(unit: BattleUnit, dsMap: DsMap, facing: number): Array
   return out;
 }
 
+/** Blick von der Zone zur Tischmitte, auf 90° gerundet. */
+export function zoneFacing(zone: Poly): number {
+  const zb = bbox(zone);
+  const dx = 22 - (zb.x0 + zb.x1) / 2;
+  const dy = 30 - (zb.y0 + zb.y1) / 2;
+  return Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 90 : 270) : dy > 0 ? 180 : 0;
+}
+
+/** Bereits belegte Fläche beim Aufstellen; prüft und belegt Plätze für ganze Einheiten. */
+export class Placement {
+  private taken: Array<{ poly: Poly; box: Box }>;
+  private solids: Array<{ poly: Poly; box: Box }>;
+
+  constructor(private map: BattleMap, private dsMap: DsMap, occupied: Poly[] = []) {
+    this.taken = occupied.map((poly) => ({ poly, box: bbox(poly) }));
+    this.solids = mapSolids(map);
+  }
+
+  /** Die Einheit an (cx, cy), falls jedes Modell dort erlaubt ist; sonst null. Belegt noch nichts. */
+  fit(
+    u: BattleUnit,
+    form: Array<{ x: number; y: number }>,
+    cx: number,
+    cy: number,
+    facing: number,
+    allowed: (base: Poly) => boolean
+  ): BattleUnit | null {
+    const bases = aliveModels(u).map((m) => modelBase(this.dsMap, m));
+    const blocksTerrain = !hasKeyword(this.dsMap.get(u.dsId), /^(infantry|beasts?|swarms?|mobile)$/i);
+    const rad = Math.max(...form.map((p, i) => Math.hypot(p.x, p.y) + Math.max(bases[i].w, bases[i].l) / 2));
+    const area: Box = { x0: cx - rad, y0: cy - rad, x1: cx + rad, y1: cy + rad };
+    const nearT = this.taken.filter((t) => boxesOverlap(t.box, area));
+    const nearS = this.solids.filter((s) => boxesOverlap(s.box, area));
+    for (let i = 0; i < form.length; i++) {
+      const p = placeBase(bases[i], cx + form[i].x, cy + form[i].y, facing);
+      if (
+        !onBoard(p) ||
+        !allowed(p) ||
+        nearT.some((t) => polysOverlap(t.poly, p)) ||
+        nearS.some((s) => polysOverlap(s.poly, p)) ||
+        (blocksTerrain && this.map.parts.some((q) => q.density === 'dense' && polysOverlap(q.poly, p)))
+      ) {
+        return null;
+      }
+    }
+    let k = 0;
+    return {
+      ...u,
+      reserve: false,
+      models: u.models.map((m) => {
+        if (m.w <= 0) return m;
+        const p = form[k++];
+        const x = cx + p.x;
+        const y = cy + p.y;
+        return { ...m, x, y, sx: x, sy: y, rot: ((facing % 360) + 360) % 360 };
+      }),
+    };
+  }
+
+  occupy(u: BattleUnit): void {
+    for (const m of aliveModels(u)) {
+      const poly = modelPoly(this.dsMap, m);
+      this.taken.push({ poly, box: bbox(poly) });
+    }
+  }
+}
+
 /**
- * Stellt Einheiten automatisch in ihrer Zone auf (große zuerst, ohne Überlappung, nicht in Wänden).
+ * Stellt Einheiten ohne Taktik in ihrer Zone auf (große zuerst, möglichst nah an der Zonenmitte).
  * Was nicht passt, bleibt in Reserve.
  */
 export function autoDeploy(
@@ -226,74 +295,38 @@ export function autoDeploy(
   zone: Poly,
   map: BattleMap,
   dsMap: DsMap,
-  occupied: Poly[] = []
+  occupied: Poly[] | Placement = []
 ): BattleUnit[] {
   const zb = bbox(zone);
   const mid: Pt = [(zb.x0 + zb.x1) / 2, (zb.y0 + zb.y1) / 2];
-  // Blick zur Tischmitte, auf 90° gerundet
-  const dx = 22 - mid[0];
-  const dy = 30 - mid[1];
-  const facing = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 90 : 270) : dy > 0 ? 180 : 0;
-  const taken: Array<{ poly: Poly; box: Box }> = occupied.map((poly) => ({ poly, box: bbox(poly) }));
-  const solids = mapSolids(map);
+  const facing = zoneFacing(zone);
+  const placement = occupied instanceof Placement ? occupied : new Placement(map, dsMap, occupied);
   const spots: Pt[] = [];
   for (let x = zb.x0 + 0.75; x < zb.x1; x += 0.75) {
     for (let y = zb.y0 + 0.75; y < zb.y1; y += 0.75) spots.push([x, y]);
   }
-  const sizeOf = (u: BattleUnit) =>
-    aliveModels(u).reduce((s, m) => {
-      const b = modelBase(dsMap, m);
-      return s + b.w * b.l;
-    }, 0);
+  spots.sort((a, b) => Math.hypot(a[0] - mid[0], a[1] - mid[1]) - Math.hypot(b[0] - mid[0], b[1] - mid[1]));
   const placed = new Map<string, BattleUnit>();
-  for (const u of [...units].sort((a, b) => sizeOf(b) - sizeOf(a))) {
-    const alive = aliveModels(u);
-    const bases = alive.map((m) => modelBase(dsMap, m));
-    const blocksTerrain = !hasKeyword(dsMap.get(u.dsId), /^(infantry|beasts?|swarms?|mobile)$/i);
+  for (const u of [...units].sort((a, b) => footprint(b, dsMap) - footprint(a, dsMap))) {
     let done: BattleUnit | null = null;
     for (const f of [facing, facing + 90]) {
       const form = formation(u, dsMap, f);
-      const rad = Math.max(...form.map((p, i) => Math.hypot(p.x, p.y) + Math.max(bases[i].w, bases[i].l) / 2));
-      const cand = [...spots].sort(
-        (a, b) => Math.hypot(a[0] - mid[0], a[1] - mid[1]) - Math.hypot(b[0] - mid[0], b[1] - mid[1])
-      );
-      for (const [cx, cy] of cand) {
-        const area: Box = { x0: cx - rad, y0: cy - rad, x1: cx + rad, y1: cy + rad };
-        const nearT = taken.filter((t) => boxesOverlap(t.box, area));
-        const nearS = solids.filter((s) => boxesOverlap(s.box, area));
-        let ok = true;
-        const polys: Poly[] = [];
-        for (let i = 0; i < form.length && ok; i++) {
-          const p = placeBase(bases[i], cx + form[i].x, cy + form[i].y, f);
-          ok =
-            onBoard(p) &&
-            polyWithin(p, zone) &&
-            !nearT.some((t) => polysOverlap(t.poly, p)) &&
-            !nearS.some((s) => polysOverlap(s.poly, p));
-          if (ok && blocksTerrain) {
-            ok = !map.parts.some((q) => q.density === 'dense' && polysOverlap(q.poly, p));
-          }
-          polys.push(p);
-        }
-        if (!ok) continue;
-        polys.forEach((poly) => taken.push({ poly, box: bbox(poly) }));
-        let k = 0;
-        done = {
-          ...u,
-          reserve: false,
-          models: u.models.map((m) => {
-            if (m.w <= 0) return m;
-            const p = form[k++];
-            const x = cx + p.x;
-            const y = cy + p.y;
-            return { ...m, x, y, sx: x, sy: y, rot: ((f % 360) + 360) % 360 };
-          }),
-        };
-        break;
+      for (const [cx, cy] of spots) {
+        done = placement.fit(u, form, cx, cy, f, (p) => polyWithin(p, zone));
+        if (done) break;
       }
       if (done) break;
     }
+    if (done) placement.occupy(done);
     placed.set(u.id, done ?? { ...u, reserve: true });
   }
   return units.map((u) => placed.get(u.id)!);
+}
+
+/** Summe der Base-Flächen, für die Reihenfolge beim Aufstellen. */
+export function footprint(u: BattleUnit, dsMap: DsMap): number {
+  return aliveModels(u).reduce((s, m) => {
+    const b = modelBase(dsMap, m);
+    return s + b.w * b.l;
+  }, 0);
 }
